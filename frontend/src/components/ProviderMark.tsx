@@ -1,8 +1,11 @@
 import { toolColor } from "../lib/format";
+import { KubaiDuotoneIcon } from "./Icons";
 
 const TOOL_ASSETS: Record<string, string> = {
   "claude-code": "/tools/claude-code.svg",
+  claude: "/tools/claude-code.svg",
   antigravity: "/tools/antigravity.svg",
+  gemini: "/models/gemini-sparkle.svg",
 };
 
 const GEMINI_SPARKLE = "M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2Z";
@@ -41,6 +44,10 @@ export function ProviderMark({
   className = "",
   title,
 }: ProviderMarkProps) {
+  if (tool === "shared") {
+    return <KubaiDuotoneIcon kind="shared" size={size} className={className} />;
+  }
+
   const asset = TOOL_ASSETS[tool];
   const path = TOOL_PATHS[tool];
   const fill = toolColor(tool);

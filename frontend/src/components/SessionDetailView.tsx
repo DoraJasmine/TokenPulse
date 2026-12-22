@@ -6,12 +6,13 @@ import type {
   SessionPreviewResponse,
   UsageFilterParams,
 } from "../types";
-import { fetchSessionPreview } from "../lib/api";
+import { fetchSessionPreview, fetchSessions } from "../lib/api";
 import {
   fmtFullTime,
   fmtInt,
   fmtMoney,
   fmtPct,
+  fmtShortTime,
   fmtTokensCompact,
   isUnpriced,
   unpricedNote,
@@ -20,7 +21,14 @@ import { ProviderMark } from "./ProviderMark";
 import { SegmentedTabs } from "./SegmentedControl";
 import { SafeMarkdown } from "./SafeMarkdown";
 import { hasOpenModal } from "./Modal";
-import { IconChevronLeft, IconClose, IconSearch } from "./Icons";
+import {
+  IconChevronDown,
+  IconChevronLeft,
+  IconChevronRight,
+  IconClose,
+  IconGitBranch,
+  IconSearch,
+} from "./Icons";
 
 export interface SessionDetailTarget {
   tool: string;
@@ -36,9 +44,27 @@ interface SessionDetailViewProps {
   fxRate: number;
   readOnly: boolean;
   embedded?: boolean;
+  knownSessions?: SessionListItem[];
   onBack: () => void;
+  onSelectSession?: (detail: SessionDetailTarget) => void;
   onInspectRequests: (patch: Partial<UsageFilterParams>) => void;
   onKimiAction?: (action: "archive" | "unarchive" | "delete", item: SessionListItem) => void;
+}
+
+function detailOriginLabel(origin?: string | null, threadSource?: string | null, hasParent?: boolean): string | null {
+  const src = (threadSource ?? "").toLowerCase();
+  if (src.includes("guardian")) return "复核子线程";
+  const org = (origin ?? "").toLowerCase();
+  if (org === "subagent") return "子代理";
+  if (org === "fork") return "分支会话";
+  if (org === "routine") return "定时任务";
+  if (hasParent) return "子会话";
+  return null;
+}
+
+function detailShortId(id: string): string {
+  const cleaned = id.replace(/^(session_|sess_|agent-)/i, "");
+  return `#${cleaned.slice(0, 7)}`;
 }
 
 const PAGE_LIMIT = 80;
@@ -49,7 +75,9 @@ export function SessionDetailView({
   fxRate,
   readOnly,
   embedded = false,
+  knownSessions = [],
   onBack,
+  onSelectSession,
   onInspectRequests,
   onKimiAction,
 }: SessionDetailViewProps) {
@@ -61,6 +89,8 @@ export function SessionDetailView({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [olderError, setOlderError] = useState<string | null>(null);
+  const [childSessions, setChildSessions] = useState<SessionListItem[]>([]);
+  const [childrenOpen, setChildrenOpen] = useState(true);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
   const [viewMode, setViewMode] = useState<"markdown" | "plain">("markdown");
@@ -242,6 +272,66 @@ export function SessionDetailView({
   };
 
   const item = target.item;
+
+  const knownParent = useMemo(() => {
+    const pid = item?.parentSessionId;
+    if (!pid) return null;
+    return (
+      knownSessions.find(
+        (s) => s.sessionId === pid && (s.peerDevice ?? undefined) === (target.peerDevice ?? undefined),
+      ) ?? null
+    );
+  }, [item?.parentSessionId, knownSessions, target.peerDevice]);
+
+  useEffect(() => {
+    const fromKnown = knownSessions.filter(
+      (s) =>
+        s.parentSessionId === target.sessionId &&
+        (s.peerDevice ?? undefined) === (target.peerDevice ?? undefined),
+    );
+    const expectedCount = item?.subsessionCount ?? 0;
+    if (fromKnown.length > 0 && fromKnown.length >= expectedCount) {
+      setChildSessions(fromKnown);
+      return;
+    }
+    if (expectedCount === 0 && fromKnown.length === 0) {
+      setChildSessions([]);
+      return;
+    }
+    const controller = new AbortController();
+    fetchSessions(
+      {
+        parentSessionId: target.sessionId,
+        peerDevice: target.peerDevice,
+        sortBy: "updatedAt",
+        order: "desc",
+        limit: 100,
+      },
+      controller.signal,
+    )
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const fetched = target.peerDevice
+          ? res.items.map((s) => ({
+              ...s,
+              peerDevice: target.peerDevice,
+              deviceLabel: target.peerDevice,
+              isLocal: false,
+            }))
+          : res.items;
+        setChildSessions(fetched.length >= fromKnown.length ? fetched : fromKnown);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setChildSessions(fromKnown);
+      });
+    return () => controller.abort();
+  }, [target.sessionId, target.peerDevice, item?.subsessionCount, knownSessions]);
+
+  const originTag = detailOriginLabel(
+    item?.sessionOrigin,
+    item?.threadSource,
+    Boolean(item?.parentSessionId),
+  );
   const totalCount = preview?.totalMessages ?? preview?.messageCount ?? messages.length;
   const hasTranscript = Boolean(preview?.available && messages.length > 0);
   const Title = embedded ? "h2" : "h1";
@@ -303,12 +393,40 @@ export function SessionDetailView({
                 </span>
               );
             })()}
-            {item?.archived ? (
-              <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                已归档
+            {originTag ? (
+              <span className="tp-tag tp-tag-primary">
+                <IconGitBranch size={10} />
+                <span>{originTag}</span>
               </span>
             ) : null}
+            {item?.archived ? (
+              <span className="tp-tag tp-tag-soft">已归档</span>
+            ) : null}
           </div>
+
+          {item?.parentSessionId && onSelectSession ? (
+            <button
+              type="button"
+              onClick={() =>
+                onSelectSession({
+                  tool: knownParent?.tool ?? target.tool,
+                  sessionId: item.parentSessionId!,
+                  sessionScope: knownParent?.sessionScope,
+                  peerDevice: target.peerDevice,
+                  item: knownParent ?? undefined,
+                })
+              }
+              className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-accent-foreground transition-colors hover:bg-primary/16 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            >
+              <IconGitBranch size={11} className="shrink-0" />
+              <span className="truncate">
+                隶属于父会话：{knownParent?.title || detailShortId(item.parentSessionId)}
+              </span>
+              <span className="shrink-0 font-mono text-[10px] opacity-80">
+                {detailShortId(item.parentSessionId)}
+              </span>
+            </button>
+          ) : null}
 
           <Title className="break-words text-base font-semibold text-foreground">
             {item?.title || target.sessionId}
@@ -409,6 +527,83 @@ export function SessionDetailView({
           </button>
         </div>
       </div>
+
+      {/* Sub-Sessions / Sub-Agents Strip */}
+      {childSessions.length > 0 ? (
+        <section className="tp-well overflow-hidden" aria-label="子会话与子代理">
+          <button
+            type="button"
+            aria-expanded={childrenOpen}
+            onClick={() => setChildrenOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-xs transition-colors hover:bg-foreground/[0.025]"
+          >
+            <span className="flex items-center gap-2 font-medium text-foreground">
+              {childrenOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+              <IconGitBranch size={13} className="text-primary" />
+              <span>子会话 / 子代理</span>
+              <span className="tp-tag tp-tag-primary num">{childSessions.length}</span>
+            </span>
+            <span className="num text-[11px] text-muted-foreground">
+              子代理合计{" "}
+              <strong className="font-semibold text-foreground">
+                {fmtTokensCompact(childSessions.reduce((sum, c) => sum + c.totalTokens, 0))}
+              </strong>{" "}
+              Token
+            </span>
+          </button>
+          {childrenOpen ? (
+            <div className="divide-y divide-border/45 border-t border-border/50">
+              {childSessions.map((child) => {
+                const tag = detailOriginLabel(child.sessionOrigin, child.threadSource, true) ?? "子代理";
+                const stamp = child.updatedAt ?? child.createdAt ?? 0;
+                return (
+                  <button
+                    key={`${child.peerDevice ?? "local"}:${child.tool}:${child.sessionId}`}
+                    type="button"
+                    disabled={!onSelectSession}
+                    onClick={() =>
+                      onSelectSession?.({
+                        tool: child.tool,
+                        sessionId: child.sessionId,
+                        sessionScope: child.sessionScope,
+                        peerDevice: child.peerDevice || undefined,
+                        item: child,
+                      })
+                    }
+                    className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-2.5 text-left text-xs transition-colors hover:bg-foreground/[0.03] disabled:cursor-default sm:grid-cols-[minmax(0,1fr)_82px_86px_92px]"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <ProviderMark tool={child.tool} label={child.toolLabel} size={14} />
+                      <span
+                        className={`tp-tag ${
+                          tag === "复核子线程" ? "tp-tag-amber" : "tp-tag-primary"
+                        }`}
+                      >
+                        {tag}
+                      </span>
+                      <span className="truncate font-medium text-foreground">
+                        {child.title || child.threadSource || child.sessionId}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                        {detailShortId(child.sessionId)}
+                      </span>
+                    </div>
+                    <span className="num hidden text-right text-muted-foreground sm:inline">
+                      {child.costCny > 0 ? fmtMoney(child.costCny, currency, fxRate) : "—"}
+                    </span>
+                    <span className="num text-right font-semibold text-foreground">
+                      {fmtTokensCompact(child.totalTokens)}
+                    </span>
+                    <span className="num hidden text-right text-[11px] text-muted-foreground sm:inline">
+                      {stamp ? fmtShortTime(stamp) : "—"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       {/* Sticky Controls: only shown when readable transcript messages exist */}
       {hasTranscript ? (

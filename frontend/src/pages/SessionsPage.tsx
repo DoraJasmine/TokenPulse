@@ -1,9 +1,9 @@
-﻿import { SegmentedTabs } from "../components/SegmentedControl";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+﻿import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Currency,
   SessionListItem,
   SessionListResponse,
+  SessionPreviewResponse,
   UsageFilterParams,
   UsageMeta,
 } from "../types";
@@ -12,6 +12,7 @@ import {
   deleteKimiSession,
   deleteKimiWorkspace,
   fetchJson,
+  fetchSessionPreview,
   fetchSessions,
   registerHiddenCachePruner,
   unarchiveKimiSession,
@@ -20,25 +21,38 @@ import {
   fmtFullTime,
   fmtInt,
   fmtMoney,
+  fmtPct,
   fmtShortTime,
   fmtTokensCompact,
   isUnpriced,
   unpricedNote,
 } from "../lib/format";
+import {
+  buildThreadedSessionEntries,
+  isSubSessionRow,
+  sessionOriginMeta,
+  shortSessionId,
+  type ThreadedSessionEntry,
+} from "../lib/sessionsTree";
+import { Button } from "../components/Button";
 import { FilterDropdown, SingleSelect, type FilterOption } from "../components/FilterDropdown";
-import { HoverCard } from "../components/HoverCard";
 import { Modal } from "../components/Modal";
 import { ProviderMark } from "../components/ProviderMark";
+import { SegmentedTabs } from "../components/SegmentedControl";
 import type { SessionDetailTarget } from "../components/SessionDetailView";
 import {
+  IconCheck,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
   IconClose,
+  IconCopy,
   IconFolder,
+  IconGitBranch,
   IconMonitor,
   IconRefresh,
   IconSearch,
+  IconSessions,
   IconTrash,
 } from "../components/Icons";
 
@@ -60,12 +74,30 @@ interface SessionsPageProps {
 }
 
 type ArchiveFilter = "active" | "archived" | "all";
+type HierarchyFilter = "all" | "with-subs" | "sub-only";
 type ViewMode = "time" | "project";
 type SortField = "updatedAt" | "createdAt" | "tokens";
 type SortOrder = "desc" | "asc";
 type KimiPendingAction =
   | { action: "archive" | "unarchive" | "delete"; item: SessionListItem }
   | { action: "cleanup"; workspaceId: string };
+
+function cleanPreviewExcerpt(raw: string): string {
+  const withoutWrappers = raw
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, " ")
+    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/gi, " ")
+    .replace(/<\/?USER_REQUEST>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ");
+  return withoutWrappers
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/```[\s\S]*?```/g, " [代码片段] ")
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/^\s*---+\s*$/gm, " ")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 const kimiActions = {
   cleanup: {
@@ -91,9 +123,15 @@ const kimiActions = {
 };
 
 const STATUS_OPTIONS: { value: ArchiveFilter; label: string }[] = [
+  { value: "all", label: "全部状态" },
   { value: "active", label: "活跃" },
   { value: "archived", label: "已归档" },
-  { value: "all", label: "全部状态" },
+];
+
+const HIERARCHY_OPTIONS: { value: HierarchyFilter; label: string }[] = [
+  { value: "all", label: "全部层级" },
+  { value: "with-subs", label: "含子会话" },
+  { value: "sub-only", label: "仅子代理" },
 ];
 
 const SORT_OPTIONS: { value: SortField; label: string }[] = [
@@ -108,6 +146,8 @@ const PAGE_SIZES = [
   { value: "200", label: "200 条/页" },
 ];
 
+const INITIAL_PROJECT_ROWS = 12;
+
 function formatRelativeTime(ts?: number | null): string {
   if (!ts) return "—";
   const diff = Date.now() - ts;
@@ -121,54 +161,23 @@ function formatRelativeTime(ts?: number | null): string {
   return fmtShortTime(ts);
 }
 
-// Module-level session store so route switches render instantaneously without blank spinners.
-function sessionOriginLabel(origin?: string | null, threadSource?: string | null): string | null {
-  const src = (threadSource ?? "").toLowerCase();
-  if (src.includes("guardian")) return "复核子线程";
-  const org = (origin ?? "").toLowerCase();
-  if (org === "subagent") return "子代理";
-  if (org === "fork") return "分支会话";
-  if (org === "routine") return "定时任务";
-  return null;
+function sessionRowKey(row: Pick<SessionListItem, "peerDevice" | "tool" | "sessionScope" | "sessionId">): string {
+  return `${row.peerDevice ?? "local"}:${row.tool}:${row.sessionScope ?? ""}:${row.sessionId}`;
 }
 
-interface ThreadedSessionEntry {
-  row: SessionListItem;
-  children: SessionListItem[];
-}
-
-function buildThreadedSessionEntries(list: SessionListItem[]): ThreadedSessionEntry[] {
-  const keyOf = (item: SessionListItem) => `${item.peerDevice ?? "local"}:${item.sessionId}`;
-  const present = new Set(list.map(keyOf));
-  const childrenByParent = new Map<string, SessionListItem[]>();
-  const roots: SessionListItem[] = [];
-
-  for (const row of list) {
-    const parentKey = row.parentSessionId
-      ? `${row.peerDevice ?? "local"}:${row.parentSessionId}`
-      : null;
-    if (parentKey && parentKey !== keyOf(row) && present.has(parentKey)) {
-      const bucket = childrenByParent.get(parentKey);
-      if (bucket) bucket.push(row);
-      else childrenByParent.set(parentKey, [row]);
-    } else {
-      roots.push(row);
-    }
-  }
-  return roots.map((row) => ({
-    row,
-    children: childrenByParent.get(keyOf(row)) ?? [],
-  }));
-}
-
+// Module-level session caches so route switches & preview clicks render immediately.
 const sessionsPageStore: {
   remotePeers: string[];
   lastSig: string | null;
   data: SessionListResponse | null;
+  previewCache: Map<string, SessionPreviewResponse>;
+  childrenCache: Map<string, SessionListItem[]>;
 } = {
   remotePeers: [],
   lastSig: null,
   data: null,
+  previewCache: new Map(),
+  childrenCache: new Map(),
 };
 let sessionsPageMounted = 0;
 
@@ -176,6 +185,8 @@ registerHiddenCachePruner(() => sessionsPageMounted > 0, () => {
   sessionsPageStore.remotePeers = [];
   sessionsPageStore.lastSig = null;
   sessionsPageStore.data = null;
+  sessionsPageStore.previewCache.clear();
+  sessionsPageStore.childrenCache.clear();
 });
 
 export function SessionsPage({
@@ -195,14 +206,16 @@ export function SessionsPage({
   const [peerWarnings, setPeerWarnings] = useState<string[]>([]);
   const [selectedTools, setSelectedTools] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<ArchiveFilter>("all");
+  const [hierarchyFilter, setHierarchyFilter] = useState<HierarchyFilter>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("project");
   const [sortBy, setSortBy] = useState<SortField>("updatedAt");
   const [order, setOrder] = useState<SortOrder>("desc");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [limit, setLimit] = useState(100);
+
   const targets = useMemo(
-    () => selectedDevices.length ? selectedDevices : ["local", ...remotePeers.map((dev) => `peer:${dev}`)],
+    () => (selectedDevices.length ? selectedDevices : ["local", ...remotePeers.map((dev) => `peer:${dev}`)]),
     [selectedDevices, remotePeers],
   );
   const filterSig = JSON.stringify([targets, selectedTools, statusFilter, debouncedSearch, sortBy, order, limit, viewMode]);
@@ -220,15 +233,26 @@ export function SessionsPage({
   };
   const [refreshNonce, setRefreshNonce] = useState(0);
   const forceRefreshRef = useRef(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
-  const [expandedParents, setExpandedParents] = useState<Set<string>>(() => new Set());
+  const [toggledParents, setToggledParents] = useState<Record<string, boolean>>({});
   const [groupVisibleCounts, setGroupVisibleCounts] = useState<Record<string, number>>({});
+  const [fetchedChildrenMap, setFetchedChildrenMap] = useState<Record<string, SessionListItem[]>>({});
+  const [loadingChildrenMap, setLoadingChildrenMap] = useState<Record<string, boolean>>({});
+
+  const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
+  const [previewData, setPreviewData] = useState<SessionPreviewResponse | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewRetrySeq, setPreviewRetrySeq] = useState(0);
+  const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
+  const previewRef = useRef<HTMLElement | null>(null);
 
   const cacheKey = `${filterSig}:${pageIndex}`;
   const [result, setResult] = useState(() => ({
-    key: sessionsPageStore.lastSig, data: sessionsPageStore.data,
+    key: sessionsPageStore.lastSig,
+    data: sessionsPageStore.data,
   }));
-  // Keep previous snapshot visible across filter transitions and SSE refreshes to prevent list flicker.
   const data = result.data;
   const [loading, setLoading] = useState(() => !data);
   const [syncingCount, setSyncingCount] = useState(0);
@@ -276,8 +300,8 @@ export function SessionsPage({
     setPendingKimi(action);
   };
 
-  const deviceOptions = useMemo<FilterOption[]>(() => {
-    return [
+  const deviceOptions = useMemo<FilterOption[]>(
+    () => [
       {
         value: "local",
         label: "本机",
@@ -289,8 +313,9 @@ export function SessionsPage({
         badge: "只读",
         icon: <IconMonitor size={12} className="text-primary" />,
       })),
-    ];
-  }, [remotePeers]);
+    ],
+    [remotePeers],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -298,16 +323,17 @@ export function SessionsPage({
     forceRefreshRef.current = false;
     const hasWarmSnapshot = Boolean(sessionsPageStore.data);
     setLoading(!hasWarmSnapshot);
-    const setData = (data: SessionListResponse | null) => {
+    const setData = (next: SessionListResponse | null) => {
       sessionsPageStore.lastSig = cacheKey;
-      sessionsPageStore.data = data;
-      setResult({ key: cacheKey, data });
+      sessionsPageStore.data = next;
+      setResult({ key: cacheKey, data: next });
     };
     setError(null);
     setPeerWarnings([]);
     const archived =
       statusFilter === "active" ? false : statusFilter === "archived" ? true : undefined;
     const toolParam = selectedTools.length > 0 ? selectedTools.join(",") : undefined;
+
     const fetchTarget = async (
       target: string,
       count: number,
@@ -315,11 +341,20 @@ export function SessionsPage({
     ): Promise<SessionListResponse> => {
       const peerDevice = target.startsWith("peer:") ? target.slice(5) : undefined;
       const fetchPage = (start: number, size: number, tool?: string) =>
-        fetchSessions({
-          tool, archived, q: debouncedSearch || undefined, sortBy, order,
-          limit: Math.min(2000, size), offset: start, peerDevice,
-          refresh: forceRefresh && peerDevice && start === offset ? true : undefined,
-        }, controller.signal);
+        fetchSessions(
+          {
+            tool,
+            archived,
+            q: debouncedSearch || undefined,
+            sortBy,
+            order,
+            limit: Math.min(2000, size),
+            offset: start,
+            peerDevice,
+            refresh: forceRefresh && peerDevice && start === offset ? true : undefined,
+          },
+          controller.signal,
+        );
 
       let page: SessionListResponse;
       let legacy = false;
@@ -327,7 +362,6 @@ export function SessionsPage({
         page = await fetchPage(offset, count, toolParam);
       } catch (err) {
         if (!peerDevice || selectedTools.length < 2 || controller.signal.aborted) throw err;
-        // Older peers reject multiple tools. Count matches across all pages, retaining only the requested slice.
         legacy = true;
         page = await fetchPage(0, 200);
       }
@@ -339,7 +373,9 @@ export function SessionsPage({
         for (const item of page.items) {
           if (legacy && (!selectedTools.includes(item.tool) || matches++ < offset)) continue;
           if (items.length < count) {
-            items.push(peerDevice ? { ...item, peerDevice, deviceLabel: peerDevice, isLocal: false } : item);
+            items.push(
+              peerDevice ? { ...item, peerDevice, deviceLabel: peerDevice, isLocal: false } : item,
+            );
           }
         }
         cursor += page.items.length;
@@ -352,7 +388,10 @@ export function SessionsPage({
       return { ...page, items, total: legacy ? matches : page.total, offset, limit: count };
     };
 
-    const runProgressiveMerge = (maxPerDevice: number, sliceWindow: { start: number; size: number } | null) => {
+    const runProgressiveMerge = (
+      maxPerDevice: number,
+      sliceWindow: { start: number; size: number } | null,
+    ) => {
       const settledMap = new Map<string, SessionListResponse>();
       const failedSet = new Set<string>();
       let remaining = targets.length;
@@ -387,8 +426,7 @@ export function SessionsPage({
           return order === "asc" ? cmp : -cmp;
         });
 
-        const failed = [...failedSet];
-        setPeerWarnings(failed);
+        setPeerWarnings([...failedSet]);
 
         if (settledMap.size > 0) {
           const nextData: SessionListResponse = sliceWindow
@@ -413,22 +451,14 @@ export function SessionsPage({
           setData(null);
           setLoading(false);
         }
-        if (isFinal) {
-          setSyncingCount(0);
-        } else {
-          setSyncingCount(remaining);
-        }
+        setSyncingCount(isFinal ? 0 : remaining);
       };
 
-      // Buffer intermediate single-device results during warm/SSE refreshes so remote workspaces
-      // never blink out and jump back in. If a peer stalls beyond 1.8s, fall back to flushing.
       const graceTimer =
         hasWarmSnapshot && targets.length > 1
           ? window.setTimeout(() => {
               graceElapsed = true;
-              if (settledMap.size > 0 && remaining > 0) {
-                flush(false);
-              }
+              if (settledMap.size > 0 && remaining > 0) flush(false);
             }, 1800)
           : null;
       const clearGrace = () => {
@@ -466,7 +496,6 @@ export function SessionsPage({
     };
 
     if (viewMode === "project") {
-      // Load full workspace coverage per device (up to 2000 sessions/device) progressively.
       runProgressiveMerge(2000, null);
     } else if (targets.length === 1) {
       setSyncingCount(0);
@@ -489,14 +518,282 @@ export function SessionsPage({
     }
 
     return () => controller.abort();
-  }, [cacheKey, targets, selectedTools, statusFilter, debouncedSearch, viewMode, sortBy, order,
-    limit, pageIndex, revision, refreshNonce]);
+  }, [cacheKey, targets, selectedTools, statusFilter, debouncedSearch, viewMode, sortBy, order, limit, pageIndex, revision, refreshNonce]);
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / limit));
   const startIdx = total === 0 ? 0 : pageIndex * limit + 1;
   const endIdx = Math.min(total, (pageIndex + 1) * limit);
+
+  // Merge lazily fetched cross-page child sessions into lookup for selection & preview.
+  const allKnownItems = useMemo(() => {
+    const map = new Map<string, SessionListItem>();
+    for (const row of items) map.set(sessionRowKey(row), row);
+    for (const list of Object.values(fetchedChildrenMap)) {
+      for (const child of list) {
+        const k = sessionRowKey(child);
+        if (!map.has(k)) map.set(k, child);
+      }
+    }
+    return [...map.values()];
+  }, [items, fetchedChildrenMap]);
+
+  const bySessionId = useMemo(() => {
+    const map = new Map<string, SessionListItem>();
+    for (const row of allKnownItems) {
+      map.set(`${row.peerDevice ?? "local"}:${row.sessionId}`, row);
+    }
+    return map;
+  }, [allKnownItems]);
+
+  const subsessionStats = useMemo(() => {
+    let subRows = 0;
+    let parentsWithSubs = 0;
+    const childParentIds = new Set<string>();
+    for (const row of items) {
+      if (isSubSessionRow(row)) {
+        subRows += 1;
+        if (row.parentSessionId) childParentIds.add(`${row.peerDevice ?? "local"}:${row.parentSessionId}`);
+      }
+    }
+    for (const row of items) {
+      const idKey = `${row.peerDevice ?? "local"}:${row.sessionId}`;
+      if ((row.subsessionCount ?? 0) > 0 || childParentIds.has(idKey)) {
+        parentsWithSubs += 1;
+      }
+    }
+    return { subRows, parentsWithSubs };
+  }, [items]);
+
+  const loadMissingChildren = useCallback((parent: SessionListItem) => {
+    const pKey = `${parent.peerDevice ?? "local"}:${parent.sessionId}`;
+    const cached = sessionsPageStore.childrenCache.get(pKey);
+    if (cached) {
+      setFetchedChildrenMap((prev) => (prev[pKey] ? prev : { ...prev, [pKey]: cached }));
+      return;
+    }
+    setLoadingChildrenMap((prev) => {
+      if (prev[pKey]) return prev;
+      return { ...prev, [pKey]: true };
+    });
+    fetchSessions({
+      parentSessionId: parent.sessionId,
+      peerDevice: parent.peerDevice || undefined,
+      sortBy: "updatedAt",
+      order: "desc",
+      limit: 100,
+    })
+      .then((res) => {
+        const normalized = parent.peerDevice
+          ? res.items.map((item) => ({
+              ...item,
+              peerDevice: parent.peerDevice,
+              deviceLabel: parent.peerDevice,
+              isLocal: false,
+            }))
+          : res.items;
+        sessionsPageStore.childrenCache.set(pKey, normalized);
+        setFetchedChildrenMap((prev) => ({ ...prev, [pKey]: normalized }));
+      })
+      .catch(() => {
+        /* Keep already-loaded inline children */
+      })
+      .finally(() => {
+        setLoadingChildrenMap((prev) => {
+          const next = { ...prev };
+          delete next[pKey];
+          return next;
+        });
+      });
+  }, []);
+
+  const mergeChildrenForParent = useCallback(
+    (parent: SessionListItem, inlineChildren: SessionListItem[]): SessionListItem[] => {
+      const pKey = `${parent.peerDevice ?? "local"}:${parent.sessionId}`;
+      const extra = fetchedChildrenMap[pKey] ?? sessionsPageStore.childrenCache.get(pKey) ?? [];
+      if (extra.length === 0) return inlineChildren;
+      const seen = new Set(inlineChildren.map((c) => sessionRowKey(c)));
+      const merged = [...inlineChildren];
+      for (const c of extra) {
+        const ck = sessionRowKey(c);
+        if (!seen.has(ck)) {
+          seen.add(ck);
+          merged.push(c);
+        }
+      }
+      return merged;
+    },
+    [fetchedChildrenMap],
+  );
+
+  // Build threaded time-view entries and apply hierarchy filter.
+  const timeEntries = useMemo(() => {
+    if (hierarchyFilter === "sub-only") {
+      return items
+        .filter((row) => isSubSessionRow(row))
+        .map((row) => ({ row, children: [] as SessionListItem[] }));
+    }
+    const threaded = buildThreadedSessionEntries(items);
+    if (hierarchyFilter === "with-subs") {
+      return threaded.filter(
+        (entry) => entry.children.length > 0 || (entry.row.subsessionCount ?? 0) > 0,
+      );
+    }
+    return threaded;
+  }, [items, hierarchyFilter]);
+
+  const projectGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        name: string;
+        path: string;
+        devices: string[];
+        totalTokens: number;
+        totalCostCny: number;
+        latestAt: number;
+        subCount: number;
+        sessions: SessionListItem[];
+      }
+    >();
+    for (const row of items) {
+      const devLabel = row.peerDevice || row.deviceLabel || (row.isLocal === false ? "WSL" : "本机");
+      const key = `${row.workspaceKey || "__default__"}::${devLabel}`;
+      let group = map.get(key);
+      if (!group) {
+        group = {
+          key,
+          name: row.workspaceName || row.workspaceKey || "未分组工作区",
+          path: row.workspaceKey && row.workspaceKey !== row.workspaceName ? row.workspaceKey : "",
+          devices: [devLabel],
+          totalTokens: 0,
+          totalCostCny: 0,
+          latestAt: 0,
+          subCount: 0,
+          sessions: [],
+        };
+        map.set(key, group);
+      }
+      if (!group.devices.includes(devLabel)) group.devices.push(devLabel);
+      group.sessions.push(row);
+      group.totalTokens += row.totalTokens;
+      group.totalCostCny += row.costCny;
+      if (isSubSessionRow(row)) group.subCount += 1;
+      const ts = row.updatedAt ?? row.createdAt ?? 0;
+      if (ts > group.latestAt) group.latestAt = ts;
+    }
+
+    return [...map.values()]
+      .map((group) => {
+        const entries =
+          hierarchyFilter === "sub-only"
+            ? group.sessions
+                .filter((row) => isSubSessionRow(row))
+                .map((row) => ({ row, children: [] as SessionListItem[] }))
+            : buildThreadedSessionEntries(group.sessions).filter((entry) =>
+                hierarchyFilter === "with-subs"
+                  ? entry.children.length > 0 || (entry.row.subsessionCount ?? 0) > 0
+                  : true,
+              );
+        return { ...group, entries };
+      })
+      .filter((group) => group.entries.length > 0)
+      .sort((a, b) =>
+        sortBy === "tokens"
+          ? order === "asc"
+            ? a.totalTokens - b.totalTokens
+            : b.totalTokens - a.totalTokens
+          : order === "asc"
+            ? a.latestAt - b.latestAt
+            : b.latestAt - a.latestAt,
+      );
+  }, [items, sortBy, order, hierarchyFilter]);
+
+  // First parent with sub-sessions auto-expands so sub-agents are immediately visible.
+  const firstParentWithSubsKey = useMemo(() => {
+    const entries =
+      viewMode === "project"
+        ? projectGroups.flatMap((g) => g.entries)
+        : timeEntries;
+    const hit = entries.find(
+      (e) => e.children.length > 0 || (e.row.subsessionCount ?? 0) > 0,
+    );
+    return hit ? sessionRowKey(hit.row) : null;
+  }, [viewMode, projectGroups, timeEntries]);
+
+  // Resolve currently selected session for the right Quick-Preview panel.
+  const selectedSession = useMemo<SessionListItem | null>(() => {
+    if (selectedRowKey) {
+      const exact = allKnownItems.find((row) => sessionRowKey(row) === selectedRowKey);
+      if (exact) return exact;
+    }
+    if (viewMode === "project") {
+      return projectGroups[0]?.entries[0]?.row ?? null;
+    }
+    return timeEntries[0]?.row ?? null;
+  }, [selectedRowKey, allKnownItems, viewMode, projectGroups, timeEntries]);
+
+  // Children of the selected session (for the right Quick-Preview panel).
+  const selectedChildren = useMemo(() => {
+    if (!selectedSession) return [];
+    const inline = allKnownItems.filter(
+      (row) =>
+        row.parentSessionId === selectedSession.sessionId &&
+        (row.peerDevice ?? undefined) === (selectedSession.peerDevice ?? undefined),
+    );
+    return mergeChildrenForParent(selectedSession, inline);
+  }, [selectedSession, allKnownItems, mergeChildrenForParent]);
+
+  // Ensure cross-page children load when a parent with `subsessionCount` is selected.
+  useEffect(() => {
+    if (!selectedSession) return;
+    const expected = selectedSession.subsessionCount ?? 0;
+    if (expected > selectedChildren.length) {
+      loadMissingChildren(selectedSession);
+    }
+  }, [selectedSession, selectedChildren.length, loadMissingChildren]);
+
+  // Fetch compact 4-message preview for the selected session.
+  useEffect(() => {
+    if (!selectedSession) {
+      setPreviewData(null);
+      setPreviewLoading(false);
+      setPreviewError(null);
+      return;
+    }
+    const pKey = sessionRowKey(selectedSession);
+    const cached = sessionsPageStore.previewCache.get(pKey);
+    if (cached && previewRetrySeq === 0) {
+      setPreviewData(cached);
+      setPreviewLoading(false);
+      setPreviewError(null);
+      return;
+    }
+    const controller = new AbortController();
+    setPreviewLoading(true);
+    setPreviewError(null);
+    fetchSessionPreview(selectedSession.tool, selectedSession.sessionId, {
+      limit: 4,
+      sessionScope: selectedSession.sessionScope,
+      peerDevice: selectedSession.peerDevice || undefined,
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        sessionsPageStore.previewCache.set(pKey, res);
+        setPreviewData(res);
+        setPreviewLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setPreviewData(null);
+        setPreviewError(err instanceof Error ? err.message : "加载对话速览失败");
+        setPreviewLoading(false);
+      });
+    return () => controller.abort();
+  }, [selectedSession, previewRetrySeq]);
 
   const allToolsTotalCount = useMemo(
     () => Object.values(data?.toolCounts ?? {}).reduce((sum, n) => sum + n, 0),
@@ -519,62 +816,60 @@ export function SessionsPage({
     return list;
   }, [meta, data?.toolCounts]);
 
-  const projectGroups = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        key: string;
-        name: string;
-        path: string;
-        devices: string[];
-        totalTokens: number;
-        totalCostCny: number;
-        latestAt: number;
-        sessions: SessionListItem[];
-      }
-    >();
-    for (const row of items) {
-      const devLabel = row.peerDevice || row.deviceLabel || (row.isLocal === false ? "WSL" : "本机");
-      const key = `${row.workspaceKey || "__default__"}::${devLabel}`;
-      let group = map.get(key);
-      if (!group) {
-        group = {
-          key,
-          name: row.workspaceName || row.workspaceKey || "未分组工作区",
-          path: row.workspaceKey && row.workspaceKey !== row.workspaceName ? row.workspaceKey : "",
-          devices: [devLabel],
-          totalTokens: 0,
-          totalCostCny: 0,
-          latestAt: 0,
-          sessions: [],
-        };
-        map.set(key, group);
-      }
-      if (!group.devices.includes(devLabel)) group.devices.push(devLabel);
-      group.sessions.push(row);
-      group.totalTokens += row.totalTokens;
-      group.totalCostCny += row.costCny;
-      const ts = row.updatedAt ?? row.createdAt ?? 0;
-      if (ts > group.latestAt) group.latestAt = ts;
+  const isGroupOpen = (key: string, index: number) => {
+    if (debouncedSearch.trim().length > 0 || hierarchyFilter !== "all") {
+      return !collapsedGroups.has(key);
     }
-    return [...map.values()].sort((a, b) =>
-      sortBy === "tokens"
-        ? order === "asc"
-          ? a.totalTokens - b.totalTokens
-          : b.totalTokens - a.totalTokens
-        : order === "asc"
-          ? a.latestAt - b.latestAt
-          : b.latestAt - a.latestAt,
-    );
-  }, [items, sortBy, order]);
+    if (index === 0) return !collapsedGroups.has(key);
+    return expandedGroups.has(key);
+  };
 
-  const toggleGroup = (key: string) => {
-    setExpandedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+  const toggleGroup = (key: string, index: number) => {
+    const currentlyOpen = isGroupOpen(key, index);
+    if (currentlyOpen) {
+      setCollapsedGroups((prev) => new Set(prev).add(key));
+      setExpandedGroups((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    } else {
+      setExpandedGroups((prev) => new Set(prev).add(key));
+      setCollapsedGroups((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    }
+  };
+
+  const isParentExpanded = (rowKey: string, hasChildren: boolean) => {
+    if (!hasChildren) return false;
+    if (rowKey in toggledParents) return Boolean(toggledParents[rowKey]);
+    return (
+      statusFilter === "archived" ||
+      debouncedSearch.trim().length > 0 ||
+      hierarchyFilter !== "all" ||
+      rowKey === firstParentWithSubsKey
+    );
+  };
+
+  const toggleParent = (row: SessionListItem, rowKey: string, currentlyExpanded: boolean) => {
+    const nextOpen = !currentlyExpanded;
+    setToggledParents((prev) => ({ ...prev, [rowKey]: nextOpen }));
+    if (nextOpen && (row.subsessionCount ?? 0) > 0) {
+      loadMissingChildren(row);
+    }
+  };
+
+  const handleSelectRow = (row: SessionListItem) => {
+    setSelectedRowKey(sessionRowKey(row));
+    setPreviewRetrySeq(0);
+    if (window.innerWidth < 1280) {
+      window.requestAnimationFrame(() => {
+        previewRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    }
   };
 
   const openFullDetail = (item: SessionListItem) => {
@@ -585,6 +880,16 @@ export function SessionsPage({
       peerDevice: item.peerDevice || undefined,
       item,
     });
+  };
+
+  const handleCopyText = (text: string, label: string) => {
+    navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopiedNotice(label);
+        window.setTimeout(() => setCopiedNotice(null), 1800);
+      })
+      .catch(() => {});
   };
 
   const confirmKimiAction = async () => {
@@ -626,7 +931,7 @@ export function SessionsPage({
   const enrichedDetail: SessionDetailTarget | null = useMemo(() => {
     if (!activeDetail) return null;
     if (activeDetail.item) return activeDetail;
-    const matched = items.find(
+    const matched = allKnownItems.find(
       (r) =>
         r.peerDevice === activeDetail.peerDevice &&
         r.tool === activeDetail.tool &&
@@ -634,7 +939,25 @@ export function SessionsPage({
         (!activeDetail.sessionScope || r.sessionScope === activeDetail.sessionScope),
     );
     return matched ? { ...activeDetail, item: matched } : activeDetail;
-  }, [activeDetail, items]);
+  }, [activeDetail, allKnownItems]);
+
+  // Token composition percentages for the right Quick-Preview panel.
+  // Keep all hooks strictly above early returns so opening SessionDetailView preserves hook order.
+  const selectedComposition = useMemo(() => {
+    if (!selectedSession || selectedSession.totalTokens <= 0) return null;
+    const sum =
+      selectedSession.inputCacheRead +
+      selectedSession.inputCacheCreation +
+      selectedSession.inputOther +
+      selectedSession.output;
+    if (sum <= 0) return null;
+    return {
+      cacheRead: (selectedSession.inputCacheRead / sum) * 100,
+      cacheWrite: (selectedSession.inputCacheCreation / sum) * 100,
+      input: (selectedSession.inputOther / sum) * 100,
+      output: (selectedSession.output / sum) * 100,
+    };
+  }, [selectedSession]);
 
   const confirmModal = pendingKimi ? (
     <Modal
@@ -667,678 +990,962 @@ export function SessionsPage({
         <p role="alert" className="mt-3 text-destructive">{kimiNotice.text}</p>
       ) : null}
       <div className="mt-4 flex items-center justify-end gap-2">
-        <button
-          type="button"
-          disabled={kimiBusy}
-          onClick={() => setPendingKimi(null)}
-          className="h-8 rounded-md border border-border/80 px-3 text-foreground hover:bg-secondary disabled:opacity-50"
-        >
+        <Button variant="surface" size="md" disabled={kimiBusy} onClick={() => setPendingKimi(null)}>
           取消
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant={pendingKimi.action === "delete" || pendingKimi.action === "cleanup" ? "danger" : "primary"}
+          size="md"
           disabled={kimiBusy || readOnly}
           onClick={() => void confirmKimiAction()}
-          className={`h-8 rounded-md px-3 font-medium transition-opacity hover:opacity-90 disabled:opacity-50 ${
-            pendingKimi.action === "delete" || pendingKimi.action === "cleanup"
-              ? "bg-destructive text-destructive-foreground"
-              : "bg-primary text-primary-foreground"
-          }`}
         >
           {kimiBusy ? "执行中…" : kimiActions[pendingKimi.action].confirm}
-        </button>
+        </Button>
       </div>
     </Modal>
   ) : null;
 
-  const notice = !pendingKimi && kimiNotice ? (
-    <div
-      role={kimiNotice.kind === "error" ? "alert" : "status"}
-      className={`flex items-center justify-between gap-2 border-b border-border/60 py-2 text-xs ${
-        kimiNotice.kind === "error" ? "text-destructive" : "text-foreground"
-      }`}
-    >
-      <span>{kimiNotice.text}</span>
-      <button
-        type="button"
-        aria-label="关闭操作提示"
-        onClick={() => setKimiNotice(null)}
-        className="text-muted-foreground hover:text-foreground"
+  const kimiBanner =
+    !pendingKimi && kimiNotice ? (
+      <div
+        role={kimiNotice.kind === "error" ? "alert" : "status"}
+        className={`tp-well flex items-center justify-between gap-2 px-4 py-2.5 text-xs ${
+          kimiNotice.kind === "error" ? "text-destructive" : "text-success"
+        }`}
       >
-        <IconClose size={12} />
-      </button>
-    </div>
-  ) : null;
+        <span>{kimiNotice.text}</span>
+        <button
+          type="button"
+          aria-label="关闭操作提示"
+          onClick={() => setKimiNotice(null)}
+          className="text-muted-foreground hover:text-foreground"
+        >
+          <IconClose size={12} />
+        </button>
+      </div>
+    ) : null;
 
   if (enrichedDetail) {
     return (
-      <>
-        {notice}
+      <div className="space-y-3 pb-6">
+        {kimiBanner}
         <Suspense fallback={<div role="status" className="p-4 text-xs text-muted-foreground">加载中…</div>}>
           <SessionDetailView
-            key={JSON.stringify([enrichedDetail.peerDevice, enrichedDetail.tool, enrichedDetail.sessionId, enrichedDetail.sessionScope])}
+            key={JSON.stringify([
+              enrichedDetail.peerDevice,
+              enrichedDetail.tool,
+              enrichedDetail.sessionId,
+              enrichedDetail.sessionScope,
+            ])}
             target={enrichedDetail}
             currency={currency}
             fxRate={fxRate}
             readOnly={readOnly || Boolean(enrichedDetail.peerDevice)}
+            knownSessions={allKnownItems}
             onBack={onCloseDetail}
+            onSelectSession={(nextTarget) => onOpenDetail(nextTarget)}
             onInspectRequests={onInspectRequests}
             onKimiAction={(action, item) => requestKimiAction({ action, item })}
           />
         </Suspense>
         {confirmModal}
-      </>
+      </div>
     );
   }
 
-  const toggleParent = (key: string) => {
-    setExpandedParents((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
-  const renderSessionListItem = (
-    row: SessionListItem,
-    indented = false,
-    opts?: { childSessions?: SessionListItem[]; isSubthread?: boolean },
-  ) => {
+  const renderThreadedRow = (entry: ThreadedSessionEntry, hideWorkspace = false) => {
+    const { row } = entry;
+    const rowKey = sessionRowKey(row);
+    const mergedChildren = mergeChildrenForParent(row, entry.children);
+    const totalSubCount = Math.max(mergedChildren.length, row.subsessionCount ?? 0);
+    const hasSubs = totalSubCount > 0;
+    const expanded = isParentExpanded(rowKey, hasSubs);
+    const isSelected = selectedSession ? sessionRowKey(selectedSession) === rowKey : false;
+    const origin = sessionOriginMeta(row);
     const stamp = row.updatedAt ?? row.createdAt ?? 0;
-    const isKimiWritable =
-      !readOnly && !row.peerDevice && row.tool === "kimi-code" && (row.isLocal ?? true);
     const devLabel = row.peerDevice || row.deviceLabel || (row.isLocal === false ? "WSL" : "本机");
-    const cachePct = `${(row.cacheHitRate * 100).toFixed(1)}%`;
-
-    const hoverDetail = (
-      <div className="space-y-2">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <ProviderMark tool={row.tool} label={row.toolLabel} size={15} />
-            <span className="break-words text-xs font-semibold text-foreground">
-              {row.title || row.sessionId}
-            </span>
-          </div>
-          <span
-            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-              devLabel === "本机"
-                ? "bg-secondary text-muted-foreground"
-                : "bg-primary/15 text-primary"
-            }`}
-          >
-            {devLabel}
-          </span>
-        </div>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
-          <dt className="text-muted-foreground">工具</dt>
-          <dd className="text-foreground">
-            {row.toolLabel}
-            {row.archived ? "（已归档）" : ""}
-          </dd>
-          {row.primaryModel ? (
-            <>
-              <dt className="text-muted-foreground">主模型</dt>
-              <dd className="font-mono text-foreground">{row.primaryModel}</dd>
-            </>
-          ) : null}
-          {row.workspaceName || row.workspaceKey ? (
-            <>
-              <dt className="text-muted-foreground">工作区</dt>
-              <dd className="break-all font-mono text-[10px] text-foreground">
-                {row.workspaceKey || row.workspaceName}
-              </dd>
-            </>
-          ) : null}
-          <dt className="text-muted-foreground">会话 ID</dt>
-          <dd className="break-all font-mono text-[10px] text-foreground">{row.sessionId}</dd>
-          {row.parentSessionId ? (
-            <>
-              <dt className="text-muted-foreground">父会话 ID</dt>
-              <dd className="break-all font-mono text-[10px] text-foreground">
-                {row.parentSessionId}
-              </dd>
-            </>
-          ) : null}
-          {row.hostLinked || row.hostOnly || row.takeoverLinked ? (
-            <>
-              <dt className="text-muted-foreground">会话关联</dt>
-              <dd className="text-foreground">
-                {row.hostOnly
-                  ? "桌面宿主会话（暂无可关联用量）"
-                  : row.takeoverLinked
-                    ? "已关联桌面宿主 · 含跨工具接管"
-                    : "已关联桌面宿主元数据与正文"}
-              </dd>
-            </>
-          ) : null}
-          {row.hostSessionId && row.hostSessionId !== row.sessionId ? (
-            <>
-              <dt className="text-muted-foreground">宿主线程 ID</dt>
-              <dd className="break-all font-mono text-[10px] text-foreground">
-                {row.hostSessionId}
-              </dd>
-            </>
-          ) : null}
-          {row.createdAt ? (
-            <>
-              <dt className="text-muted-foreground">创建时间</dt>
-              <dd className="num text-foreground">{fmtFullTime(row.createdAt)}</dd>
-            </>
-          ) : null}
-          {row.updatedAt ? (
-            <>
-              <dt className="text-muted-foreground">最近活跃</dt>
-              <dd className="num text-foreground">{fmtFullTime(row.updatedAt)}</dd>
-            </>
-          ) : null}
-          <dt className="text-muted-foreground">请求 / 费用</dt>
-          <dd className="num text-foreground">
-            {row.hostOnly
-              ? "暂无可关联用量"
-              : isUnpriced(row)
-                ? `${fmtInt(row.requests)} 次请求 · 未定价`
-                : `${fmtInt(row.requests)} 次请求 · ${fmtMoney(row.costCny, currency, fxRate)}${(row.unpricedRequests ?? 0) > 0 ? `（${unpricedNote(row.unpricedRequests ?? 0)}）` : ""}`}
-          </dd>
-          {!row.hostOnly ? (
-            <>
-              <dt className="text-muted-foreground">Token 明细</dt>
-              <dd className="num text-foreground">
-                总计 {fmtTokensCompact(row.totalTokens)}（输入 {fmtTokensCompact(row.inputOther)} · 缓存读{" "}
-                {fmtTokensCompact(row.inputCacheRead)} · 输出 {fmtTokensCompact(row.output)} · 命中率{" "}
-                {cachePct}）
-              </dd>
-            </>
-          ) : null}
-        </dl>
-      </div>
-    );
-
-    const rowKey = `${row.peerDevice ?? "local"}:${row.tool}:${row.sessionScope ?? ""}:${row.sessionId}`;
-    const childSessions = opts?.childSessions ?? [];
-    const isSubthread = opts?.isSubthread ?? false;
-    const parentExpanded =
-      childSessions.length > 0 &&
-      (statusFilter === "archived" ||
-        debouncedSearch.trim().length > 0 ||
-        expandedParents.has(rowKey));
-    const originBadge = sessionOriginLabel(row.sessionOrigin, row.threadSource);
+    const pKey = `${row.peerDevice ?? "local"}:${row.sessionId}`;
+    const loadingKids = Boolean(loadingChildrenMap[pKey]);
 
     return (
-      <li key={rowKey} className="list-none">
+      <div key={rowKey} className="border-b border-border/45 last:border-b-0">
         <div
-          className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 py-3 transition-colors hover:bg-secondary/45 ${
-            isSubthread
-              ? indented
-                ? "pl-16 pr-4"
-                : "pl-10 pr-4"
-              : indented
-                ? "pl-10 pr-4"
-                : "px-4"
-          }`}
-        >
-          <HoverCard
-            className="min-w-0 flex-[1_1_32rem]"
-            widthClassName="w-[380px] max-w-[92vw]"
-            content={hoverDetail}
-            trigger={
-              <button
-                type="button"
-                onClick={() => openFullDetail(row)}
-                className="flex w-full min-w-0 flex-col gap-1 text-left"
-              >
-                <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  <span className="inline-flex min-w-0 flex-[1_1_22rem] items-center gap-2">
-                    <ProviderMark tool={row.tool} label={row.toolLabel} size={15} />
-                    <span className="truncate text-sm font-medium text-foreground">
-                      {row.title || row.sessionId}
-                    </span>
-                  </span>
-                  <span className="num flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 pl-[23px] sm:pl-0">
-                    {originBadge ? (
-                      <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                        {originBadge}
-                      </span>
-                    ) : null}
-                    {!indented ? (
-                      <span
-                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                          devLabel === "本机"
-                            ? "bg-secondary/80 text-muted-foreground"
-                            : devLabel.startsWith("WSL")
-                              ? "bg-primary/15 text-primary"
-                              : "bg-accent text-accent-foreground"
-                        }`}
-                      >
-                        {devLabel}
-                      </span>
-                    ) : null}
-                    {row.archived ? (
-                      <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                        已归档
-                      </span>
-                    ) : null}
-                    {row.hostOnly ? (
-                      <span className="rounded bg-secondary/60 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                        暂无可关联用量
-                      </span>
-                    ) : row.totalTokens > 0 ? (
-                      <span className="rounded bg-secondary/80 px-1.5 py-0.5 text-[11px] text-foreground/85">
-                        {fmtTokensCompact(row.totalTokens)} Token
-                      </span>
-                    ) : null}
-                    <span className="text-[11px] text-muted-foreground">
-                      {stamp ? fmtShortTime(stamp) : "—"}
-                    </span>
-                  </span>
-                </div>
-
-                <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-[23px] text-[11px] text-muted-foreground">
-                  <span>{row.toolLabel}</span>
-                  {!indented && row.workspaceName ? (
-                    <span className="truncate font-mono opacity-85">{row.workspaceName}</span>
-                  ) : null}
-                  {row.primaryModel ? (
-                    <span className="truncate opacity-75">· {row.primaryModel}</span>
-                  ) : null}
-                  {isUnpriced(row) ? (
-                    <span className="num opacity-75">· 未定价</span>
-                  ) : row.costCny > 0 ? (
-                    <span
-                      className="num opacity-75"
-                      title={(row.unpricedRequests ?? 0) > 0 ? unpricedNote(row.unpricedRequests ?? 0) : undefined}
-                    >
-                      · {fmtMoney(row.costCny, currency, fxRate)}
-                    </span>
-                  ) : null}
-                </div>
-              </button>
+          role="button"
+          tabIndex={0}
+          data-selected={isSelected ? "true" : undefined}
+          onClick={() => handleSelectRow(row)}
+          onDoubleClick={() => openFullDetail(row)}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              handleSelectRow(row);
             }
-          />
-
-          {childSessions.length > 0 ? (
-            <button
-              type="button"
-              aria-expanded={parentExpanded}
-              onClick={() => toggleParent(rowKey)}
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-            >
-              {parentExpanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-              <span className="num">{fmtInt(childSessions.length)} 个子线程</span>
-            </button>
-          ) : null}
-
-          {isKimiWritable ? (
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                disabled={kimiBusy}
-                onClick={() =>
-                  requestKimiAction({ action: row.archived ? "unarchive" : "archive", item: row })
-                }
-                title={row.archived ? "取消归档" : "归档"}
-                className="rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-45"
-              >
-                {row.archived ? "恢复" : "归档"}
-              </button>
-              <button
-                type="button"
-                disabled={kimiBusy}
-                onClick={() => requestKimiAction({ action: "delete", item: row })}
-                title="删除会话"
-                aria-label="删除会话"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-destructive/80 transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-45"
-              >
-                <IconTrash size={13} />
-              </button>
-            </div>
-          ) : null}
-        </div>
-        {parentExpanded ? (
-          <ul className="divide-y divide-border/40 border-t border-border/40">
-            {childSessions.map((child) =>
-              renderSessionListItem(child, indented, { isSubthread: true }),
-            )}
-          </ul>
-        ) : null}
-      </li>
-    );
-  };
-
-  return (
-    <div className="flex flex-col gap-4 pb-6">
-      <section className="tp-well overflow-hidden">
-        {/* Card Header (legacy style) */}
-        <div className="flex flex-col gap-2 border-b border-border/60 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <h1 className="text-base font-semibold tracking-tight text-foreground">会话历史</h1>
-            <p className="mt-1 text-xs text-muted-foreground">
-              统一浏览本机与已配对设备的 AI 编程会话；点击任意条目进入独立对话详情与目录导览
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            {syncingCount > 0 ? (
-              <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-secondary/50 px-2 py-0.5 text-[11px] text-muted-foreground">
-                <IconRefresh size={11} className="icon-spin text-primary" />
-                <span>同步远端中…</span>
-              </span>
-            ) : null}
-            <span className="text-xs text-muted-foreground num">共 {fmtInt(total)} 个会话</span>
-            <button
-              type="button"
-              disabled={loading || syncingCount > 0}
-              onClick={() => {
-                forceRefreshRef.current = true;
-                setRefreshNonce((n) => n + 1);
-              }}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card px-3 text-xs text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
-            >
-              <IconRefresh size={13} className={loading || syncingCount > 0 ? "icon-spin text-primary" : ""} />
-              <span>刷新</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-3 p-4">
-          {/* Ordered Filter Bar matching legacy: Device -> Tool -> Status -> Sort -> Search -> By Time / By Project */}
-          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-1 flex-wrap items-center gap-2">
-              {remotePeers.length > 0 ? (
-                <FilterDropdown
-                  ariaLabel="设备来源"
-                  allLabel="全部设备"
-                  options={deviceOptions}
-                  value={selectedDevices}
-                  onChange={(next) => {
-                    setSelectedDevices(next);
-                    setExpandedGroups(new Set());
-                  }}
-                  triggerIcon={<IconMonitor size={12} className="text-muted-foreground" />}
-                  triggerClassName="min-w-[132px] max-w-[200px]"
-                />
-              ) : null}
-
-              <FilterDropdown
-                ariaLabel="筛选工具"
-                allLabel="全部工具"
-                allRightText={allToolsTotalCount > 0 ? fmtInt(allToolsTotalCount) : undefined}
-                options={toolOptions}
-                value={selectedTools}
-                onChange={setSelectedTools}
-                triggerClassName="min-w-[164px] max-w-[220px]"
-              />
-
-              <SingleSelect
-                ariaLabel="会话状态"
-                value={statusFilter}
-                onChange={(val) => setStatusFilter((val as ArchiveFilter) || "all")}
-                options={STATUS_OPTIONS}
-                className="w-[112px]"
-              />
-
-              <div className="flex items-center gap-1">
-                <SingleSelect
-                  ariaLabel="排序字段"
-                  value={sortBy}
-                  onChange={(val) => setSortBy((val as SortField) || "updatedAt")}
-                  options={SORT_OPTIONS}
-                  className="w-[114px]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setOrder((d) => (d === "desc" ? "asc" : "desc"))}
-                  title={order === "desc" ? "降序（点击切升序）" : "升序（点击切降序）"}
-                  aria-label={order === "desc" ? "切换为升序" : "切换为降序"}
-                  className="h-8 rounded-md border border-border/80 bg-card px-2 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
-                >
-                  {order === "desc" ? "↓" : "↑"}
-                </button>
+          }}
+          className="tp-session-row cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45"
+        >
+          {/* Col 1: Tool + Title + Short ID + Sub-Session Trigger */}
+          <div className="flex min-w-0 items-center gap-2.5">
+            <ProviderMark tool={row.tool} label={row.toolLabel} size={16} />
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {origin ? (
+                  <span
+                    className={`tp-tag ${
+                      origin.tone === "amber"
+                        ? "tp-tag-amber"
+                        : origin.tone === "primary"
+                          ? "tp-tag-primary"
+                          : "tp-tag-soft"
+                    }`}
+                  >
+                    <IconGitBranch size={9} />
+                    <span>{origin.label}</span>
+                  </span>
+                ) : null}
+                <span className="truncate text-[13px] font-medium text-foreground">
+                  {row.title || row.threadSource || row.sessionId}
+                </span>
+                <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                  {shortSessionId(row.sessionId)}
+                </span>
+                {row.archived ? (
+                  <span className="tp-tag tp-tag-soft">归档</span>
+                ) : null}
+                {!hideWorkspace && devLabel !== "本机" ? (
+                  <span className="tp-tag tp-tag-soft">{devLabel}</span>
+                ) : null}
               </div>
 
-              <div className="relative min-w-[200px] flex-1 max-w-sm">
-                <IconSearch
-                  size={13}
-                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-                />
-                <input
-                  type="text"
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  aria-label="搜索会话标题、ID 或项目路径"
-                  placeholder="搜索会话标题、ID 或项目路径…"
-                  className="h-8 w-full rounded-md border border-border/80 bg-transparent pl-8 pr-7 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-primary/40"
-                />
-                {searchInput ? (
+              <div className="num mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground">
+                <span className="truncate">{row.primaryModel || row.toolLabel}</span>
+                {!hideWorkspace && row.workspaceName ? (
+                  <span className="truncate font-mono opacity-80">· {row.workspaceName}</span>
+                ) : null}
+                {!row.hostOnly ? (
+                  <>
+                    <span>· {fmtInt(row.requests)} 请求</span>
+                    {row.totalTokens > 0 ? (
+                      <span>· 缓存 {fmtPct(row.cacheHitRate)}</span>
+                    ) : null}
+                  </>
+                ) : (
+                  <span>· 宿主会话</span>
+                )}
+                {row.parentSessionId && !hideWorkspace ? (
+                  <span className="font-mono text-[10.5px] opacity-80">
+                    · 父 {shortSessionId(row.parentSessionId)}
+                  </span>
+                ) : null}
+                {hasSubs ? (
                   <button
                     type="button"
-                    aria-label="清除搜索"
-                    onClick={() => setSearchInput("")}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    aria-expanded={expanded}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleParent(row, rowKey, expanded);
+                    }}
+                    className="ml-0.5 inline-flex items-center gap-1 rounded-full bg-primary/12 px-2 py-[1px] text-[10.5px] font-medium text-accent-foreground transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
                   >
-                    <IconClose size={12} />
+                    <IconGitBranch size={10} />
+                    <span>{fmtInt(totalSubCount)} 子代理</span>
+                    {expanded ? <IconChevronDown size={10} /> : <IconChevronRight size={10} />}
                   </button>
                 ) : null}
               </div>
             </div>
-
-            <SegmentedTabs<ViewMode>
-              ariaLabel="会话分组"
-              value={viewMode}
-              onChange={setViewMode}
-              options={[{ value: "time", label: "按时间" }, { value: "project", label: "按项目" }]}
-            />
           </div>
 
-          {peerWarnings.length > 0 ? (
-            <div className="border-b border-border/60 py-2 text-xs text-warning">
-              部分远程设备暂不可达（已展示其余设备会话）：{peerWarnings.join("、")}
-            </div>
+          {/* Col 2: Cost */}
+          <div className="num hidden text-right text-xs text-muted-foreground sm:block">
+            {row.hostOnly
+              ? "—"
+              : isUnpriced(row)
+                ? "未定价"
+                : row.costCny > 0
+                  ? fmtMoney(row.costCny, currency, fxRate)
+                  : "—"}
+          </div>
+
+          {/* Col 3: Total Tokens */}
+          <div className="num text-right text-[12.5px] font-semibold text-foreground">
+            {row.hostOnly ? "—" : fmtTokensCompact(row.totalTokens)}
+          </div>
+
+          {/* Col 4: Relative Time */}
+          <div
+            className="num hidden text-right text-[11px] text-muted-foreground sm:block"
+            title={stamp ? fmtFullTime(stamp) : undefined}
+          >
+            {formatRelativeTime(stamp)}
+          </div>
+        </div>
+
+        {/* Indented Sub-Sessions / Sub-Agents Tree Branch */}
+        {expanded ? (
+          <div className="tp-subsession-branch" role="group" aria-label={`${row.title || row.sessionId} 的子会话`}>
+            {loadingKids && mergedChildren.length === 0 ? (
+              <div className="py-1.5" role="status" aria-busy="true">
+                <div className="skeleton h-8 w-full rounded-lg" />
+              </div>
+            ) : mergedChildren.length === 0 ? (
+              <div className="px-2 py-1.5 text-[11px] text-muted-foreground">
+                子会话在当前筛选范围外，点击右侧速览或刷新查看全部。
+              </div>
+            ) : (
+              mergedChildren.map((child) => {
+                const cKey = sessionRowKey(child);
+                const cSelected = selectedSession ? sessionRowKey(selectedSession) === cKey : false;
+                const cOrigin = sessionOriginMeta(child) ?? {
+                  label: "子代理",
+                  tone: "primary" as const,
+                  isSub: true,
+                };
+                const cStamp = child.updatedAt ?? child.createdAt ?? 0;
+
+                return (
+                  <button
+                    key={cKey}
+                    type="button"
+                    data-selected={cSelected ? "true" : undefined}
+                    onClick={() => handleSelectRow(child)}
+                    onDoubleClick={() => openFullDetail(child)}
+                    className="tp-subsession-row focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`tp-tag ${
+                          cOrigin.tone === "amber"
+                            ? "tp-tag-amber"
+                            : cOrigin.tone === "primary"
+                              ? "tp-tag-primary"
+                              : "tp-tag-soft"
+                        }`}
+                      >
+                        <IconGitBranch size={9} />
+                        <span>{cOrigin.label}</span>
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-xs font-medium text-foreground">
+                            {child.title || child.threadSource || child.sessionId}
+                          </span>
+                          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                            {shortSessionId(child.sessionId)}
+                          </span>
+                        </div>
+                        <div className="num truncate text-[10.5px] text-muted-foreground">
+                          {child.primaryModel || child.toolLabel}
+                          {!child.hostOnly ? ` · ${fmtInt(child.requests)} 请求` : ""}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="num hidden text-right text-[11px] text-muted-foreground sm:block">
+                      {child.hostOnly
+                        ? "—"
+                        : isUnpriced(child)
+                          ? "未定价"
+                          : child.costCny > 0
+                            ? fmtMoney(child.costCny, currency, fxRate)
+                            : "—"}
+                    </div>
+
+                    <div className="num text-right text-xs font-semibold text-foreground">
+                      {child.hostOnly ? "—" : fmtTokensCompact(child.totalTokens)}
+                    </div>
+
+                    <div
+                      className="num hidden text-right text-[10.5px] text-muted-foreground sm:block"
+                      title={cStamp ? fmtFullTime(cStamp) : undefined}
+                    >
+                      {formatRelativeTime(cStamp)}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const selectedOrigin = selectedSession ? sessionOriginMeta(selectedSession) : null;
+  const selectedParent =
+    selectedSession?.parentSessionId
+      ? bySessionId.get(`${selectedSession.peerDevice ?? "local"}:${selectedSession.parentSessionId}`) ?? null
+      : null;
+  const selectedIsKimiWritable = Boolean(
+    selectedSession &&
+      !readOnly &&
+      !selectedSession.peerDevice &&
+      selectedSession.tool === "kimi-code" &&
+      (selectedSession.isLocal ?? true),
+  );
+
+  const deviceSummaryText =
+    remotePeers.length > 0 ? `本机与 ${remotePeers.slice(0, 2).join("、")}${remotePeers.length > 2 ? " 等" : ""}` : "本机";
+
+  const hasVisibleList = viewMode === "project" ? projectGroups.length > 0 : timeEntries.length > 0;
+
+  return (
+    <div className="space-y-4 pb-6">
+      {kimiBanner}
+
+      {/* Direction A Page Header */}
+      <header className="tp-page-head">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1">
+          <h1 className="tp-page-h1">会话历史</h1>
+          <span className="num text-xs text-muted-foreground">
+            {fmtInt(total)} 个会话
+            {subsessionStats.subRows > 0 ? ` · 含 ${fmtInt(subsessionStats.subRows)} 个子代理会话` : ""}
+            {" · "}
+            {deviceSummaryText}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {copiedNotice ? (
+            <span role="status" className="tp-tag tp-tag-success">
+              <IconCheck size={10} />
+              <span>{copiedNotice}</span>
+            </span>
+          ) : null}
+          {syncingCount > 0 ? (
+            <span className="tp-tag tp-tag-soft">
+              <IconRefresh size={10} className="icon-spin text-primary" />
+              <span>同步远端中…</span>
+            </span>
+          ) : null}
+          <Button
+            variant="surface"
+            size="md"
+            disabled={loading || syncingCount > 0}
+            onClick={() => {
+              forceRefreshRef.current = true;
+              sessionsPageStore.childrenCache.clear();
+              setRefreshNonce((n) => n + 1);
+            }}
+          >
+            <IconRefresh size={12} className={loading || syncingCount > 0 ? "icon-spin text-primary" : ""} />
+            <span>刷新</span>
+          </Button>
+        </div>
+      </header>
+
+      {/* Canvas Filter Bar */}
+      <div className="tp-canvas-bar">
+        <div className="flex flex-wrap items-center gap-2">
+          {remotePeers.length > 0 ? (
+            <FilterDropdown
+              ariaLabel="设备来源"
+              allLabel="全部设备"
+              options={deviceOptions}
+              value={selectedDevices}
+              onChange={setSelectedDevices}
+              triggerIcon={<IconMonitor size={12} className="text-muted-foreground" />}
+              triggerClassName="min-w-[118px] max-w-[180px]"
+            />
           ) : null}
 
-          {notice}
+          <FilterDropdown
+            ariaLabel="筛选工具"
+            allLabel={allToolsTotalCount > 0 ? `全部工具 (${fmtInt(allToolsTotalCount)})` : "全部工具"}
+            options={toolOptions}
+            value={selectedTools}
+            onChange={setSelectedTools}
+            triggerClassName="min-w-[120px] max-w-[190px]"
+          />
 
-          {error ? (
-            <div role="alert" className="border-b border-border/60 py-2.5 text-xs text-destructive">
-              查询失败：{error}
-            </div>
+          <SingleSelect
+            ariaLabel="归档状态"
+            value={statusFilter}
+            onChange={(val) => setStatusFilter(val as ArchiveFilter)}
+            options={STATUS_OPTIONS}
+            className="min-w-[96px]"
+          />
+
+          <SingleSelect
+            ariaLabel="层级筛选"
+            value={hierarchyFilter}
+            onChange={(val) => setHierarchyFilter(val as HierarchyFilter)}
+            options={HIERARCHY_OPTIONS}
+            className="min-w-[98px]"
+          />
+
+          <div className="inline-flex items-center gap-1">
+            <SingleSelect
+              ariaLabel="排序方式"
+              value={sortBy}
+              onChange={(val) => setSortBy(val as SortField)}
+              options={SORT_OPTIONS}
+              className="min-w-[100px]"
+            />
+            <Button
+              variant="surface"
+              size="md"
+              aria-label={order === "desc" ? "当前降序，点击切换升序" : "当前升序，点击切换降序"}
+              title={order === "desc" ? "降序" : "升序"}
+              onClick={() => setOrder((prev) => (prev === "desc" ? "asc" : "desc"))}
+              className="w-7 justify-center px-0 font-mono"
+            >
+              {order === "desc" ? "↓" : "↑"}
+            </Button>
+          </div>
+
+          <div className="relative w-full sm:w-[238px]">
+            <IconSearch
+              size={12}
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+            />
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              spellCheck={false}
+              autoComplete="off"
+              aria-label="搜索会话标题、短 ID、工作区或子代理"
+              placeholder="搜索标题、短 ID 或工作区…"
+              className="h-[29px] w-full rounded-[var(--control-radius)] border border-border/80 bg-[hsl(var(--control-surface))] pl-7 pr-7 text-xs text-foreground transition-colors placeholder:text-muted-foreground/70 focus:border-primary/75 focus:outline-none focus:ring-2 focus:ring-primary/20"
+            />
+            {searchInput ? (
+              <button
+                type="button"
+                aria-label="清除搜索"
+                onClick={() => {
+                  setSearchInput("");
+                  setDebouncedSearch("");
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                <IconClose size={12} />
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <SegmentedTabs<ViewMode>
+          ariaLabel="会话分组视图"
+          value={viewMode}
+          onChange={setViewMode}
+          options={[
+            { value: "time", label: "按时间" },
+            { value: "project", label: "按项目" },
+          ]}
+        />
+      </div>
+
+      {/* Peer Warning & Error Banners */}
+      {peerWarnings.length > 0 ? (
+        <div role="alert" className="tp-well border border-warning/35 px-4 py-2.5 text-xs text-warning">
+          部分远程设备会话暂不可达（已展示其余设备）：{peerWarnings.join("、")}
+        </div>
+      ) : null}
+
+      {error ? (
+        <div
+          role="alert"
+          className="tp-well flex flex-wrap items-center justify-between gap-2 border border-destructive/30 px-4 py-3 text-xs text-destructive"
+        >
+          <span>加载会话历史失败：{error}</span>
+          <Button variant="surface" size="sm" onClick={() => setRefreshNonce((n) => n + 1)}>
+            重试
+          </Button>
+        </div>
+      ) : null}
+
+      {/* Loading Skeleton */}
+      {loading && !data ? (
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label="正在加载会话历史"
+          className="grid grid-cols-1 items-start gap-[18px] xl:grid-cols-[minmax(0,1.5fr)_396px]"
+        >
+          <div className="tp-well space-y-2 p-4">
+            {Array.from({ length: 7 }).map((_, i) => (
+              <div key={i} className="skeleton h-12 w-full rounded-lg" />
+            ))}
+          </div>
+          <div className="skeleton h-[380px] w-full rounded-[var(--radius)]" />
+        </div>
+      ) : null}
+
+      {/* Empty State */}
+      {!loading && data && !hasVisibleList ? (
+        <section className="tp-well flex flex-col items-center justify-center gap-2.5 px-6 py-14 text-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-foreground/[0.05] text-muted-foreground">
+            <IconSessions size={20} />
+          </div>
+          <h2 className="text-sm font-semibold text-foreground">
+            {total === 0 ? "暂无已索引的会话记录" : "当前筛选条件下没有匹配的会话"}
+          </h2>
+          <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+            {hierarchyFilter !== "all"
+              ? "当前范围内未发现符合该层级的子代理或主会话，可切换回「全部层级」查看。"
+              : "尝试清除关键词或调整工具 / 状态筛选条件。"}
+          </p>
+          {(selectedTools.length > 0 || statusFilter !== "all" || hierarchyFilter !== "all" || searchInput) ? (
+            <Button
+              variant="surface"
+              size="md"
+              onClick={() => {
+                setSelectedTools([]);
+                setStatusFilter("all");
+                setHierarchyFilter("all");
+                setSearchInput("");
+                setDebouncedSearch("");
+              }}
+            >
+              清除全部筛选
+            </Button>
           ) : null}
+        </section>
+      ) : null}
 
-          {/* Clean list container */}
-          <div className="min-w-0 border-t border-border/60">
-            {loading && items.length === 0 ? (
-              <div className="space-y-2.5 p-4">
-                {Array.from({ length: 8 }).map((_, i) => (
-                  <div key={i} className="skeleton h-12 w-full" />
-                ))}
-              </div>
-            ) : items.length === 0 ? (
-              <div className="py-16 text-center text-xs text-muted-foreground">
-                暂无匹配的会话记录
-              </div>
-            ) : viewMode === "project" ? (
-              <ul className="divide-y divide-border/60">
-                {projectGroups.map((group) => {
-                  const isOpen =
-                    statusFilter === "archived" ||
-                    debouncedSearch.trim().length > 0 ||
-                    expandedGroups.has(group.key);
-                  const canCleanEmptyKimi =
-                    !readOnly &&
-                    group.sessions.every(
-                      (r) =>
-                        !r.peerDevice &&
-                        r.tool === "kimi-code" &&
-                        r.isLocal !== false &&
-                        Boolean(r.kimiWorkspaceId) &&
-                        r.kimiWorkspaceId === group.sessions[0].kimiWorkspaceId &&
-                        r.archived,
-                    );
-                  return (
-                    <li key={group.key}>
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 transition-colors hover:bg-secondary/40">
-                        <button
-                          type="button"
-                          onClick={() => toggleGroup(group.key)}
-                          aria-expanded={isOpen}
-                          className="flex min-w-0 flex-[1_1_32rem] flex-wrap items-center justify-between gap-2 text-left"
-                        >
-                          <div className="flex min-w-0 flex-[1_1_22rem] flex-wrap items-center gap-2">
-                            {isOpen ? (
-                              <IconChevronDown size={14} className="shrink-0 text-muted-foreground" />
-                            ) : (
-                              <IconChevronRight size={14} className="shrink-0 text-muted-foreground" />
-                            )}
-                            <IconFolder size={14} className="shrink-0 text-muted-foreground/80" />
-                            <span className="min-w-0 flex-[1_1_10rem] truncate text-sm font-medium text-foreground">
-                              {group.name}
-                            </span>
-                            {group.devices.map((devLabel) => (
-                              <span
-                                key={devLabel}
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                  devLabel === "本机"
-                                    ? "bg-secondary/80 text-muted-foreground"
-                                    : devLabel.startsWith("WSL")
-                                      ? "bg-primary/15 text-primary"
-                                      : "bg-accent text-accent-foreground"
-                                }`}
-                              >
-                                {devLabel}
-                              </span>
-                            ))}
-                            {group.path ? (
-                              <span
-                                className="hidden truncate font-mono text-xs text-muted-foreground sm:inline"
-                                title={group.path}
-                              >
-                                {group.path}
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="num flex flex-wrap items-center gap-2.5">
-                            {group.totalTokens > 0 ? (
-                              <span className="rounded bg-secondary px-1.5 py-0.5 text-[11px] text-foreground/85">
-                                {fmtTokensCompact(group.totalTokens)} Token
-                              </span>
-                            ) : null}
-                            <span className="text-xs text-muted-foreground">
-                              {fmtInt(group.sessions.length)} 个会话 · {formatRelativeTime(group.latestAt)}
-                            </span>
-                          </div>
-                        </button>
-                        {canCleanEmptyKimi ? (
-                          <button
-                            type="button"
-                            disabled={kimiBusy}
-                            onClick={() => {
-                              const workspaceId = group.sessions[0].kimiWorkspaceId;
-                              if (workspaceId) requestKimiAction({ action: "cleanup", workspaceId });
-                            }}
-                            className="shrink-0 rounded border border-border/70 px-2 py-0.5 text-[10px] text-muted-foreground hover:border-destructive/40 hover:text-destructive"
+      {/* Direction A Main Two-Column Workspace */}
+      {!loading && hasVisibleList ? (
+        <div className="grid grid-cols-1 items-start gap-[18px] xl:grid-cols-[minmax(0,1.5fr)_396px]">
+          {/* Left: Airy Linear-Grade List + Sub-Session Tree */}
+          <div className="flex min-w-0 flex-col gap-3.5">
+            {viewMode === "project" ? (
+              projectGroups.map((group, idx) => {
+                const open = isGroupOpen(group.key, idx);
+                const visibleLimit = groupVisibleCounts[group.key] ?? INITIAL_PROJECT_ROWS;
+                const shownEntries = group.entries.slice(0, visibleLimit);
+                const remainingEntries = group.entries.length - shownEntries.length;
+
+                return (
+                  <section key={group.key} className="tp-well overflow-hidden">
+                    <button
+                      type="button"
+                      aria-expanded={open}
+                      onClick={() => toggleGroup(group.key, idx)}
+                      className="flex w-full flex-wrap items-center justify-between gap-2 border-b border-border/50 px-[18px] py-3 text-left transition-colors hover:bg-foreground/[0.025]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        {open ? (
+                          <IconChevronDown size={13} className="shrink-0 text-muted-foreground" />
+                        ) : (
+                          <IconChevronRight size={13} className="shrink-0 text-muted-foreground" />
+                        )}
+                        <IconFolder size={14} className="shrink-0 text-primary/85" />
+                        <strong className="truncate text-[13px] font-semibold text-foreground">
+                          {group.name}
+                        </strong>
+                        {group.path ? (
+                          <span
+                            title={group.path}
+                            className="hidden max-w-[260px] truncate font-mono text-[11px] text-muted-foreground md:inline"
                           >
-                            清理空工作区
-                          </button>
+                            {group.path}
+                          </span>
+                        ) : null}
+                        {group.devices.some((d) => d !== "本机") ? (
+                          <span className="tp-tag tp-tag-soft">{group.devices.join(" / ")}</span>
                         ) : null}
                       </div>
+                      <span className="num flex shrink-0 items-center gap-1.5 text-[11.5px] text-muted-foreground">
+                        <strong className="font-semibold text-foreground">
+                          {fmtTokensCompact(group.totalTokens)}
+                        </strong>
+                        <span>Token · {fmtInt(group.sessions.length)} 会话</span>
+                        {group.subCount > 0 ? (
+                          <span className="tp-tag tp-tag-primary">
+                            <IconGitBranch size={9} />
+                            <span>{fmtInt(group.subCount)} 子代理</span>
+                          </span>
+                        ) : null}
+                      </span>
+                    </button>
 
-                      {isOpen ? (
-                        <ul className="divide-y divide-border/50 border-t border-border/50 pl-3">
-                          {buildThreadedSessionEntries(group.sessions)
-                            .slice(0, groupVisibleCounts[group.key] ?? 50)
-                            .map((entry) =>
-                              renderSessionListItem(entry.row, true, {
-                                childSessions: entry.children,
-                              }),
-                            )}
-                          {group.sessions.length > (groupVisibleCounts[group.key] ?? 50) ? (
-                            <li className="px-4 py-2.5 text-center">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setGroupVisibleCounts((prev) => ({
-                                    ...prev,
-                                    [group.key]: (prev[group.key] ?? 50) + 100,
-                                  }))
-                                }
-                                className="num inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-                              >
-                                展开更多（还有{" "}
-                                {fmtInt(
-                                  group.sessions.length - (groupVisibleCounts[group.key] ?? 50),
-                                )}{" "}
-                                个会话）
-                              </button>
-                            </li>
-                          ) : null}
-                        </ul>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
+                    {open ? (
+                      <div>
+                        {shownEntries.map((entry) => renderThreadedRow(entry, true))}
+                        {remainingEntries > 0 ? (
+                          <div className="border-t border-border/45 px-4 py-2 text-center">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setGroupVisibleCounts((prev) => ({
+                                  ...prev,
+                                  [group.key]: visibleLimit + 25,
+                                }))
+                              }
+                              className="num text-[11.5px] font-medium text-primary hover:underline"
+                            >
+                              展开更多（剩余 {fmtInt(remainingEntries)} 个主会话）
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </section>
+                );
+              })
             ) : (
-              <ul className="divide-y divide-border/60">
-                {buildThreadedSessionEntries(items).map((entry) =>
-                  renderSessionListItem(entry.row, false, { childSessions: entry.children }),
-                )}
-              </ul>
+              <section className="tp-well overflow-hidden">
+                <div className="hidden grid-cols-[minmax(0,1fr)_76px_84px_86px] items-center gap-3 border-b border-border/55 bg-[hsl(var(--table-head))] px-[18px] py-2 text-[11px] font-medium text-muted-foreground sm:grid">
+                  <span>会话标题 · 短 ID · 模型 / 子代理</span>
+                  <span className="text-right">估算费用</span>
+                  <span className="text-right">Token</span>
+                  <span className="text-right">最近活跃</span>
+                </div>
+                <div>{timeEntries.map((entry) => renderThreadedRow(entry, false))}</div>
+
+                {/* Pagination Footer */}
+                {total > limit || pageIndex > 0 ? (
+                  <div className="num flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-4 py-2.5 text-[11px] text-muted-foreground">
+                    <span>
+                      第 {fmtInt(startIdx)}–{fmtInt(endIdx)} 条 / 共 {fmtInt(total)} 条
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <SingleSelect
+                        ariaLabel="每页条数"
+                        value={String(limit)}
+                        onChange={(val) => setLimit(Number(val))}
+                        options={PAGE_SIZES}
+                        className="min-w-[88px]"
+                      />
+                      <Button
+                        variant="surface"
+                        size="sm"
+                        disabled={pageIndex === 0}
+                        aria-label="上一页"
+                        onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                      >
+                        <IconChevronLeft size={12} />
+                      </Button>
+                      <span className="px-1 text-foreground">
+                        {pageIndex + 1} / {totalPages}
+                      </span>
+                      <Button
+                        variant="surface"
+                        size="sm"
+                        disabled={pageIndex + 1 >= totalPages}
+                        aria-label="下一页"
+                        onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
+                      >
+                        <IconChevronRight size={12} />
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+              </section>
             )}
           </div>
 
-          {/* Pagination Footer */}
-          {viewMode === "project" ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted-foreground num">
-              <span>
-                共 {fmtInt(projectGroups.length)} 个工作区 · 已聚合 {fmtInt(items.length)}
-                {total > items.length ? ` / ${fmtInt(total)}` : ""} 个会话
-              </span>
-              {total > items.length ? (
-                <span>单设备最多聚合最近 2,000 条会话，可通过搜索或切换设备精准查看</span>
+          {/* Right: Sticky Quick-Preview Panel */}
+          {selectedSession ? (
+            <aside
+              ref={previewRef}
+              aria-label="会话速览面板"
+              className="tp-well flex min-w-0 flex-col gap-3 px-5 py-[18px] xl:sticky xl:top-4 xl:max-h-[calc(100dvh-208px)]"
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between gap-2 border-b border-border/45 pb-2.5">
+                <span className="flex min-w-0 items-center gap-1.5 font-semibold text-foreground">
+                  <ProviderMark tool={selectedSession.tool} label={selectedSession.toolLabel} size={15} />
+                  <span className="truncate text-xs">{selectedSession.toolLabel}</span>
+                  {selectedOrigin ? (
+                    <span
+                      className={`tp-tag ${
+                        selectedOrigin.tone === "amber"
+                          ? "tp-tag-amber"
+                          : selectedOrigin.tone === "primary"
+                            ? "tp-tag-primary"
+                            : "tp-tag-soft"
+                      }`}
+                    >
+                      <IconGitBranch size={9} />
+                      <span>{selectedOrigin.label}</span>
+                    </span>
+                  ) : null}
+                </span>
+                <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                  {shortSessionId(selectedSession.sessionId)} ·{" "}
+                  {selectedSession.peerDevice ||
+                    selectedSession.deviceLabel ||
+                    (selectedSession.isLocal === false ? "WSL" : "本机")}
+                </span>
+              </div>
+
+              {/* Parent Session Jump Banner (when inspecting a sub-session/sub-agent) */}
+              {selectedSession.parentSessionId ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedParent) {
+                      handleSelectRow(selectedParent);
+                    } else {
+                      onOpenDetail({
+                        tool: selectedSession.tool,
+                        sessionId: selectedSession.parentSessionId!,
+                        peerDevice: selectedSession.peerDevice || undefined,
+                      });
+                    }
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg bg-primary/10 px-3 py-2 text-left text-[11px] text-accent-foreground transition-colors hover:bg-primary/16 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <IconGitBranch size={11} className="shrink-0" />
+                    <span className="truncate font-medium">
+                      父会话：{selectedParent?.title || shortSessionId(selectedSession.parentSessionId)}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[10px] opacity-85">跳转 →</span>
+                </button>
               ) : null}
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-              <div className="flex items-center gap-2 text-muted-foreground num">
-                <span>
-                  {total > 0
-                    ? `第 ${fmtInt(startIdx)}–${fmtInt(endIdx)} 条，共 ${fmtInt(total)} 条`
-                    : "共 0 条"}
-                </span>
-                <SingleSelect
-                  ariaLabel="每页条数"
-                  value={String(limit)}
-                  onChange={(val) => setLimit(Number(val) || 100)}
-                  options={PAGE_SIZES}
-                  className="w-[100px]"
-                />
+
+              {/* Title */}
+              <div className="space-y-1">
+                <h2 className="break-words text-[14px] font-semibold leading-[1.45] text-foreground">
+                  {selectedSession.title || selectedSession.threadSource || selectedSession.sessionId}
+                </h2>
+                <div className="num flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                  {selectedSession.primaryModel ? <span>{selectedSession.primaryModel}</span> : null}
+                  {selectedSession.workspaceName ? (
+                    <span className="truncate font-mono opacity-85">· {selectedSession.workspaceName}</span>
+                  ) : null}
+                  {selectedSession.updatedAt ? (
+                    <span>· {fmtFullTime(selectedSession.updatedAt)}</span>
+                  ) : null}
+                </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={pageIndex === 0 || loading}
-                  onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-foreground hover:bg-secondary disabled:opacity-40"
-                >
-                  <IconChevronLeft size={13} />
-                  <span>上一页</span>
-                </button>
-                <span className="px-2 text-muted-foreground num">
-                  {pageIndex + 1} / {totalPages}
-                </span>
-                <button
-                  type="button"
-                  disabled={pageIndex + 1 >= totalPages || loading}
-                  onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-2.5 text-foreground hover:bg-secondary disabled:opacity-40"
-                >
-                  <span>下一页</span>
-                  <IconChevronRight size={13} />
-                </button>
+
+              {/* 2-Column Luminous Stat Box */}
+              <div className="tp-well-sub num grid grid-cols-2 gap-2.5 rounded-[10px] px-3.5 py-2.5">
+                <div>
+                  <div className="text-[10.5px] text-muted-foreground">总 Token</div>
+                  <strong className="mt-0.5 block text-[16px] font-semibold text-foreground">
+                    {selectedSession.hostOnly ? "—" : fmtTokensCompact(selectedSession.totalTokens)}
+                  </strong>
+                </div>
+                <div>
+                  <div className="text-[10.5px] text-muted-foreground">估算费用</div>
+                  <strong className="mt-0.5 block text-[16px] font-semibold text-foreground">
+                    {selectedSession.hostOnly
+                      ? "—"
+                      : isUnpriced(selectedSession)
+                        ? "未定价"
+                        : fmtMoney(selectedSession.costCny, currency, fxRate)}
+                  </strong>
+                  {!selectedSession.hostOnly && (selectedSession.unpricedRequests ?? 0) > 0 ? (
+                    <span className="text-[10px] text-muted-foreground">
+                      {unpricedNote(selectedSession.unpricedRequests ?? 0)}
+                    </span>
+                  ) : null}
+                </div>
               </div>
-            </div>
-          )}
+
+              {/* Token Composition Bar */}
+              {selectedComposition ? (
+                <div className="space-y-1">
+                  <div className="num flex items-center justify-between text-[10.5px] text-muted-foreground">
+                    <span>
+                      {fmtInt(selectedSession.requests)} 请求 · 缓存命中{" "}
+                      <strong className="font-semibold text-success">
+                        {fmtPct(selectedSession.cacheHitRate)}
+                      </strong>
+                    </span>
+                    <span>
+                      读 {Math.round(selectedComposition.cacheRead)}% · 出 {Math.round(selectedComposition.output)}%
+                    </span>
+                  </div>
+                  <div className="tp-comp-bar" aria-hidden="true">
+                    {selectedComposition.cacheRead > 0 ? (
+                      <span style={{ width: `${selectedComposition.cacheRead}%`, background: "var(--token-cache-read)" }} />
+                    ) : null}
+                    {selectedComposition.cacheWrite > 0 ? (
+                      <span style={{ width: `${selectedComposition.cacheWrite}%`, background: "var(--token-cache-write)" }} />
+                    ) : null}
+                    {selectedComposition.input > 0 ? (
+                      <span style={{ width: `${selectedComposition.input}%`, background: "var(--token-input)" }} />
+                    ) : null}
+                    {selectedComposition.output > 0 ? (
+                      <span style={{ width: `${selectedComposition.output}%`, background: "var(--token-output)" }} />
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Scrollable Body: Sub-Sessions (Sub-Agents) + Recent Message Excerpts */}
+              <div className="thin-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pr-0.5">
+                {selectedChildren.length > 0 ? (
+                  <div className="space-y-1.5 border-t border-border/45 pt-2.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                        <IconGitBranch size={11} className="text-primary" />
+                        <span>子会话 / 子代理（{selectedChildren.length}）</span>
+                      </span>
+                      <span className="num text-[10.5px] text-muted-foreground">
+                        +{fmtTokensCompact(selectedChildren.reduce((s, c) => s + c.totalTokens, 0))} Token
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      {selectedChildren.map((child) => {
+                        const cOrigin = sessionOriginMeta(child) ?? {
+                          label: "子代理",
+                          tone: "primary" as const,
+                          isSub: true,
+                        };
+                        return (
+                          <button
+                            key={sessionRowKey(child)}
+                            type="button"
+                            onClick={() => handleSelectRow(child)}
+                            onDoubleClick={() => openFullDetail(child)}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg bg-foreground/[0.03] px-2.5 py-1.5 text-left text-[11.5px] transition-colors hover:bg-foreground/[0.065] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={`tp-tag ${
+                                  cOrigin.tone === "amber"
+                                    ? "tp-tag-amber"
+                                    : cOrigin.tone === "primary"
+                                      ? "tp-tag-primary"
+                                      : "tp-tag-soft"
+                                }`}
+                              >
+                                {cOrigin.label}
+                              </span>
+                              <span className="truncate font-medium text-foreground">
+                                {child.title || child.threadSource || shortSessionId(child.sessionId)}
+                              </span>
+                            </div>
+                            <span className="num shrink-0 font-semibold text-muted-foreground">
+                              {fmtTokensCompact(child.totalTokens)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* Recent Sanitized Message Excerpts */}
+                <div className="space-y-2 border-t border-border/45 pt-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+                    <span>近期对话摘录（脱敏）</span>
+                    {previewData?.totalMessages ? (
+                      <span className="num">共 {fmtInt(previewData.totalMessages)} 条</span>
+                    ) : null}
+                  </div>
+                  {previewLoading ? (
+                    <div className="space-y-2" role="status" aria-busy="true">
+                      <div className="skeleton h-12 w-full rounded-lg" />
+                      <div className="skeleton h-14 w-full rounded-lg" />
+                    </div>
+                  ) : previewError ? (
+                    <div role="alert" className="space-y-2 rounded-lg border border-border/60 p-3 text-[11px] text-muted-foreground">
+                      <div>加载对话摘录失败：{previewError}</div>
+                      <Button variant="surface" size="sm" onClick={() => setPreviewRetrySeq((n) => n + 1)}>
+                        重试
+                      </Button>
+                    </div>
+                  ) : previewData?.available && previewData.messages.length > 0 ? (
+                    <div className="flex flex-col gap-2">
+                      {previewData.messages
+                        .slice(selectedChildren.length > 0 ? -3 : -4)
+                        .map((msg, idx) => {
+                          const excerpt = cleanPreviewExcerpt(msg.text) || msg.text;
+                          return (
+                            <div
+                              key={msg.index ?? idx}
+                              data-role={msg.role === "user" ? "user" : "assistant"}
+                              className="tp-msg-card"
+                            >
+                              <div className="mb-1 flex items-center justify-between text-[10px] font-semibold text-muted-foreground">
+                                <span>{msg.role === "user" ? "用户" : selectedSession.primaryModel || "助手"}</span>
+                                {msg.time > 0 ? <span className="num font-normal">{formatRelativeTime(msg.time)}</span> : null}
+                              </div>
+                              <p className="line-clamp-3 break-words text-foreground/90">{excerpt}</p>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  ) : (
+                    <p className="rounded-lg bg-foreground/[0.025] px-3 py-3 text-[11px] leading-relaxed text-muted-foreground">
+                      当前会话暂无可读正文摘录，仍可查看完整元数据与精确请求日志。
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Action Footer */}
+              <div className="space-y-2 border-t border-border/45 pt-3">
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    className="flex-1 justify-center"
+                    onClick={() => openFullDetail(selectedSession)}
+                  >
+                    打开完整对话
+                  </Button>
+                  {previewData?.resumeCommand ? (
+                    <Button
+                      variant="surface"
+                      size="lg"
+                      title={previewData.resumeCommand}
+                      onClick={() => handleCopyText(previewData.resumeCommand!, "已复制续聊命令")}
+                    >
+                      <IconCopy size={12} />
+                      <span>续聊</span>
+                    </Button>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onInspectRequests({
+                        range: "all",
+                        tool: selectedSession.tool,
+                        device: selectedSession.peerDevice
+                          ? `peer:${selectedSession.peerDevice}`
+                          : selectedSession.device || "local",
+                        session: selectedSession.sessionId,
+                        sessionScope: selectedSession.sessionScope,
+                      })
+                    }
+                    className="text-[11px] font-medium text-primary hover:underline"
+                  >
+                    查看精确请求日志 →
+                  </button>
+                  {selectedIsKimiWritable ? (
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={kimiBusy}
+                        onClick={() =>
+                          requestKimiAction({
+                            action: selectedSession.archived ? "unarchive" : "archive",
+                            item: selectedSession,
+                          })
+                        }
+                      >
+                        {selectedSession.archived ? "恢复" : "归档"}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={kimiBusy}
+                        aria-label="删除 Kimi 会话"
+                        onClick={() => requestKimiAction({ action: "delete", item: selectedSession })}
+                        className="text-destructive hover:bg-destructive/12 hover:text-destructive"
+                      >
+                        <IconTrash size={12} />
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </aside>
+          ) : null}
         </div>
-      </section>
+      ) : null}
 
       {confirmModal}
     </div>

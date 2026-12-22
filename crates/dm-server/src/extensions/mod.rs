@@ -729,6 +729,8 @@ pub async fn mcp_health_post(
 pub struct SkillReadQuery {
     pub tool: String,
     pub dir_name: String,
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 pub async fn skill_read_get(
@@ -737,7 +739,12 @@ pub async fn skill_read_get(
 ) -> Response {
     let result = tokio::task::spawn_blocking(move || {
         let roots = ExtensionRoots::from_state(&state)?;
-        skills::read_skill_content(&roots, &query.tool, &query.dir_name)
+        skills::read_skill_content_with_path(
+            &roots,
+            &query.tool,
+            &query.dir_name,
+            query.path.as_deref(),
+        )
     })
     .await
     .unwrap_or(Err(ExtError::IoFailed));

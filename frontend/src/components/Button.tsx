@@ -8,7 +8,7 @@ const sizes = {
 };
 
 type ButtonProps = ComponentPropsWithRef<"button"> & {
-  variant?: "ghost" | "surface" | "primary";
+  variant?: "ghost" | "surface" | "primary" | "amber" | "danger";
   size?: keyof typeof sizes;
   active?: boolean;
 };

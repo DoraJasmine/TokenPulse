@@ -92,6 +92,7 @@ pub struct SessionListFilter<'a> {
     pub tools: &'a [Tool],
     pub excluded_distros: &'a [String],
     pub workspace: Option<&'a str>,
+    pub parent_session_id: Option<&'a str>,
     pub archived: Option<bool>,
     pub search: Option<&'a str>,
     pub sort_by: Option<&'a str>,
@@ -125,6 +126,7 @@ pub struct SessionListItem {
     pub host_only: bool,
     pub host_session_id: Option<String>,
     pub takeover_linked: bool,
+    pub subsession_count: usize,
 }
 
 /// Paginated session index result.
@@ -452,6 +454,7 @@ impl Reader {
             native.retain(|item| !host_links::is_wsl_unc_scope(&item.session.key.scope));
             host_links::enrich_native_items(&connection, &mut native, has_link_archived)?;
         }
+        populate_subsession_counts(&connection, &mut items, table, has_links)?;
         Ok(SessionListPage {
             items,
             total,
@@ -529,6 +532,7 @@ fn query_native_session_page(
                 host_only: false,
                 host_session_id: None,
                 takeover_linked: false,
+                subsession_count: 0,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -602,6 +606,7 @@ fn query_tool_counts(
         tools: &[],
         excluded_distros: filter.excluded_distros,
         workspace: filter.workspace,
+        parent_session_id: filter.parent_session_id,
         archived: filter.archived,
         search: filter.search,
         sort_by: None,
@@ -655,6 +660,18 @@ pub(super) fn build_session_where(
     if let Some(workspace) = filter.workspace.filter(|value| !value.is_empty()) {
         clauses.push("s.workspace_key = ?".to_owned());
         bound.push(Value::Text(workspace.to_owned()));
+    }
+    if let Some(parent_id) = filter.parent_session_id.map(str::trim).filter(|value| !value.is_empty()) {
+        if has_links {
+            clauses.push(
+                "(s.parent_session_id = ? OR EXISTS (SELECT 1 FROM session_links l WHERE l.tool = s.tool AND l.acp_session_id = s.session_id AND (l.native_scope IS NULL OR l.native_scope = s.scope) AND COALESCE((SELECT p.acp_session_id FROM session_links p WHERE p.host_session_id = l.parent_host_session_id LIMIT 1), l.parent_host_session_id) = ?))".to_owned(),
+            );
+            bound.push(Value::Text(parent_id.to_owned()));
+            bound.push(Value::Text(parent_id.to_owned()));
+        } else {
+            clauses.push("s.parent_session_id = ?".to_owned());
+            bound.push(Value::Text(parent_id.to_owned()));
+        }
     }
     if let Some(archived) = filter.archived {
         if has_link_archived {
@@ -803,6 +820,79 @@ fn price_session_items(
                 .max_by_key(|(_, total)| *total)
                 .map(|(model, _)| model);
         }
+    }
+    Ok(())
+}
+
+fn populate_subsession_counts(
+    connection: &rusqlite::Connection,
+    items: &mut [SessionListItem],
+    table: &str,
+    has_links: bool,
+) -> Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut children_by_parent: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let parent_ids: Vec<String> = items
+        .iter()
+        .map(|item| item.session.key.id.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    for batch in parent_ids.chunks(SESSION_BATCH) {
+        let placeholders = vec!["?"; batch.len()].join(",");
+        let sql = format!(
+            "SELECT s.parent_session_id, s.session_id
+             FROM {table} s
+             WHERE s.parent_session_id IN ({placeholders})"
+        );
+        let mut stmt = connection.prepare_cached(&sql)?;
+        let rows = stmt.query_map(
+            params_from_iter(batch.iter().map(String::as_str)),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        for pair in rows {
+            let (parent_id, child_id) = pair?;
+            if parent_id != child_id {
+                children_by_parent
+                    .entry(parent_id)
+                    .or_default()
+                    .insert(child_id);
+            }
+        }
+        if has_links {
+            let link_sql = format!(
+                "SELECT COALESCE((SELECT p.acp_session_id FROM session_links p
+                                  WHERE p.host_session_id = l.parent_host_session_id LIMIT 1),
+                                 l.parent_host_session_id) AS resolved_parent,
+                        l.acp_session_id
+                 FROM session_links l
+                 WHERE l.parent_host_session_id IS NOT NULL
+                   AND COALESCE((SELECT p.acp_session_id FROM session_links p
+                                 WHERE p.host_session_id = l.parent_host_session_id LIMIT 1),
+                                l.parent_host_session_id) IN ({placeholders})"
+            );
+            let mut lstmt = connection.prepare_cached(&link_sql)?;
+            let lrows = lstmt.query_map(
+                params_from_iter(batch.iter().map(String::as_str)),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )?;
+            for pair in lrows {
+                let (parent_id, child_id) = pair?;
+                if parent_id != child_id {
+                    children_by_parent
+                        .entry(parent_id)
+                        .or_default()
+                        .insert(child_id);
+                }
+            }
+        }
+    }
+    for item in items {
+        item.subsession_count = children_by_parent
+            .get(&item.session.key.id)
+            .map_or(0, BTreeSet::len);
     }
     Ok(())
 }

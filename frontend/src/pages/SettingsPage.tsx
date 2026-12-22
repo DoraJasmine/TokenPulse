@@ -38,6 +38,7 @@ import {
   IconRefresh,
   IconSearch,
   IconSettings,
+  IconShieldCheck,
   IconTrash,
 } from "../components/Icons";
 import type { SettingsSection } from "../lib/routing";
@@ -1532,24 +1533,17 @@ export function SettingsPage({
                 onOutdatedCountChange={setOutdatedRemoteCount}
               />
 
-              <SettingsCard
-                title="本机安全边界"
-                description="以下策略由后端强制执行，用于保护本地日志与凭据。"
+              {/* Direction A: Quiet inline security boundary strip */}
+              <div
+                aria-label="本机安全边界"
+                className="flex flex-wrap items-center justify-between gap-2 px-1 pt-1 text-[11px] text-muted-foreground"
               >
-                <ul className="grid gap-x-8 sm:grid-cols-2">
-                  {SECURITY_ITEMS.map((item) => (
-                    <li key={item.title} className="flex gap-2.5 border-t border-border/50 py-3 first:border-t-0 sm:[&:nth-child(2)]:border-t-0">
-                      <span aria-hidden="true" className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
-                      <div className="min-w-0">
-                        <div className="text-[12.5px] font-medium text-foreground">{item.title}</div>
-                        <p className="mt-0.5 text-[11.5px] leading-[17px] text-muted-foreground">
-                          {item.desc}
-                        </p>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </SettingsCard>
+                <span className="inline-flex items-center gap-1.5 text-success">
+                  <IconShieldCheck size={13} className="shrink-0" />
+                  <span>仅 127.0.0.1 回环监听 · 写接口同源校验 · 密钥永不回显 · 会话脱敏不落库</span>
+                </span>
+                <span>{SECURITY_ITEMS.length} 项本地安全策略强制生效</span>
+              </div>
             </>
           ) : null}
 

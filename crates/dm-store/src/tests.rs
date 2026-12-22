@@ -2490,3 +2490,76 @@ fn desktop_host_links_takeover_wal_preview_and_strict_metering_isolation() -> Re
 
     Ok(())
 }
+
+#[test]
+fn list_sessions_reports_subsession_counts_and_filters_by_parent_session_id() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(dir.path())?;
+    let mut parent = indexed(b"local", "parent-1");
+    parent.title = Some("Main task".to_owned());
+    parent.created_at = Some(1_000);
+    parent.updated_at = Some(4_000);
+    parent.relation = dm_core::SessionRelation {
+        parent_session_id: None,
+        session_origin: Some("user".to_owned()),
+        thread_source: None,
+    };
+
+    let mut child1 = indexed(b"local", "child-1");
+    child1.title = Some("Explore subagent".to_owned());
+    child1.created_at = Some(2_000);
+    child1.updated_at = Some(3_000);
+    child1.relation = dm_core::SessionRelation {
+        parent_session_id: Some("parent-1".to_owned()),
+        session_origin: Some("subagent".to_owned()),
+        thread_source: Some("thread_spawn".to_owned()),
+    };
+
+    let mut child2 = indexed(b"local", "child-2");
+    child2.title = Some("Review guardian".to_owned());
+    child2.created_at = Some(2_500);
+    child2.updated_at = Some(2_800);
+    child2.relation = dm_core::SessionRelation {
+        parent_session_id: Some("parent-1".to_owned()),
+        session_origin: Some("guardian".to_owned()),
+        thread_source: Some("guardian_review".to_owned()),
+    };
+
+    writer.sync(
+        Tool::Codex,
+        &[],
+        &[],
+        &[parent, child1, child2],
+        &checkpoint(),
+    )?;
+
+    let pricing = PriceSettings::default();
+    let top_one = reader.list_sessions(
+        &super::SessionListFilter {
+            limit: 1,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(top_one.items.len(), 1);
+    assert_eq!(top_one.items[0].session.key.id, "parent-1");
+    assert_eq!(top_one.items[0].subsession_count, 2);
+
+    let children = reader.list_sessions(
+        &super::SessionListFilter {
+            parent_session_id: Some("parent-1"),
+            limit: 20,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(children.total, 2);
+    assert_eq!(children.items.len(), 2);
+    assert!(
+        children
+            .items
+            .iter()
+            .all(|c| c.session.relation.parent_session_id.as_deref() == Some("parent-1"))
+    );
+    Ok(())
+}

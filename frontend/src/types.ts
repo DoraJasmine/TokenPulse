@@ -292,6 +292,7 @@ export interface SessionListItem {
   parentSessionId?: string | null;
   sessionOrigin?: string | null;
   threadSource?: string | null;
+  subsessionCount?: number;
   hostLinked?: boolean;
   hostOnly?: boolean;
   hostSessionId?: string | null;

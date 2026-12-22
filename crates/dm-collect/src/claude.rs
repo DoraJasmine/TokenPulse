@@ -143,10 +143,18 @@ pub(super) fn resume(
     let ParserState::Claude(state) = state else {
         unreachable!("Claude parser received another parser's state");
     };
-    let fallback_project = path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str());
+    let subagent_parent = claude_subagent_parent(path);
+    let fallback_project = if subagent_parent.is_some() {
+        path.parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+    } else {
+        path.parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+    };
     let fallback_session = path.file_stem().and_then(|name| name.to_str());
     let track_chain_changes = !state.chain_links.is_empty();
     let mut changed_chain = HashSet::new();
@@ -155,7 +163,14 @@ pub(super) fn resume(
         let kind = text(event, "type");
         let time = timestamp(&event["timestamp"]);
         let known_time = (time != 0).then_some(time);
-        observe_session(parsed, event, kind, fallback_session, known_time);
+        observe_session(
+            parsed,
+            event,
+            kind,
+            fallback_session,
+            subagent_parent,
+            known_time,
+        );
         if let Some(id) = uuid(event, "uuid") {
             let changed = state.update_chain(id, event, kind == Some("attachment"), known_time);
             if changed && track_chain_changes {
@@ -202,12 +217,17 @@ pub(super) fn resume(
         let native_id =
             message_id.map(|id| format!("{id}|{}", text(event, "requestId").unwrap_or_default()));
         let signature = native_id.clone().map(Signature::Native);
+        let record_session = if subagent_parent.is_some() {
+            fallback_session.or_else(|| text(event, "sessionId"))
+        } else {
+            text(event, "sessionId").or(fallback_session)
+        };
         let mut record = usage_record(
             Tool::ClaudeCode,
             time,
             text(message, "model").unwrap_or("unknown"),
             text(event, "cwd").or(fallback_project),
-            text(event, "sessionId").or(fallback_session),
+            record_session,
             native_id,
             tokens,
         );
@@ -271,11 +291,27 @@ fn apply_dirty_windows(state: &State, parsed: &mut ParsedFile, dirty_windows: Ha
     }
 }
 
+/// Extract the parent session ID when `path` is a Claude Code subagent transcript:
+/// `<project>/<parent_session_id>/subagents/<agent_stem>.jsonl`.
+fn claude_subagent_parent(path: &Path) -> Option<&str> {
+    let parent_dir = path.parent()?;
+    if parent_dir.file_name()?.to_str()? != "subagents" {
+        return None;
+    }
+    parent_dir
+        .parent()?
+        .file_name()?
+        .to_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 fn observe_session(
     parsed: &mut ParsedFile,
     event: &Value,
     kind: Option<&str>,
     stem: Option<&str>,
+    subagent_parent: Option<&str>,
     time: Option<i64>,
 ) {
     if !matches!(
@@ -295,11 +331,37 @@ fn observe_session(
     let Some(stem) = stem.filter(|stem| !stem.trim().is_empty()) else {
         return;
     };
-    match text(event, "sessionId") {
-        // Forks copy rows from another session. They cannot identify or update this file.
-        Some(id) if id != stem => return,
-        None if parsed.session.is_none() => return,
-        _ => {}
+    let mut relation = dm_core::SessionRelation::default();
+    if let Some(dir_parent) = subagent_parent {
+        let ev_session = text(event, "sessionId").map(str::trim).filter(|s| !s.is_empty());
+        let is_sidechain = event["isSidechain"].as_bool() == Some(true);
+        let agent_id = text(event, "agentId").map(str::trim).filter(|s| !s.is_empty());
+        let corroborated =
+            is_sidechain || agent_id.is_some() || ev_session == Some(dir_parent) || ev_session == Some(stem);
+        if !corroborated && parsed.session.is_none() {
+            return;
+        }
+        let parent_id = ev_session
+            .filter(|id| *id != stem)
+            .unwrap_or(dir_parent);
+        if parent_id != stem {
+            relation.parent_session_id = Some(parent_id.to_owned());
+        }
+        relation.session_origin = Some("subagent".to_owned());
+        relation.thread_source = text(event, "agentName")
+            .or_else(|| text(event, "subagentType"))
+            .or_else(|| text(event, "slug"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| Some("claude_subagent".to_owned()));
+    } else {
+        match text(event, "sessionId") {
+            // Forks copy rows from another session. They cannot identify or update this file.
+            Some(id) if id != stem => return,
+            None if parsed.session.is_none() => return,
+            _ => {}
+        }
     }
 
     let cwd = text(event, "cwd");
@@ -311,6 +373,15 @@ fn observe_session(
             text(event, "title")
         }
         _ => None,
+    })
+    .or_else(|| {
+        subagent_parent.and_then(|_| {
+            metadata_title(
+                text(event, "agentName")
+                    .or_else(|| text(event, "subagentType"))
+                    .or_else(|| text(event, "slug")),
+            )
+        })
     });
     if let Some(session) = &mut parsed.session {
         if session.workspace.key == "__unknown__"
@@ -318,8 +389,14 @@ fn observe_session(
         {
             session.workspace = Workspace::from_path(Some(cwd));
         }
-        if title.is_some() {
+        if title.is_some() && (subagent_parent.is_none() || session.title.is_none()) {
             session.title = title;
+        }
+        if session.relation.parent_session_id.is_none() && relation.parent_session_id.is_some() {
+            session.relation.parent_session_id = relation.parent_session_id;
+        }
+        if session.relation.session_origin.is_none() && relation.session_origin.is_some() {
+            session.relation.session_origin = relation.session_origin;
         }
         if let Some(time) = time {
             session.created_at = Some(session.created_at.map_or(time, |created| created.min(time)));
@@ -334,7 +411,7 @@ fn observe_session(
             created_at: time,
             updated_at: time,
             archived: false,
-            relation: dm_core::SessionRelation::default(),
+            relation,
             first_linkable: parsed.next_record_seq(),
             from_state: false,
         });
@@ -727,6 +804,31 @@ mod tests {
         assert_eq!(session.updated_at, Some(400));
         assert_eq!(parsed.records[2].1.session.as_deref(), Some("own"));
         assert_eq!(parsed.records[3].1.session.as_deref(), Some("parent"));
+        Ok(())
+    }
+
+    #[test]
+    fn claude_subagent_file_links_parent_and_tracks_own_usage() -> Result<()> {
+        let path = Path::new("encoded-project/parent-123/subagents/agent-a1b2c3.jsonl");
+        let mut parsed = ParsedFile::default();
+        let mut state = ParserState::default();
+        let jsonl = r#"
+{"type":"user","isSidechain":true,"agentId":"a1b2c3","sessionId":"parent-123","cwd":"/repo","slug":"Explore codebase","timestamp":"2026-09-01T12:00:00Z","message":{"content":"Find auth middleware"}}
+{"type":"assistant","isSidechain":true,"agentId":"a1b2c3","sessionId":"parent-123","cwd":"/repo","timestamp":"2026-09-01T12:00:02Z","requestId":"req-1","message":{"id":"msg-1","model":"claude-sonnet-4-5","stop_reason":"end_turn","usage":{"input_tokens":120,"output_tokens":45}}}
+"#;
+        resume(&mut jsonl.as_bytes(), path, &mut parsed, &mut state)?;
+        let session = parsed.session.as_ref().expect("subagent session created");
+        assert_eq!(session.id, "agent-a1b2c3");
+        assert_eq!(session.workspace.key, "/repo");
+        assert_eq!(session.title.as_deref(), Some("Explore codebase"));
+        assert_eq!(
+            session.relation.parent_session_id.as_deref(),
+            Some("parent-123")
+        );
+        assert_eq!(session.relation.session_origin.as_deref(), Some("subagent"));
+        assert_eq!(parsed.records.len(), 1);
+        assert_eq!(parsed.records[0].1.session.as_deref(), Some("agent-a1b2c3"));
+        assert_eq!(parsed.records[0].1.tokens.total(), 165);
         Ok(())
     }
 }

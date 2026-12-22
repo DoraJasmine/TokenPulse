@@ -66,3 +66,34 @@ test("nested lists and markdown tables render structurally for release notes", (
   assert.match(html, /<code[^>]*>code<\/code>/);
   assert.match(html, /<th[^>]*>A<\/th>/);
 });
+
+test("strips HTML comments, folds wrapped list continuations, and reflows soft breaks when requested", () => {
+  const md = [
+    "<!-- GENERATED from README.md",
+    "     do not edit manually -->",
+    "# Skill Doc",
+    "Line one of a",
+    "wrapped paragraph.",
+    "- **Memory**: stores context",
+    "  across multiple lines cleanly.",
+    "- Second bullet",
+    "continuation line.",
+  ].join("\n");
+  const blocks = parseBlocks(md);
+  assert.deepEqual(blocks, [
+    { kind: "heading", level: 1, content: "Skill Doc" },
+    { kind: "paragraph", lines: ["Line one of a", "wrapped paragraph."] },
+    {
+      kind: "list",
+      ordered: false,
+      items: [
+        "**Memory**: stores context across multiple lines cleanly.",
+        "Second bullet continuation line.",
+      ],
+    },
+  ]);
+  const html = renderToStaticMarkup(createElement(SafeMarkdown, { text: md, softBreaks: "space" }));
+  assert.doesNotMatch(html, /GENERATED/);
+  assert.match(html, /Line one of a wrapped paragraph\./);
+  assert.match(html, /stores context across multiple lines cleanly\./);
+});

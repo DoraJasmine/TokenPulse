@@ -56,6 +56,7 @@ pub struct UsageQuery {
 pub struct SessionQuery {
     pub tool: Option<String>,
     pub workspace: Option<String>,
+    pub parent_session_id: Option<String>,
     pub archived: Option<bool>,
     pub q: Option<String>,
     pub sort_by: Option<String>,
@@ -855,6 +856,7 @@ impl LocalUsage {
             tool: None,
             tools: &tools,
             workspace: params.workspace.as_deref(),
+            parent_session_id: params.parent_session_id.as_deref(),
             archived: params.archived,
             search: params.q.as_deref(),
             sort_by: params.sort_by.as_deref(),
@@ -1888,6 +1890,7 @@ fn session_item_to_json(item: &dm_store::SessionListItem, ui: &UiSettings) -> Va
         "parentSessionId": item.session.relation.parent_session_id,
         "sessionOrigin": item.session.relation.session_origin,
         "threadSource": item.session.relation.thread_source,
+        "subsessionCount": item.subsession_count,
         "hostLinked": item.host_linked,
         "hostOnly": item.host_only,
         "hostSessionId": item.host_session_id,

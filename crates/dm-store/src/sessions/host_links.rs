@@ -392,7 +392,7 @@ fn host_only_row_to_item(
         return Ok(None);
     };
     let acp_session_id: String = row.get(3)?;
-    let parent_session_id = row.get(4)?;
+    let parent_session_id: Option<String> = row.get(4)?;
     let title: Option<String> = row.get(5)?;
     let project_path: Option<String> = row.get(6)?;
     let origin: Option<String> = row.get(7)?;
@@ -402,6 +402,14 @@ fn host_only_row_to_item(
     let takeover_linked = row.get::<_, i64>(11)? != 0;
     let archived = row.get::<_, i64>(12)? != 0;
 
+    if let Some(want_parent) = filter
+        .parent_session_id
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        && parent_session_id.as_deref() != Some(want_parent)
+    {
+        return Ok(None);
+    }
     if filter.archived.is_some_and(|want| want != archived) {
         return Ok(None);
     }
@@ -459,6 +467,7 @@ fn host_only_row_to_item(
             host_only: true,
             host_session_id: Some(host_session_id),
             takeover_linked,
+            subsession_count: 0,
         }),
     )))
 }

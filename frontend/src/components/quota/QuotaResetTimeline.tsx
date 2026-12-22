@@ -67,80 +67,68 @@ export function QuotaResetTimeline({
 
   return (
     <aside
-      className={`tp-well min-w-0 px-3.5 py-3 [container:tl/inline-size] ${className}`}
+      className={`tp-well flex min-w-0 flex-col gap-3.5 px-5 py-4 [container:tl/inline-size] ${className}`}
       aria-label="即将重置时间线"
     >
-      <header className="mb-0.5 flex items-baseline justify-between gap-2 border-b border-border/50 pb-2">
-        <h2 className="text-[13px] font-semibold text-foreground">即将重置</h2>
+      <header className="flex items-baseline justify-between gap-2">
+        <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">即将重置</h2>
         <span className="t-caption num shrink-0">未来 7 天 · {items.length} 项</span>
       </header>
 
       <div
         className={
           showBucketHeaders
-            ? "[@container_tl_(min-width:620px)]:grid [@container_tl_(min-width:620px)]:grid-cols-2 [@container_tl_(min-width:620px)]:gap-x-7"
-            : ""
+            ? "flex flex-col gap-3 [@container_tl_(min-width:620px)]:grid [@container_tl_(min-width:620px)]:grid-cols-2 [@container_tl_(min-width:620px)]:gap-x-7"
+            : "flex flex-col gap-2"
         }
       >
         {groups.map((group) => (
-          <div key={group.key} className="pt-1.5">
+          <div key={group.key}>
             {showBucketHeaders ? (
-              <div className="mb-0.5 flex items-center gap-2">
-                <span className="text-[10.5px] font-semibold tracking-[0.04em] text-muted-foreground">
-                  {group.label}
-                </span>
-                <span className="h-px flex-1 bg-border/45" />
+              <div className="mb-1.5 text-[10.5px] font-semibold text-muted-foreground">
+                {group.label}
               </div>
             ) : null}
 
-            <ol className="relative before:pointer-events-none before:absolute before:bottom-3 before:left-[3.5px] before:top-3 before:w-px before:bg-muted-foreground/30">
+            <ol className="tp-rail-list">
               {group.items.map((item) => {
                 const isSelected =
                   selectedCardId === item.cardId &&
                   (!selectedWindowKind || selectedWindowKind === item.windowKind);
                 const urgent = item.resetAtMs - now <= 2 * 3_600_000;
                 const used = clampQuotaPercent(item.usedPercent);
-                const pinTone =
+                const dotTone =
                   item.level === "bad"
-                    ? "border-destructive bg-destructive"
+                    ? "tp-dot-danger"
                     : item.level === "warn"
-                      ? "border-warning bg-warning/30"
+                      ? "tp-dot-warning"
                       : urgent
-                        ? "border-primary bg-primary/30"
-                        : "border-muted-foreground/60 bg-well";
+                        ? "tp-dot-primary"
+                        : "tp-dot-success";
                 const pctTone =
                   item.level === "bad"
                     ? "font-semibold text-destructive"
                     : item.level === "warn"
                       ? "font-semibold text-warning"
-                      : "text-foreground/80";
+                      : "text-muted-foreground";
 
                 const trigger = (
                   <button
                     type="button"
                     aria-pressed={isSelected}
+                    data-active={isSelected ? "true" : undefined}
                     onClick={() => onSelectWindow?.(item.cardId, item.windowKind)}
-                    className={`relative -mr-1.5 grid w-full min-w-0 grid-cols-[8px_minmax(0,1fr)] gap-x-2.5 rounded-md py-1 pr-1.5 text-left transition-colors ${
-                      isSelected ? "bg-primary/10" : "hover:bg-foreground/[0.04]"
-                    }`}
+                    className="tp-rail-node focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   >
-                    <span
-                      aria-hidden="true"
-                      className={`relative z-[1] mt-[3.5px] h-[8px] w-[8px] rounded-full border-2 ${pinTone}`}
-                    />
+                    <span aria-hidden="true" className={`tp-dot ${dotTone} tp-rail-dot`} />
                     <span className="min-w-0">
-                      <span className="flex items-baseline justify-between gap-2">
-                        <time
-                          dateTime={item.resetsAtIso}
-                          className="num whitespace-nowrap text-[12px] font-semibold leading-4 text-foreground"
-                        >
-                          {formatCompactCountdown(item.resetAtMs, now)}
-                        </time>
-                        <span className={`num whitespace-nowrap text-[10.5px] leading-4 ${pctTone}`}>
-                          已用 {quotaPercent(used)}
-                        </span>
-                      </span>
-                      <span className="mt-0.5 flex min-w-0 items-center gap-[5px] text-[10.5px] leading-[15px] text-foreground/80">
+                      <time
+                        dateTime={item.resetsAtIso}
+                        className="num block whitespace-nowrap text-[12.5px] font-semibold leading-4 text-foreground"
+                      >
+                        {formatCompactCountdown(item.resetAtMs, now)}后
+                      </time>
+                      <span className="mt-0.5 flex min-w-0 items-center gap-[5px] text-[11px] leading-4 text-muted-foreground">
                         <ProviderMark tool={item.tool} label={item.toolLabel} size={12} />
                         <span className="truncate">
                           {item.toolLabel} · {item.windowLabel}
@@ -151,6 +139,9 @@ export function QuotaResetTimeline({
                           </span>
                         ) : null}
                       </span>
+                    </span>
+                    <span className={`num shrink-0 whitespace-nowrap text-[11px] font-semibold ${pctTone}`}>
+                      已用 {quotaPercent(used)}
                     </span>
                   </button>
                 );
