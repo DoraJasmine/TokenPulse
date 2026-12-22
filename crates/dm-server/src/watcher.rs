@@ -193,14 +193,40 @@ fn run_watcher_loop(
     let mut active = BTreeMap::<(Tool, PathBuf), platform::DirWatch>::new();
     let mut pending = PendingEvents::default();
     let mut next_root_sync = Instant::now();
+    // Per-root backoff after native watch resets to prevent hot-loop thread churn
+    // on virtual/FUSE/mapped drives where ReadDirectoryChangesW repeatedly fails.
+    let mut reset_backoff = BTreeMap::<(Tool, PathBuf), (u32, Instant)>::new();
 
     while !shutdown.is_cancelled() {
+        let now = Instant::now();
+        let mut ready_invalidated = false;
+        for key in &pending.invalidated {
+            let due = reset_backoff.get(key).is_none_or(|(_, at)| now >= *at);
+            if due {
+                ready_invalidated = true;
+                break;
+            }
+        }
         // Ordinary writes do not invalidate directory handles. Keep self-healing on
-        // its own deadline, but recover a failed native watch before sending its batch.
-        if Instant::now() >= next_root_sync || !pending.invalidated.is_empty() {
+        // its own deadline, and respect backoff when a native watch repeatedly fails.
+        if now >= next_root_sync || ready_invalidated {
             for (tool, root, state) in &mut entries {
                 let key = (*tool, root.clone());
+                let is_invalidated = pending.invalidated.contains(&key);
+                if is_invalidated && reset_backoff.get(&key).is_some_and(|(_, at)| now < *at) {
+                    continue;
+                }
                 let reset = pending.invalidated.remove(&key);
+                if reset {
+                    let count = reset_backoff
+                        .get(&key)
+                        .map_or(1, |(prev, _)| prev.saturating_add(1));
+                    let delay_secs = (1_u64 << count.saturating_sub(1).min(5)).min(30);
+                    reset_backoff
+                        .insert(key.clone(), (count, now + Duration::from_secs(delay_secs)));
+                } else {
+                    reset_backoff.remove(&key);
+                }
                 let changed = state.sync(root.is_dir(), reset, |action| match action {
                     RootWatchAction::Watch => match platform::DirWatch::start(*tool, root, &raw_tx)
                     {
@@ -219,7 +245,9 @@ fn run_watcher_loop(
                     pending.rescan(*tool);
                 }
             }
-            next_root_sync = Instant::now() + ROOT_SYNC_INTERVAL;
+            if now >= next_root_sync {
+                next_root_sync = now + ROOT_SYNC_INTERVAL;
+            }
         }
 
         let batch = pending.take_batch();

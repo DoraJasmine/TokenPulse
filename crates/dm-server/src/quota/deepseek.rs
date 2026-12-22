@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use serde_json::Value;
 
-use super::collect::{fetch_quota_json, private_account_key};
+use super::collect::{fetch_quota_json_with_retry_after, private_account_key};
 use super::registry::{self, QuotaProviderDef};
 use super::{
     ProviderQuota, QuotaBalance, QuotaService, default_local_device, default_local_device_label,
@@ -44,14 +44,19 @@ pub(crate) async fn fetch(svc: &QuotaService, key: &str, force: bool) -> Provide
         }
     }
     if !svc.backoff.can_run(&lane_key, now, force) {
-        return cached_fallback(svc, &account_key, "http_429")
+        let reason = svc
+            .backoff
+            .last_reason(&lane_key)
+            .unwrap_or_else(|| "http_429".to_owned());
+        return cached_fallback(svc, &account_key, &reason)
             .await
-            .unwrap_or_else(|| unavailable(&account_key, "http_429"));
+            .unwrap_or_else(|| unavailable(&account_key, &reason));
     }
-    let fresh = match fetch_quota_json(svc.http.get(BALANCE_URL).bearer_auth(key)).await {
-        Ok(body) => with_balances(&account_key, parse(&body)),
-        Err(reason) => unavailable(&account_key, &reason),
-    };
+    let (fresh, retry_after) =
+        match fetch_quota_json_with_retry_after(svc.http.get(BALANCE_URL).bearer_auth(key)).await {
+            Ok(body) => (with_balances(&account_key, parse(&body)), None),
+            Err((reason, retry_after)) => (unavailable(&account_key, &reason), retry_after),
+        };
     if fresh.available {
         svc.backoff.record_success(&lane_key);
         svc.deepseek_cache
@@ -64,7 +69,8 @@ pub(crate) async fn fetch(svc: &QuotaService, key: &str, force: bool) -> Provide
         .reason
         .clone()
         .unwrap_or_else(|| "fetch_failed".to_owned());
-    svc.backoff.record_failure(&lane_key, &reason, None, now);
+    svc.backoff
+        .record_failure(&lane_key, &reason, retry_after, now);
     if let Some(cached) = cached_fallback(svc, &account_key, &reason).await {
         return cached;
     }

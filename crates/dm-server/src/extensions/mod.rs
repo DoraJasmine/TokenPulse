@@ -305,16 +305,20 @@ where
         let _ = fs::remove_file(&tmp);
         return Err(ExtError::IoFailed);
     }
+    // Verify the staged temporary file before replacing the target atomically.
+    let staged_ok = fs::read_to_string(&tmp).is_ok_and(|text| verify(&text));
+    if !staged_ok {
+        let _ = fs::remove_file(&tmp);
+        return Err(ExtError::ParseFailed);
+    }
     if fs::rename(&tmp, target).is_err() {
         let _ = fs::remove_file(&tmp);
-        return Err(ExtError::IoFailed);
-    }
-    let read_ok = fs::read_to_string(target).is_ok_and(|text| verify(&text));
-    if !read_ok {
-        if let Some(bak) = backup {
+        if let Some(bak) = backup
+            && !target.exists()
+        {
             let _ = fs::copy(bak, target);
         }
-        return Err(ExtError::ParseFailed);
+        return Err(ExtError::IoFailed);
     }
     Ok(())
 }

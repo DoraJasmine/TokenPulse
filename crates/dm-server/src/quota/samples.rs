@@ -27,6 +27,11 @@ pub(super) fn load_disk_cached_providers(data_dir: &Path) -> Vec<ProviderQuota> 
 
 pub(crate) fn providers_for_sync(data_dir: &Path) -> Vec<ProviderQuota> {
     load_disk_cached_providers(data_dir)
+        .into_iter()
+        .filter(|quota| {
+            quota.account_state.is_none() || quota.account_state.as_deref() == Some("current")
+        })
+        .collect()
 }
 
 pub(crate) fn samples_for_sync(data_dir: &Path, cutoff: i64) -> Vec<QuotaSample> {
@@ -66,11 +71,14 @@ fn observation_hash(quota: &ProviderQuota) -> String {
     hex::encode(Sha256::digest(&bytes))
 }
 
-fn record_observation_row(data_dir: &Path, quota: &ProviderQuota) -> bool {
+fn record_observation_row(
+    data_dir: &Path,
+    quota: &ProviderQuota,
+    lane: &dm_store::quota_db::LaneId,
+) -> bool {
     let Ok(db) = store::try_for_dir(data_dir) else {
         return true;
     };
-    let lane = store::lane_for_provider(quota);
     let is_signed_out = quota.reason.as_deref() == Some("not_signed_in")
         || (quota.provider == "deepseek" && quota.reason.as_deref() == Some("no_credentials"));
     let (status, error, last_success_json, last_success_at_ms) = if is_signed_out {
@@ -104,7 +112,7 @@ fn record_observation_row(data_dir: &Path, quota: &ProviderQuota) -> bool {
         provider: quota.provider.clone(),
         device_id: "local".to_owned(),
         source_id: quota.source.clone().unwrap_or_else(|| "unknown".to_owned()),
-        source_instance_id: lane.lane_id,
+        source_instance_id: lane.lane_id.clone(),
         current_account_key: (!is_signed_out).then(|| quota.account_key.clone()),
         last_success_json,
         last_success_at_ms,
@@ -122,6 +130,22 @@ pub(super) fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) 
     let cutoff = Utc::now().timestamp_millis() - RETENTION_MS;
     let mut written = 0_usize;
 
+    // Count active accounts sharing each base lane so coexisting multi-account
+    // roots never kick each other into `switched`/`stale` on the same lane.
+    let mut base_lane_counts = std::collections::HashMap::<(String, String), usize>::new();
+    for p in providers {
+        if p.account_state
+            .as_deref()
+            .is_some_and(|state| state != "current")
+        {
+            continue;
+        }
+        let base = store::lane_for_provider(p);
+        *base_lane_counts
+            .entry((base.provider, base.lane_id))
+            .or_insert(0) += 1;
+    }
+
     for p in providers {
         if p.account_state
             .as_deref()
@@ -133,16 +157,25 @@ pub(super) fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) 
         else {
             continue;
         };
-        let obs_changed = record_observation_row(data_dir, p);
+        let mut lane = store::lane_for_provider(p);
+        if base_lane_counts
+            .get(&(lane.provider.clone(), lane.lane_id.clone()))
+            .copied()
+            .unwrap_or(0)
+            > 1
+        {
+            lane.lane_id = format!("{}:{}", lane.lane_id, p.account_key);
+        }
+        let obs_changed = record_observation_row(data_dir, p, &lane);
         if !p.available || p.reason.is_some() {
             if obs_changed {
-                store::apply_provider(data_dir, p, &[])?;
+                store::apply_provider_with_lane(data_dir, p, &[], lane)?;
             }
             continue;
         }
         let Some(observed_at) = p.fetched_at.as_ref() else {
             if obs_changed {
-                store::apply_provider(data_dir, p, &[])?;
+                store::apply_provider_with_lane(data_dir, p, &[], lane)?;
             }
             continue;
         };
@@ -188,7 +221,7 @@ pub(super) fn record_auto_samples(data_dir: &Path, providers: &[ProviderQuota]) 
             }
         }
         if obs_changed || !pending.is_empty() {
-            store::apply_provider(data_dir, p, &pending)?;
+            store::apply_provider_with_lane(data_dir, p, &pending, lane)?;
         }
     }
     Ok(written)

@@ -131,7 +131,7 @@ pub(crate) fn project_config_path(project: &Path, tool: &str) -> Option<(PathBuf
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct ResolvedLocalSpec {
     pub transport: String,
     pub target: String,
@@ -141,7 +141,7 @@ pub(crate) struct ResolvedLocalSpec {
     pub cwd: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpUpsertPayload {
     pub tool: String,
@@ -529,6 +529,7 @@ fn resolve_target_file(
         let proj = roots.authorize_project(project_path.unwrap_or_default())?;
         let (path, fmt) = project_config_path(&proj, spec.id).ok_or(ExtError::UnsupportedTool)?;
         ensure_not_symlink(&path)?;
+        super::ensure_within_root(&proj, &path)?;
         Ok((spec, path, fmt))
     } else {
         let path = global_config_path(&roots.home, spec.id).ok_or(ExtError::UnsupportedTool)?;

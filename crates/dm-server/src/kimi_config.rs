@@ -245,8 +245,14 @@ fn atomic_write_toml(
     content: &str,
     backup: Option<&Path>,
 ) -> Result<(), KimiConfigError> {
+    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(KimiConfigError::IoFailed);
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|_| KimiConfigError::IoFailed)?;
+        if fs::symlink_metadata(parent).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(KimiConfigError::IoFailed);
+        }
     }
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -257,17 +263,20 @@ fn atomic_write_toml(
         let _ = fs::remove_file(&tmp);
         return Err(KimiConfigError::IoFailed);
     }
+    let ok =
+        fs::read_to_string(&tmp).is_ok_and(|raw| raw.parse::<toml_edit::DocumentMut>().is_ok());
+    if !ok {
+        let _ = fs::remove_file(&tmp);
+        return Err(KimiConfigError::ParseFailed);
+    }
     if fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(&tmp);
-        return Err(KimiConfigError::IoFailed);
-    }
-    let ok =
-        fs::read_to_string(path).is_ok_and(|raw| raw.parse::<toml_edit::DocumentMut>().is_ok());
-    if !ok {
-        if let Some(bak) = backup {
+        if let Some(bak) = backup
+            && !path.exists()
+        {
             let _ = fs::copy(bak, path);
         }
-        return Err(KimiConfigError::ParseFailed);
+        return Err(KimiConfigError::IoFailed);
     }
     Ok(())
 }

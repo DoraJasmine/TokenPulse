@@ -1,4 +1,5 @@
 //! Non-interactive membership lookup. Only initialize and authenticate are sent.
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -184,7 +185,7 @@ async fn probe(ctx: &Context) -> Option<AuthReply> {
     None
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Membership {
     fingerprint: String,
     attempted: i64,
@@ -193,16 +194,53 @@ struct Membership {
     plan: Option<String>,
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct MembershipMap {
+    entries: BTreeMap<String, Membership>,
+}
+
+impl MembershipMap {
+    fn read_all(data: &Path) -> Self {
+        let Ok(raw) = std::fs::read(data.join(CACHE)) else {
+            return Self::default();
+        };
+        if let Ok(map) = serde_json::from_slice::<Self>(&raw) {
+            return map;
+        }
+        // Backward-compatible upgrade from legacy single-slot `Membership` JSON.
+        if let Ok(single) = serde_json::from_slice::<Membership>(&raw)
+            && !single.fingerprint.is_empty()
+        {
+            let mut entries = BTreeMap::new();
+            entries.insert(single.fingerprint.clone(), single);
+            return Self { entries };
+        }
+        Self::default()
+    }
+}
+
 impl Membership {
     fn load(data: &Path, ctx: &Context) -> Self {
-        std::fs::read(data.join(CACHE))
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<Self>(&raw).ok())
-            .filter(|m| m.fingerprint == ctx.fingerprint && ctx.can_authenticate)
+        if !ctx.can_authenticate {
+            return Self {
+                fingerprint: ctx.fingerprint.clone(),
+                ..Self::default()
+            };
+        }
+        MembershipMap::read_all(data)
+            .entries
+            .remove(&ctx.fingerprint)
+            .filter(|m| m.fingerprint == ctx.fingerprint)
             .unwrap_or_else(|| Self {
                 fingerprint: ctx.fingerprint.clone(),
                 ..Self::default()
             })
+    }
+
+    fn save(&self, data: &Path) {
+        let mut map = MembershipMap::read_all(data);
+        map.entries.insert(self.fingerprint.clone(), self.clone());
+        super::super::write_cache(&data.join(CACHE), &map);
     }
 
     fn due(&self, now: i64, force: bool) -> bool {
@@ -258,7 +296,7 @@ pub(super) async fn membership(
             None => None,
         };
         cache.record(Utc::now().timestamp(), plan);
-        super::super::write_cache(&data.join(CACHE), &cache);
+        cache.save(data);
     }
     Ok(cache.last_plan())
 }

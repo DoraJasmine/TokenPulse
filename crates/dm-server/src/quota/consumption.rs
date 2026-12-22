@@ -233,7 +233,13 @@ fn note_provider(
             .entry(bucket.clone())
             .or_insert_with(|| plan.to_owned());
     }
-    if quota.available && !quota.windows.is_empty() {
+    if quota.available
+        && !quota.windows.is_empty()
+        && quota
+            .account_state
+            .as_deref()
+            .is_none_or(|state| state == "current")
+    {
         push_device_label(devices_by_bucket, &bucket, device_label(device));
     }
     let attribution = !matches!(bucket, SampleBucket::Named { .. })
@@ -711,6 +717,7 @@ fn sample_matches_account(
     key: &str,
 ) -> bool {
     index.bucket_for_key(&sample.provider, key).as_ref() == Some(bucket)
+        || bucket.account_key() == key
 }
 
 fn filter_and_page_samples(
@@ -867,7 +874,7 @@ pub async fn quota_samples_get(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let mut remote_samples = Vec::new();
-    if device != "local" && device != "all" {
+    if device != "local" {
         for name in state.remote_node.configured_peer_names() {
             if visibility.matches(&name, Some(&device)) {
                 remote_samples.extend(peer_samples(&state, name, &query_string).await);

@@ -938,7 +938,7 @@ impl Summary {
             self.device.clone()
         };
         let mut rows = Vec::new();
-        let covered_days: BTreeSet<&str> = self.requests_days.iter().map(String::as_str).collect();
+        let mut covered_days: BTreeSet<String> = self.requests_days.iter().cloned().collect();
 
         // 1. Prefer authentic per-request rows for all days covered by `self.requests`
         //    so CC Switch preserves exact hourly distribution, request count, and speed.
@@ -950,6 +950,7 @@ impl Summary {
                 continue;
             };
             let day = day_date.to_string();
+            covered_days.insert(day.clone());
             let resolved = req.mr.as_deref().unwrap_or(&req.m);
             let req_key = req
                 .i

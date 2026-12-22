@@ -1770,6 +1770,7 @@ fn build_subday_trend(
 }
 
 fn build_hourly_tool_series(points: &[TimedPoint], now: DateTime<Local>, rolling: bool) -> Value {
+    const HOUR_MS: i64 = 3_600_000;
     let current_hour = now.hour() as usize;
     let labels: Vec<String> = if rolling {
         (0..24)
@@ -1780,19 +1781,27 @@ fn build_hourly_tool_series(points: &[TimedPoint], now: DateTime<Local>, rolling
             .map(|hour| format!("{hour:02}:00"))
             .collect()
     };
+    let current_hour_ms = now
+        .with_minute(0)
+        .and_then(|d| d.with_second(0))
+        .and_then(|d| d.with_nanosecond(0))
+        .map_or_else(|| now.timestamp_millis(), |d| d.timestamp_millis());
+    let start_ms = if rolling {
+        current_hour_ms - 23 * HOUR_MS
+    } else {
+        local_day_start_ms(now.date_naive()).unwrap_or(current_hour_ms)
+    };
     let mut buckets = BTreeMap::<Tool, (Vec<i64>, Vec<f64>)>::new();
     for point in points {
-        let Some(dt) = Local.timestamp_millis_opt(point.time).single() else {
+        if point.time < start_ms {
+            continue;
+        }
+        let Ok(idx) = usize::try_from((point.time - start_ms) / HOUR_MS) else {
             continue;
         };
-        let hour = dt.hour() as usize;
-        let idx = if rolling {
-            (hour + 24 - ((current_hour + 1) % 24)) % 24
-        } else if hour <= current_hour {
-            hour
-        } else {
+        if idx >= labels.len() {
             continue;
-        };
+        }
         let entry = buckets
             .entry(point.tool)
             .or_insert_with(|| (vec![0; labels.len()], vec![0.0; labels.len()]));

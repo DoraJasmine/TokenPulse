@@ -117,8 +117,16 @@ impl TunnelManager {
             .filter_map(|p| p.ssh_tunnel.clone().map(|cfg| (p.device.clone(), cfg)))
             .collect();
 
-        // Remove tunnels for removed/disabled peers or peers whose tunnel config changed.
-        map.retain(|device, active| desired.get(device) == Some(&active.config));
+        // Remove tunnels for removed/disabled peers, changed tunnel configs, or
+        // previously paused_unreachable tunnels so re-provisioning can revive them.
+        map.retain(|device, active| {
+            desired.get(device) == Some(&active.config)
+                && !active
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .paused_unreachable
+        });
 
         for (device, cfg) in desired {
             if map.contains_key(&device) {
@@ -302,9 +310,32 @@ fn spawn_tunnel(config: SshTunnelConfig, cancel: CancellationToken) -> Option<Ac
 
             match cmd.spawn() {
                 Ok(mut child) => {
-                    // Wait briefly to see if ssh immediately fails or brings up the forwarded port.
+                    // Drain stderr concurrently into a bounded tail buffer so Windows' 4 KB
+                    // anonymous pipe can never fill up and deadlock the running `ssh` process.
+                    let stderr_task = child.stderr.take().map(|mut pipe| {
+                        tokio::spawn(async move {
+                            const MAX_TAIL: usize = 8 * 1024;
+                            let mut tail = Vec::new();
+                            let mut chunk = [0_u8; 1024];
+                            loop {
+                                match pipe.read(&mut chunk).await {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => {
+                                        tail.extend_from_slice(&chunk[..n]);
+                                        if tail.len() > MAX_TAIL {
+                                            let drop_len = tail.len() - MAX_TAIL;
+                                            tail.drain(..drop_len);
+                                        }
+                                    }
+                                }
+                            }
+                            tail
+                        })
+                    });
+
+                    // Wait up to ConnectTimeout + margin (12s) for ssh to bring up the forwarded port.
                     let mut established = false;
-                    for _ in 0..20 {
+                    for _ in 0..60 {
                         if task_cancel.is_cancelled() {
                             break;
                         }
@@ -333,17 +364,23 @@ fn spawn_tunnel(config: SshTunnelConfig, cancel: CancellationToken) -> Option<Ac
                         }
                     }
 
-                    let mut stderr_pipe = child.stderr.take();
                     let exit_err = tokio::select! {
                         () = task_cancel.cancelled() => {
                             let _ = child.kill().await;
                             None
                         }
                         res = child.wait() => {
-                            let mut err_buf = Vec::new();
-                            if let Some(mut pipe) = stderr_pipe.take() {
-                                let _ = pipe.read_to_end(&mut err_buf).await;
-                            }
+                            let err_buf = match stderr_task {
+                                Some(handle) => tokio::time::timeout(
+                                    Duration::from_millis(500),
+                                    handle,
+                                )
+                                .await
+                                .ok()
+                                .and_then(std::result::Result::ok)
+                                .unwrap_or_default(),
+                                None => Vec::new(),
+                            };
                             match res {
                                 Ok(status) => {
                                     let stderr = strip_ansi(&String::from_utf8_lossy(&err_buf)).trim().to_owned();
@@ -644,7 +681,7 @@ impl ProvisionTracker {
 }
 
 /// Validates SSH host/user/identity values to prevent OpenSSH option injection.
-fn validate_ssh_target(host: &str, user: &str, identity_file: &str) -> Result<()> {
+pub(crate) fn validate_ssh_target(host: &str, user: &str, identity_file: &str) -> Result<()> {
     let host = host.trim();
     if host.is_empty() {
         bail!("SSH 主机地址不能为空");
@@ -3442,7 +3479,25 @@ pub async fn upgrade_wsl_post(
         )
             .into_response();
     };
-    if distro.contains("..") || distro.contains('/') || distro.contains('\\') {
+    if distro.starts_with('-')
+        || distro.contains("..")
+        || distro.contains('/')
+        || distro.contains('\\')
+        || distro.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_wsl_distro" })),
+        )
+            .into_response();
+    }
+    let known_distros = tokio::task::spawn_blocking(|| crate::usage_paths::probe_wsl_distros(&[]))
+        .await
+        .unwrap_or_default();
+    if !known_distros
+        .iter()
+        .any(|d| d.name.eq_ignore_ascii_case(&distro))
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "invalid_wsl_distro" })),
@@ -3611,7 +3666,7 @@ async fn execute_wsl_upgrade_job(
         ),
         PackagePayload::Deb(bytes, label) => (
             bytes,
-            "mkdir -p \"$HOME/.local/bin\"; TMP=$(mktemp -d); trap 'rm -rf \"$TMP\"' EXIT; cat > \"$TMP/pkg.deb\"; dpkg-deb -x \"$TMP/pkg.deb\" \"$TMP/out\"; cp \"$TMP/out/usr/bin/tokenpulse\" \"$HOME/.local/bin/.tokenpulse.new.$$\"; chmod +x \"$HOME/.local/bin/.tokenpulse.new.$$\"; mv -f \"$HOME/.local/bin/.tokenpulse.new.$$\" \"$HOME/.local/bin/tokenpulse\"; \"$HOME/.local/bin/tokenpulse\" --version",
+            r#"mkdir -p "$HOME/.local/bin"; TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT; cat > "$TMP/pkg.deb"; mkdir -p "$TMP/out"; if command -v dpkg-deb >/dev/null 2>&1; then dpkg-deb -x "$TMP/pkg.deb" "$TMP/out"; elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf "$TMP/pkg.deb" -C "$TMP"; DATA_TAR=$(ls "$TMP"/data.tar.* 2>/dev/null | head -n 1); [ -n "$DATA_TAR" ] && bsdtar -xf "$DATA_TAR" -C "$TMP/out"; elif command -v ar >/dev/null 2>&1; then (cd "$TMP" && ar x pkg.deb); DATA_TAR=$(ls "$TMP"/data.tar.* 2>/dev/null | head -n 1); [ -n "$DATA_TAR" ] && tar -xf "$DATA_TAR" -C "$TMP/out"; else echo "missing dpkg-deb/bsdtar/ar" >&2; exit 1; fi; cp "$TMP/out/usr/bin/tokenpulse" "$HOME/.local/bin/.tokenpulse.new.$$"; chmod +x "$HOME/.local/bin/.tokenpulse.new.$$"; mv -f "$HOME/.local/bin/.tokenpulse.new.$$" "$HOME/.local/bin/tokenpulse"; "$HOME/.local/bin/tokenpulse" --version"#,
             label,
         ),
         PackagePayload::RawBinary(bytes, label) => (

@@ -557,14 +557,25 @@ struct CliSnapshot {
     fingerprint: String,
 }
 
-pub(crate) fn cached_cli(data: &Path, roots: &[PathBuf]) -> Option<ProviderQuota> {
+pub(crate) fn cached_cli_for_account(
+    data: &Path,
+    roots: &[PathBuf],
+    account_key: &str,
+) -> Option<ProviderQuota> {
     Context::candidates(data, roots)
         .into_iter()
+        .filter(|ctx| ctx.account == account_key)
         .find_map(|ctx| read_recent_agy_cli_cache(data, &ctx))
 }
 
+fn cli_snapshot_setting_key(fingerprint: &str) -> String {
+    format!("agy-cli-snapshot:{fingerprint}")
+}
+
 fn read_recent_agy_cli_cache(data: &Path, ctx: &Context) -> Option<ProviderQuota> {
-    let text = super::store::get_setting(data, "agy-cli-snapshot")?;
+    let key = cli_snapshot_setting_key(&ctx.fingerprint);
+    let text = super::store::get_setting(data, &key)
+        .or_else(|| super::store::get_setting(data, "agy-cli-snapshot"))?;
     let snapshot: CliSnapshot = serde_json::from_str(&text).ok()?;
     let mut quota = snapshot.quota;
     if !ctx.can_read_usage
@@ -679,6 +690,7 @@ async fn fetch_via_agy_cli(
     } else {
         AGY_CLI_COOLDOWN
     };
+    let multi_context = contexts.len() > 1;
     let mut cards = Vec::with_capacity(contexts.len());
     let mut last_err = CliError::Unavailable;
     for ctx in contexts {
@@ -693,7 +705,7 @@ async fn fetch_via_agy_cli(
             }
             continue;
         }
-        let result = probe_agy_cli(data_dir, &ctx, force).await;
+        let result = probe_agy_cli(data_dir, &ctx, force, multi_context).await;
         let reason = result
             .as_ref()
             .err()
@@ -721,6 +733,7 @@ async fn probe_agy_cli(
     data_dir: &Path,
     ctx: &Context,
     force: bool,
+    multi_context: bool,
 ) -> Result<ProviderQuota, CliError> {
     let result = run_agy_usage_command(ctx).await;
     if Context::for_home(&ctx.home, data_dir) != *ctx {
@@ -767,9 +780,14 @@ async fn probe_agy_cli(
             fingerprint: ctx.fingerprint.clone(),
         })
         .map_err(|_| CliError::Unavailable)?;
-        super::store::set_setting(data_dir, "agy-cli-snapshot", &snapshot)
-            .map_err(|_| CliError::Unavailable)?;
-        super::write_cached_provider(data_dir, &quota);
+        let key = cli_snapshot_setting_key(&ctx.fingerprint);
+        super::store::set_setting(data_dir, &key, &snapshot).map_err(|_| CliError::Unavailable)?;
+        if multi_context {
+            let lane_id = format!("agy-cli:{}", quota.account_key);
+            super::write_cached_provider_with_lane(data_dir, &quota, &lane_id);
+        } else {
+            super::write_cached_provider(data_dir, &quota);
+        }
         super::archive_verified_provider(data_dir, &quota);
     }
     Ok(quota)

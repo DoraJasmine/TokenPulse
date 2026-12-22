@@ -103,7 +103,7 @@ fn collect_window_observations<'a>(
 ) -> Vec<(i64, &'a QuotaSample)> {
     const LEADING: i64 = 6 * 3_600_000;
     const TRAILING: i64 = 30 * 60_000;
-    let mut observations = Vec::new();
+    let mut observations: Vec<(i64, &'a QuotaSample)> = Vec::new();
     let mut before = None;
     for entry in samples.samples_for(
         query.bucket,
@@ -119,14 +119,9 @@ fn collect_window_observations<'a>(
             before = Some((t, sample));
             continue;
         }
-        if let Some(prev) = before.take()
-            && t > query.from_ms
-            && same_reset_chain(prev.1, sample)
-        {
-            observations.push(prev);
-        }
         if t > query.to_ms {
-            if t.saturating_sub(query.to_ms) <= TRAILING
+            if !observations.is_empty()
+                && t.saturating_sub(query.to_ms) <= TRAILING
                 && observations.last().is_some_and(|(time, prev)| {
                     *time < query.to_ms && same_reset_chain(prev, sample)
                 })
@@ -134,6 +129,12 @@ fn collect_window_observations<'a>(
                 observations.push((t, sample));
             }
             break;
+        }
+        if let Some(prev) = before.take()
+            && t > query.from_ms
+            && same_reset_chain(prev.1, sample)
+        {
+            observations.push(prev);
         }
         observations.push((t, sample));
     }

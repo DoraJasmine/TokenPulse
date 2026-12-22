@@ -204,7 +204,11 @@ impl QuotaService {
                         .flatten()
                         .map(PathBuf::from)
                         .collect();
-                    let Some(current) = antigravity::cached_cli(&snap.data_dir, &agy_roots) else {
+                    let Some(current) = antigravity::cached_cli_for_account(
+                        &snap.data_dir,
+                        &agy_roots,
+                        &p.account_key,
+                    ) else {
                         return false;
                     };
                     *p = current;

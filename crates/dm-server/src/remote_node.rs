@@ -1064,32 +1064,8 @@ pub async fn peers_put(
         .map(|a| a.sync.session_peers)
         .unwrap_or_default();
     for item in &payload.peers {
-        let base_url = item.base_url.trim().trim_end_matches('/');
-        if item.device.trim().is_empty() || base_url.is_empty() {
-            continue;
-        }
-        let existing_has_tunnel = existing_peers
-            .iter()
-            .find(|p| p.device == item.device.trim())
-            .is_some_and(|p| p.ssh_tunnel.is_some());
-        if (item.ssh_tunnel.is_some() || existing_has_tunnel)
-            && base_url.starts_with("ssh-tunnel://")
-        {
-            continue;
-        }
-        let Ok(parsed) = reqwest::Url::parse(base_url) else {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "invalid_peer_url" })),
-            )
-                .into_response();
-        };
-        if !matches!(parsed.scheme(), "http" | "https") {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "invalid_peer_url" })),
-            )
-                .into_response();
+        if let Err(code) = validate_peer_item(item, &existing_peers) {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": code }))).into_response();
         }
     }
     let updated = AppSettings::update_in_dir(&data_dir, |app| {
@@ -1148,6 +1124,46 @@ pub async fn peers_put(
     state.quota.invalidate_device_cache();
     state.usage.notify_sync_updated(true);
     Json(state.remote_node.status_json()).into_response()
+}
+
+fn validate_peer_item(
+    item: &PeerEntryPatch,
+    existing_peers: &[SessionPeerEntry],
+) -> Result<(), &'static str> {
+    let base_url = item.base_url.trim().trim_end_matches('/');
+    if item.device.trim().is_empty() || base_url.is_empty() {
+        return Ok(());
+    }
+    if item
+        .ssh_tunnel
+        .as_ref()
+        .is_some_and(|cfg| !is_valid_ssh_cfg(cfg))
+        || item
+            .ssh_target
+            .as_ref()
+            .is_some_and(|cfg| !is_valid_ssh_cfg(cfg))
+    {
+        return Err("invalid_ssh_target");
+    }
+    let existing_has_tunnel = existing_peers
+        .iter()
+        .find(|p| p.device == item.device.trim())
+        .is_some_and(|p| p.ssh_tunnel.is_some());
+    if (item.ssh_tunnel.is_some() || existing_has_tunnel) && base_url.starts_with("ssh-tunnel://") {
+        return Ok(());
+    }
+    let parsed = reqwest::Url::parse(base_url).map_err(|_| "invalid_peer_url")?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("invalid_peer_url");
+    }
+    Ok(())
+}
+
+fn is_valid_ssh_cfg(cfg: &crate::app_settings::SshTunnelConfig) -> bool {
+    cfg.port != 0
+        && cfg.remote_port != 0
+        && crate::remote_provision::validate_ssh_target(&cfg.host, &cfg.user, &cfg.identity_file)
+            .is_ok()
 }
 
 pub async fn peer_retry_post(

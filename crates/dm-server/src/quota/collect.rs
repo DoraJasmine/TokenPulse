@@ -56,6 +56,7 @@ impl QuotaService {
         .unwrap_or_default();
 
         if use_oauth && !auths.is_empty() {
+            let multi_account = auths.len() > 1;
             let mut cards = Vec::with_capacity(auths.len());
             for (idx, (auth, account_key)) in auths.into_iter().enumerate() {
                 let label = if idx == 0 {
@@ -64,7 +65,7 @@ impl QuotaService {
                     format!("Codex · 账号 {}", idx + 1)
                 };
                 match self
-                    .fetch_codex_wham(data_dir, Some(&auth), &account_key)
+                    .fetch_codex_wham(data_dir, Some(&auth), &account_key, multi_account)
                     .await
                 {
                     Ok(mut wham) => {
@@ -74,8 +75,14 @@ impl QuotaService {
                         cards.push(wham);
                     }
                     Err(reason) => {
-                        let card = read_cached_provider(data_dir, &account_key)
-                            .unwrap_or_else(|| unavailable_codex(account_key, label, reason));
+                        let card = read_cached_provider(data_dir, &account_key).map_or_else(
+                            || unavailable_codex(account_key, label, reason.clone()),
+                            |mut cached| {
+                                cached.reason = Some(format!("cached_{reason}"));
+                                cached.last_error = Some(reason.clone());
+                                cached
+                            },
+                        );
                         cards.push(card);
                     }
                 }
@@ -84,15 +91,10 @@ impl QuotaService {
                 return cards;
             }
             let roots_owned = roots.to_vec();
-            let first_key = cards
-                .first()
-                .map_or_else(|| "openai:default".to_owned(), |c| c.account_key.clone());
-            if let Ok(Ok(q)) = tokio::task::spawn_blocking(move || {
-                scan_codex_rollout_quota(&roots_owned, &first_key)
-            })
-            .await
+            if let Ok(Ok(rollouts)) =
+                tokio::task::spawn_blocking(move || scan_codex_rollout_roots(&roots_owned)).await
             {
-                return vec![q];
+                return rollouts;
             }
             return cards;
         }
@@ -106,21 +108,20 @@ impl QuotaService {
             "oauth_disabled_no_rollout"
         };
         let roots_owned = roots.to_vec();
-        let account_clone = account_key.clone();
-        let rollout = tokio::task::spawn_blocking(move || {
-            scan_codex_rollout_quota(&roots_owned, &account_clone)
-        })
-        .await
-        .unwrap_or(Err("rollout_read_failed"));
+        let rollout = tokio::task::spawn_blocking(move || scan_codex_rollout_roots(&roots_owned))
+            .await
+            .unwrap_or(Err("rollout_read_failed"));
         let reason = match rollout {
-            Ok(q) => return vec![q],
+            Ok(qs) => return qs,
             Err("rollout_empty") if !use_oauth || oauth_reason == "not_signed_in" => {
                 "rollout_empty"
             }
             Err("rollout_read_failed") => "rollout_read_failed",
             Err(_) => oauth_reason,
         };
-        if let Some(cached) = read_cached_provider(data_dir, &account_key) {
+        if let Some(mut cached) = read_cached_provider(data_dir, &account_key) {
+            cached.reason = Some(format!("cached_{reason}"));
+            cached.last_error = Some(reason.to_owned());
             return vec![cached];
         }
         vec![unavailable_codex(
@@ -135,16 +136,23 @@ impl QuotaService {
         data_dir: &Path,
         auth: Option<&CodexAuth>,
         account_key: &str,
+        multi_account: bool,
     ) -> Result<ProviderQuota, String> {
-        self.fetch_codex_wham_at(
-            data_dir,
-            account_key,
-            auth.ok_or("not_signed_in")?,
-            CODEX_WHAM_URL,
-            CODEX_RESET_CREDITS_URL,
-            Duration::from_secs(5),
-        )
-        .await
+        let quota = self
+            .fetch_codex_wham_at(
+                data_dir,
+                account_key,
+                auth.ok_or("not_signed_in")?,
+                CODEX_WHAM_URL,
+                CODEX_RESET_CREDITS_URL,
+                Duration::from_secs(5),
+            )
+            .await?;
+        if multi_account {
+            let lane_id = format!("codex-wham:{}", quota.account_key);
+            super::write_cached_provider_with_lane(data_dir, &quota, &lane_id);
+        }
+        Ok(quota)
     }
 
     pub(super) async fn fetch_codex_wham_at(
@@ -281,6 +289,7 @@ impl QuotaService {
         if api_key.is_empty() {
             return match kimi_auth::access_tokens(&self.http, roots, false).await {
                 Ok(auths) => {
+                    let multi_account = auths.len() > 1;
                     let mut out = Vec::with_capacity(auths.len());
                     let mut seen_accounts = std::collections::BTreeSet::new();
                     for auth in auths {
@@ -319,8 +328,9 @@ impl QuotaService {
                         let quota = if !first.available
                             && first.reason.as_deref() == Some("http_401")
                         {
-                            let single_root = [auth.root];
-                            match kimi_auth::access_token(&self.http, &single_root, true).await {
+                            match kimi_auth::access_token_in_root(&self.http, &auth.root, true)
+                                .await
+                            {
                                 Ok(refreshed) => {
                                     let (mut retried, retry_me) = tokio::join!(
                                         self.fetch_kimi_account_at(
@@ -353,7 +363,12 @@ impl QuotaService {
                             continue;
                         }
                         if quota.available {
-                            write_cached_provider(data_dir, &quota);
+                            if multi_account {
+                                let lane_id = format!("kimi-oauth:{}", quota.account_key);
+                                super::write_cached_provider_with_lane(data_dir, &quota, &lane_id);
+                            } else {
+                                write_cached_provider(data_dir, &quota);
+                            }
                             archive_verified_provider(data_dir, &quota);
                             for alias_key in pending_aliases {
                                 if alias_key != quota.account_key {
@@ -367,8 +382,17 @@ impl QuotaService {
                             }
                             out.push(quota);
                         } else {
+                            let reason = quota.reason.clone();
                             out.push(
-                                read_cached_provider(data_dir, &quota.account_key).unwrap_or(quota),
+                                read_cached_provider(data_dir, &quota.account_key)
+                                    .map(|mut cached| {
+                                        if let Some(err) = reason {
+                                            cached.reason = Some(format!("cached_{err}"));
+                                            cached.last_error = Some(err);
+                                        }
+                                        cached
+                                    })
+                                    .unwrap_or(quota),
                             );
                         }
                     }
@@ -479,12 +503,52 @@ fn request_reason(error: &reqwest::Error) -> String {
     }
 }
 
-pub(super) async fn fetch_quota_json(request: reqwest::RequestBuilder) -> Result<Value, String> {
-    let response = request.send().await.map_err(|e| request_reason(&e))?;
-    if !response.status().is_success() {
-        return Err(format!("http_{}", response.status().as_u16()));
+fn scan_codex_rollout_roots(roots: &[PathBuf]) -> Result<Vec<ProviderQuota>, &'static str> {
+    let mut found = Vec::new();
+    let mut last_err = "rollout_not_found";
+    for root in roots {
+        let key = read_codex_auth(root).map_or_else(
+            || "openai:default".to_owned(),
+            |auth| codex_account_key(Some(&auth)),
+        );
+        match scan_codex_rollout_quota(std::slice::from_ref(root), &key) {
+            Ok(quota) => found.push(quota),
+            Err(err) => last_err = err,
+        }
     }
-    response.json().await.map_err(|e| request_reason(&e))
+    if found.is_empty() {
+        Err(last_err)
+    } else {
+        Ok(found)
+    }
+}
+
+pub(super) async fn fetch_quota_json(request: reqwest::RequestBuilder) -> Result<Value, String> {
+    fetch_quota_json_with_retry_after(request)
+        .await
+        .map_err(|(reason, _)| reason)
+}
+
+pub(super) async fn fetch_quota_json_with_retry_after(
+    request: reqwest::RequestBuilder,
+) -> Result<Value, (String, Option<Duration>)> {
+    let response = request
+        .send()
+        .await
+        .map_err(|e| (request_reason(&e), None))?;
+    if !response.status().is_success() {
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(Duration::from_secs);
+        return Err((format!("http_{}", response.status().as_u16()), retry_after));
+    }
+    response
+        .json()
+        .await
+        .map_err(|e| (request_reason(&e), None))
 }
 
 pub(super) fn unavailable_kimi(

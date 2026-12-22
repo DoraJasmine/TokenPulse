@@ -403,9 +403,18 @@ pub(crate) async fn probe_http(spec: &ResolvedLocalSpec, limit: Duration) -> Mcp
         .map(ToOwned::to_owned);
 
     if resp.status().is_success() {
-        let bytes = resp.bytes().await.unwrap_or_default();
-        let capped = &bytes[..bytes.len().min(MAX_HTTP_BYTES)];
-        let text = String::from_utf8_lossy(capped);
+        let mut resp = resp;
+        let mut bytes = Vec::new();
+        while bytes.len() < MAX_HTTP_BYTES {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    let take = (MAX_HTTP_BYTES - bytes.len()).min(chunk.len());
+                    bytes.extend_from_slice(&chunk[..take]);
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+        let text = String::from_utf8_lossy(&bytes);
         let rpc = parse_rpc_body(&text);
         let info = rpc
             .as_ref()

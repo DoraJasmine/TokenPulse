@@ -17,6 +17,7 @@ struct LaneBackoff {
     failures: u32,
     last_attempt: Instant,
     next_eligible_at: Instant,
+    last_reason: String,
 }
 
 #[derive(Default)]
@@ -39,6 +40,14 @@ impl BackoffTable {
             return now.saturating_duration_since(state.last_attempt) >= FORCE_MIN_COOLDOWN;
         }
         now >= state.next_eligible_at
+    }
+
+    pub(crate) fn last_reason(&self, lane_key: &str) -> Option<String> {
+        self.lanes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(lane_key)
+            .map(|state| state.last_reason.clone())
     }
 
     pub(crate) fn record_success(&self, lane_key: &str) {
@@ -69,6 +78,7 @@ impl BackoffTable {
                 failures,
                 last_attempt: now,
                 next_eligible_at: now + delay,
+                last_reason: reason.to_owned(),
             },
         );
     }

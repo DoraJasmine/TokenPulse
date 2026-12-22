@@ -176,17 +176,27 @@ pub(super) async fn access_tokens(
     }
 }
 
-/// Finds the first usable Kimi CLI credentials in root order and renews them if needed.
-/// Serialized with an in-process mutex to prevent concurrent rotating-refresh-token races.
-pub(super) async fn access_token(
+/// Refreshes or reads Kimi CLI credentials strictly from one discovered `root`
+/// without expanding sibling `.kimi-code` / `.kimi` directories.
+pub(super) async fn access_token_in_root(
     client: &Client,
-    roots: &[PathBuf],
+    root: &Path,
     force_refresh: bool,
 ) -> Result<ResolvedKimiAuth, String> {
     let _guard = refresh_lock().lock().await;
-    let roots = roots.to_vec();
+    let root = root.to_path_buf();
     let (root, path, credential, oauth_host, usage_url) = tokio::task::spawn_blocking(move || {
-        let (root, path, credential) = find_credentials(&roots, force_refresh)?;
+        let path = root.join("credentials").join("kimi-code.json");
+        let bytes = fs::read(&path).map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                "no_credentials"
+            } else {
+                "credentials_read_failed"
+            }
+        })?;
+        let mut value: Value =
+            serde_json::from_slice(&bytes).map_err(|_| "credentials_corrupted")?;
+        let credential = select_credential(&mut value, unix_time().as_secs_f64(), force_refresh)?;
         let (oauth_host, usage_url) = read_kimi_endpoints(&root);
         Ok::<_, &'static str>((root, path, credential, oauth_host, usage_url))
     })
@@ -197,7 +207,6 @@ pub(super) async fn access_token(
         Credential::Refresh(refresh_token) => {
             let credentials = renew(client, &oauth_host, refresh_token).await?;
             tokio::task::spawn_blocking(move || {
-                // A failed write must not discard the bearer for this request.
                 let _ = persist(&path, &credentials);
                 credentials.access_token
             })
@@ -269,6 +278,7 @@ fn find_all_credentials(
     }
 }
 
+#[cfg(test)]
 fn find_credentials(
     roots: &[PathBuf],
     force_refresh: bool,

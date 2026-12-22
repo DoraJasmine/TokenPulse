@@ -226,18 +226,30 @@ pub(super) fn archive_provider(data_dir: &Path, quota: &ProviderQuota) {
         .query_account(&quota.provider, &quota.account_key)
         .ok()
         .flatten();
+    let health = if quota.available && quota.reason.is_none() {
+        ProbeHealth::Fresh
+    } else {
+        existing
+            .as_ref()
+            .map_or(ProbeHealth::Stale, |current| current.probe_health)
+    };
     let mut account = account_from_provider(
         quota,
         &lane,
         existing
             .as_ref()
             .map_or(AccountLifecycle::Cached, |current| current.lifecycle),
-        ProbeHealth::Stale,
+        health,
     );
     if let Some(existing) = existing {
         account.hidden = existing.hidden;
         account.dismissed = existing.dismissed;
         account.plan_type = quota.plan_type.clone().or(existing.plan_type);
+        if health != ProbeHealth::Fresh {
+            account.unavailable_reason = existing.unavailable_reason.or(account.unavailable_reason);
+            account.unavailable_message =
+                existing.unavailable_message.or(account.unavailable_message);
+        }
     }
     let _ = store.upsert_account_snapshot(&account, None);
 }

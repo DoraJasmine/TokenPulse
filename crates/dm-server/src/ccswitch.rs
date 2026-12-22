@@ -1089,7 +1089,7 @@ pub(crate) fn collect_usage_rows_for_bridge(
         for _ in 0..200 {
             let page = query.records(&UsageQuery {
                 range: Some("30d".into()),
-                device: Some("local".into()),
+                device: None,
                 limit: Some(500),
                 after: cursor.clone(),
                 ..UsageQuery::default()
@@ -1359,6 +1359,9 @@ pub(crate) async fn reset_post(
     }
     let data_dir = state.usage.snapshot().data_dir;
     let result = tokio::task::spawn_blocking(move || {
+        let _sync = BRIDGE_SYNC
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let saved = AppSettings::load_from_dir(&data_dir)
             .map(|a| a.ccswitch)
             .unwrap_or_default();
@@ -1399,7 +1402,14 @@ pub(crate) async fn watermark_reset_post(
             .into_response();
     }
     let data_dir = state.usage.snapshot().data_dir;
-    match tokio::task::spawn_blocking(move || reset_watermark_ledger(&data_dir)).await {
+    match tokio::task::spawn_blocking(move || {
+        let _sync = BRIDGE_SYNC
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        reset_watermark_ledger(&data_dir)
+    })
+    .await
+    {
         Ok(Ok(cleared)) => Json(json!({ "ok": true, "cleared": cleared })).into_response(),
         Ok(Err(err)) => {
             eprintln!("ccswitch watermark reset failed: {err}");
