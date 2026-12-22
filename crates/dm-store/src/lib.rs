@@ -28,7 +28,9 @@ pub mod quota_db;
 mod quota_usage;
 mod sessions;
 pub use desktop_host::{HostPreviewEntry, HostPreviewPage, HostPreviewTarget, HostSessionLink};
-pub use sessions::{SessionListFilter, SessionListItem, SessionListPage, SessionUsage};
+pub use sessions::{
+    SessionHierarchyFilter, SessionListFilter, SessionListItem, SessionListPage, SessionUsage,
+};
 
 #[cfg(test)]
 mod tests;
@@ -337,6 +339,12 @@ const SPEED_ROLLUP_V16: &str = concat!(
     ";"
 );
 
+const SESSION_PARENT_INDEX_V17: &str = "
+CREATE INDEX IF NOT EXISTS idx_session_parent ON session_index(parent_session_id, tool, scope)
+WHERE parent_session_id IS NOT NULL AND TRIM(parent_session_id) != '';
+CREATE INDEX IF NOT EXISTS idx_session_links_parent_host ON session_links(host_instance_id, parent_host_session_id)
+WHERE parent_host_session_id IS NOT NULL AND TRIM(parent_host_session_id) != '';";
+
 const MIGRATIONS: &[&str] = &[
     SCHEMA_V1,
     COLLECTOR_CACHE_V2,
@@ -354,6 +362,7 @@ const MIGRATIONS: &[&str] = &[
     sessions::SESSION_LINKS_ARCHIVED_V14,
     SPEED_ROLLUP_V15,
     SPEED_ROLLUP_V16,
+    SESSION_PARENT_INDEX_V17,
 ];
 
 const READER_POOL_CAPACITY: usize = 2;
@@ -1205,6 +1214,7 @@ impl Reader {
                 excluded_distros,
                 ..Default::default()
             },
+            table,
             false,
             false,
         );

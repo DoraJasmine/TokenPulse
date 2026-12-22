@@ -108,7 +108,7 @@ dm-desktop ─┘              ├─→ dm-store   ─→ dm-core
 
 ### 3.5 路由与实时通知
 
-服务端显式注册页面入口，前端 [routing.ts](../frontend/src/lib/routing.ts) 解析并序列化 URL，[App.tsx](../frontend/src/App.tsx) 按需加载页面并维护导航状态。规范路径是 `/usage`、`/quota`、`/sessions`、`/extensions`、`/settings`；`/sessions/{tool}/{id}` 是会话深链接，`scope` 和 `peerDevice` 分别传递会话作用域和对端。`/` 归入用量，`/mcp`、`/tools` 归入扩展的 MCP 分区，`/skills` 归入扩展的 Skills 分区，`/sync` 归入设置的同步分区。分区使用 `section`，不是独立页面。界面实现见[前端设计系统](./frontend-design-system.md)。
+服务端显式注册页面入口，前端 [routing.ts](../frontend/src/lib/routing.ts) 解析并序列化 URL，[App.tsx](../frontend/src/App.tsx) 按需加载页面并维护导航状态。规范路径是 `/usage`、`/quota`、`/sessions`、`/extensions`、`/settings`；`/sessions/{tool}/{id}` 是会话深链接，`scope` 和 `peerDevice` 分别传递会话作用域和对端。`/` 归入用量，`/extensions` 默认进入本地 Skills 浏览视图（兼容入口 `/skills` 同样指向 Skills，`/mcp`、`/tools` 保留解析为 `section=mcp`），`/sync` 归入设置的同步分区。界面实现见[前端设计系统](./frontend-design-system.md)。
 
 `GET /api/events` 建立 SSE 连接。服务端先发含 `revision` 和 `at` 的 `hello`，版本变化时发 `usage-updated`，另合并 `sync-progress` 和业务广播，保活间隔为 25 秒。[api.ts](../frontend/src/lib/api.ts) 处理版本，并把同步、配置、扩展和额度事件转成 `dm:sse`。广播接收端落后时会跳过丢失的事件；重连后应重新读取状态接口，不能把事件流当成可回放的账本。
 

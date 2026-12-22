@@ -5,6 +5,7 @@ interface SafeMarkdownProps {
   text: string;
   highlight?: string;
   className?: string;
+  softBreaks?: "preserve" | "space";
 }
 
 type Block =
@@ -28,10 +29,91 @@ function splitTableRow(line: string): string[] {
   return trimmed.split("|").map((cell) => cell.trim());
 }
 
+function isBlockBoundary(lines: string[], idx: number): boolean {
+  const line = lines[idx];
+  if (!line || line.trim() === "") return true;
+  if (line.startsWith("```")) return true;
+  if (/^#{1,4}\s+/.test(line)) return true;
+  if (/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line)) return true;
+  if (line.includes("|") && idx + 1 < lines.length && isTableSeparator(lines[idx + 1])) return true;
+  if (line.startsWith(">")) return true;
+  if (/^\s*[-*+]\s+/.test(line)) return true;
+  if (/^\s*\d+\.\s+/.test(line)) return true;
+  return false;
+}
+
+/**
+ * Strip `<!-- ... -->` HTML comments outside fenced and inline code spans while preserving
+ * any surrounding or trailing non-comment text on the same line.
+ */
+function stripHtmlCommentsOutsideCode(rawLines: string[]): string[] {
+  const out: string[] = [];
+  let inFence = false;
+  let inComment = false;
+
+  for (const line of rawLines) {
+    if (!inComment && line.startsWith("```")) {
+      inFence = !inFence;
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
+
+    const strippedLeading = inComment || line.trimStart().startsWith("<!--");
+    let pos = 0;
+    let inInlineCode = false;
+    let buf = "";
+    let sawComment = inComment;
+
+    while (pos < line.length) {
+      if (inComment) {
+        const close = line.indexOf("-->", pos);
+        if (close === -1) {
+          pos = line.length;
+        } else {
+          inComment = false;
+          pos = close + 3;
+        }
+        continue;
+      }
+
+      const ch = line[pos];
+      if (ch === "`") {
+        inInlineCode = !inInlineCode;
+        buf += ch;
+        pos += 1;
+        continue;
+      }
+
+      if (!inInlineCode && line.startsWith("<!--", pos)) {
+        sawComment = true;
+        inComment = true;
+        pos += 4;
+        continue;
+      }
+
+      buf += ch;
+      pos += 1;
+    }
+
+    if (sawComment) {
+      const cleaned = strippedLeading ? buf.trimStart() : buf;
+      out.push(cleaned.trim() ? cleaned : "");
+    } else {
+      out.push(buf);
+    }
+  }
+
+  return out;
+}
+
 const headingTags = ["h3", "h4", "h5", "h6"] as const;
 
 export function parseBlocks(text: string): Block[] {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const lines = stripHtmlCommentsOutsideCode(text.replace(/\r\n/g, "\n").split("\n"));
   const blocks: Block[] = [];
   let i = 0;
 
@@ -97,10 +179,20 @@ export function parseBlocks(text: string): Block[] {
       const depths = [Math.min(2, Math.floor(firstMatch[1].replace(/\t/g, "  ").length / 2))];
       while (i < lines.length) {
         const nextMatch = lines[i].match(marker);
-        if (!nextMatch) break;
-        items.push(lines[i].slice(nextMatch[0].length));
-        depths.push(Math.min(2, Math.floor(nextMatch[1].replace(/\t/g, "  ").length / 2)));
-        i += 1;
+        if (nextMatch) {
+          items.push(lines[i].slice(nextMatch[0].length));
+          depths.push(Math.min(2, Math.floor(nextMatch[1].replace(/\t/g, "  ").length / 2)));
+          i += 1;
+          continue;
+        }
+        // Fold wrapped continuation lines belonging to the active list item.
+        if (!isBlockBoundary(lines, i)) {
+          const cont = lines[i].trim();
+          items[items.length - 1] = `${items[items.length - 1]} ${cont}`;
+          i += 1;
+          continue;
+        }
+        break;
       }
       const hasNested = depths.some((d) => d > 0);
       blocks.push(hasNested ? { kind: "list", ordered, items, depths } : { kind: "list", ordered, items });
@@ -108,17 +200,7 @@ export function parseBlocks(text: string): Block[] {
     }
 
     const paraLines = [line];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== "" &&
-      !lines[i].startsWith("```") &&
-      !/^#{1,4}\s+/.test(lines[i]) &&
-      !/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(lines[i]) &&
-      !(lines[i].includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) &&
-      !lines[i].startsWith(">") &&
-      !/^\s*[-*+]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i])
-    ) {
+    while (i < lines.length && !isBlockBoundary(lines, i)) {
       paraLines.push(lines[i]);
       i += 1;
     }
@@ -238,7 +320,12 @@ function CodeBlock({
   );
 }
 
-export function SafeMarkdown({ text, highlight = "", className }: SafeMarkdownProps) {
+export function SafeMarkdown({
+  text,
+  highlight = "",
+  className,
+  softBreaks = "preserve",
+}: SafeMarkdownProps) {
   const blocks = parseBlocks(text);
   return (
     <div className={className ?? "space-y-2 text-xs leading-relaxed text-foreground"}>
@@ -344,6 +431,22 @@ export function SafeMarkdown({ text, highlight = "", className }: SafeMarkdownPr
               </ul>
             );
           case "paragraph":
+            if (softBreaks === "space") {
+              const joined = block.lines
+                .map((l, lIdx) => {
+                  const trimmed = lIdx === 0 ? l : l.trimStart();
+                  if (lIdx + 1 < block.lines.length && /(?:\s{2}|\\)$/.test(trimmed)) {
+                    return `${trimmed.replace(/(?:\s{2}|\\)$/, "")}\n`;
+                  }
+                  return lIdx + 1 < block.lines.length ? `${trimmed} ` : trimmed;
+                })
+                .join("");
+              return (
+                <p key={idx} className="whitespace-pre-line break-words">
+                  {renderInline(joined, highlight)}
+                </p>
+              );
+            }
             return (
               <p key={idx} className="whitespace-pre-wrap break-words">
                 {block.lines.map((line, lIdx) => (

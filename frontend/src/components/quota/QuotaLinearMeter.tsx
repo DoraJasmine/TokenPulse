@@ -8,7 +8,7 @@ interface QuotaRemainingBarProps {
   ariaLabel: string;
 }
 
-/** Refined 4px linear meter showing remaining capacity with optional expected-pace tick. */
+/** Direction A Luminous Smooth Tactile Bar: 6px capsule + soft specular sheen + diamond pace marker. */
 export function QuotaRemainingBar({
   usedPercent,
   expired = false,
@@ -22,14 +22,14 @@ export function QuotaRemainingBar({
         role="progressbar"
         aria-label={ariaLabel}
         aria-valuetext="已过重置，待切回刷新"
-        className="flex h-1 w-full items-center"
+        className="flex h-1.5 w-full items-center"
       >
         <div
           aria-hidden="true"
-          className="h-[2px] w-full rounded-full"
+          className="h-[3px] w-full rounded-full"
           style={{
             backgroundImage:
-              "repeating-linear-gradient(90deg, hsl(var(--border)) 0 4px, transparent 4px 7px)",
+              "repeating-linear-gradient(90deg, hsl(var(--border)) 0 5px, transparent 5px 9px)",
           }}
         />
       </div>
@@ -39,35 +39,42 @@ export function QuotaRemainingBar({
   const clampedUsed = Math.max(0, Math.min(100, Number.isNaN(usedPercent) ? 0 : usedPercent));
   const remaining = Math.max(0, 100 - clampedUsed);
   const level: QuotaSeverity = resolveQuotaLevel(clampedUsed, expired);
-  const fillTone = expired
-    ? "bg-muted-foreground/45"
+  const semanticColor = expired
+    ? "hsl(var(--muted-foreground) / 0.55)"
     : level === "bad"
-      ? "bg-destructive"
+      ? "hsl(var(--destructive))"
       : level === "warn"
-        ? "bg-warning"
-        : "bg-success";
+        ? "hsl(var(--warning))"
+        : "hsl(var(--success))";
   const showPace =
     !expired && paceRemaining != null && Number.isFinite(paceRemaining);
   const paceLeft = showPace ? Math.max(0, Math.min(100, paceRemaining)) : 0;
 
   return (
     <div
-      className="tp-well-sub relative h-1 w-full rounded-[2px] shadow-[inset_0_0_0_0.5px_hsl(var(--border)/0.45)]"
+      className="tp-meter-luminous"
       role="progressbar"
       aria-label={ariaLabel}
       aria-valuenow={Math.round(remaining)}
       aria-valuemin={0}
       aria-valuemax={100}
     >
-      <div
-        className={`h-full rounded-[2px] transition-[width] duration-300 ${fillTone}`}
-        style={{ width: `${remaining}%` }}
-      />
+      <div className="tp-meter-luminous-clip">
+        <div
+          className="tp-meter-luminous-fill"
+          style={{
+            transform: `scaleX(${Math.max(0, Math.min(1, remaining / 100))})`,
+            background: expired
+              ? semanticColor
+              : `linear-gradient(90deg, ${semanticColor}, color-mix(in srgb, ${semanticColor} 82%, hsl(var(--primary-foreground))))`,
+          }}
+        />
+      </div>
       {showPace ? (
         <span
           aria-hidden="true"
           title={`按时间均匀消耗，此刻应剩余 ${paceLeft.toFixed(1)}%`}
-          className="pointer-events-none absolute -bottom-[2px] -top-[2px] -ml-[0.75px] w-[1.5px] rounded-[1px] bg-foreground/45"
+          className="tp-meter-pace-diamond"
           style={{ left: `${paceLeft}%` }}
         />
       ) : null}

@@ -429,8 +429,8 @@ export function App() {
       "1": { tab: "usage" },
       "2": { tab: "quota" },
       "3": { tab: "sessions" },
-      "4": { tab: "extensions", extra: { extensionsSection: "mcp" } },
-      "5": { tab: "extensions", extra: { extensionsSection: "skills" } },
+      "4": { tab: "extensions", extra: { extensionsSection: "skills" } },
+      "5": { tab: "settings" },
     };
     const isEditable = (el: EventTarget | null) => {
       if (!(el instanceof HTMLElement)) return false;

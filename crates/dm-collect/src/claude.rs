@@ -143,100 +143,159 @@ pub(super) fn resume(
     let ParserState::Claude(state) = state else {
         unreachable!("Claude parser received another parser's state");
     };
-    let fallback_project = path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str());
+    let subagent_parent = claude_subagent_parent(path);
+    let fallback_project = if subagent_parent.is_some() {
+        path.parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+    } else {
+        path.parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+    };
     let fallback_session = path.file_stem().and_then(|name| name.to_str());
+    let ctx = ResumeCtx {
+        path,
+        fallback_project,
+        fallback_session,
+        subagent_parent,
+    };
     let track_chain_changes = !state.chain_links.is_empty();
     let mut changed_chain = HashSet::new();
     let mut dirty_windows = HashSet::new();
     let mut batch_native = HashMap::<String, usize>::new();
     for_each_event(reader, EVENT_MARKERS, |event| {
-        let kind = text(event, "type");
-        let time = timestamp(&event["timestamp"]);
-        let known_time = (time != 0).then_some(time);
-        observe_session(parsed, event, kind, fallback_session, known_time);
-        if let Some(id) = uuid(event, "uuid") {
-            let changed = state.update_chain(id, event, kind == Some("attachment"), known_time);
-            if changed && track_chain_changes {
-                changed_chain.insert(id.to_owned());
-            }
-        }
-        if kind == Some("api-request") {
-            if let (Some(id), Some(time)) = (text(event, "id"), known_time)
-                && state.api_requests.get(id) != Some(&time)
-            {
-                if !state.api_requests.contains_key(id) {
-                    state.request_order.push_back(id.to_owned());
-                }
-                state.api_requests.insert(id.to_owned(), time);
-                if let Some(windows) = state.request_windows.get(id) {
-                    dirty_windows.extend(windows.iter().cloned());
-                }
-            }
-            return;
-        }
-        if kind != Some("assistant") {
-            return;
-        }
-        let message = &event["message"];
-        let message_id = text(message, "id");
-        if let Some(id) = message_id {
-            if let Some(window) = state.windows.get_mut(id) {
-                if window.observe(event, message, known_time) {
-                    dirty_windows.insert(id.to_owned());
-                }
-            } else {
-                state.window_order.push_back(id.to_owned());
-                state
-                    .windows
-                    .insert(id.to_owned(), Window::new(event, message, known_time));
-            }
-        }
-
-        let (tokens, short, long) = usage_tokens(&message["usage"]);
-        if tokens.total() == 0 {
-            return;
-        }
-
-        let native_id =
-            message_id.map(|id| format!("{id}|{}", text(event, "requestId").unwrap_or_default()));
-        let signature = native_id.clone().map(Signature::Native);
-        let mut record = usage_record(
-            Tool::ClaudeCode,
-            time,
-            text(message, "model").unwrap_or("unknown"),
-            text(event, "cwd").or(fallback_project),
-            text(event, "sessionId").or(fallback_session),
-            native_id,
-            tokens,
-        );
-        record.cache_creation_short = short;
-        record.cache_creation_long = long;
-        record.metadata.reasoning_effort = resolve_effort(
+        handle_event(
+            state,
+            &ctx,
+            parsed,
             event,
-            message,
-            message_id.and_then(|id| state.windows.get(id)),
+            track_chain_changes,
+            &mut changed_chain,
+            &mut dirty_windows,
+            &mut batch_native,
         );
-        let has_stop = text(message, "stop_reason").is_some();
-        let (local_idx, updated) =
-            upsert_batch_record(parsed, &mut batch_native, signature, record, has_stop);
-        if updated && has_stop {
-            track_assistant_timing(
-                state,
-                path,
-                parsed,
-                local_idx,
-                message_id,
-                &mut dirty_windows,
-            );
-        }
     })?;
     state.mark_chain_windows(&changed_chain, &mut dirty_windows);
     apply_dirty_windows(state, parsed, dirty_windows);
     state.prune();
     Ok(())
+}
+
+struct ResumeCtx<'a> {
+    path: &'a Path,
+    fallback_project: Option<&'a str>,
+    fallback_session: Option<&'a str>,
+    subagent_parent: Option<&'a str>,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal per-event parser state accumulator"
+)]
+fn handle_event(
+    state: &mut State,
+    ctx: &ResumeCtx<'_>,
+    parsed: &mut ParsedFile,
+    event: &Value,
+    track_chain_changes: bool,
+    changed_chain: &mut HashSet<String>,
+    dirty_windows: &mut HashSet<String>,
+    batch_native: &mut HashMap<String, usize>,
+) {
+    let kind = text(event, "type");
+    let time = timestamp(&event["timestamp"]);
+    let known_time = (time != 0).then_some(time);
+    observe_session(
+        parsed,
+        event,
+        kind,
+        ctx.fallback_session,
+        ctx.subagent_parent,
+        known_time,
+    );
+    if let Some(id) = uuid(event, "uuid") {
+        let changed = state.update_chain(id, event, kind == Some("attachment"), known_time);
+        if changed && track_chain_changes {
+            changed_chain.insert(id.to_owned());
+        }
+    }
+    if kind == Some("api-request") {
+        if let (Some(id), Some(time)) = (text(event, "id"), known_time)
+            && state.api_requests.get(id) != Some(&time)
+        {
+            if !state.api_requests.contains_key(id) {
+                state.request_order.push_back(id.to_owned());
+            }
+            state.api_requests.insert(id.to_owned(), time);
+            if let Some(windows) = state.request_windows.get(id) {
+                dirty_windows.extend(windows.iter().cloned());
+            }
+        }
+        return;
+    }
+    if kind != Some("assistant") {
+        return;
+    }
+    let message = &event["message"];
+    let message_id = text(message, "id");
+    if let Some(id) = message_id {
+        if let Some(window) = state.windows.get_mut(id) {
+            if window.observe(event, message, known_time) {
+                dirty_windows.insert(id.to_owned());
+            }
+        } else {
+            state.window_order.push_back(id.to_owned());
+            state
+                .windows
+                .insert(id.to_owned(), Window::new(event, message, known_time));
+        }
+    }
+
+    let (tokens, short, long) = usage_tokens(&message["usage"]);
+    if tokens.total() == 0 {
+        return;
+    }
+
+    let native_id =
+        message_id.map(|id| format!("{id}|{}", text(event, "requestId").unwrap_or_default()));
+    let signature = native_id.clone().map(Signature::Native);
+    let record_session = if ctx.subagent_parent.is_some() {
+        ctx.fallback_session.or_else(|| text(event, "sessionId"))
+    } else {
+        text(event, "sessionId").or(ctx.fallback_session)
+    };
+    let mut record = usage_record(
+        Tool::ClaudeCode,
+        time,
+        text(message, "model").unwrap_or("unknown"),
+        text(event, "cwd").or(ctx.fallback_project),
+        record_session,
+        native_id,
+        tokens,
+    );
+    record.cache_creation_short = short;
+    record.cache_creation_long = long;
+    record.metadata.reasoning_effort = resolve_effort(
+        event,
+        message,
+        message_id.and_then(|id| state.windows.get(id)),
+    );
+    let has_stop = text(message, "stop_reason").is_some();
+    let (local_idx, updated) =
+        upsert_batch_record(parsed, batch_native, signature, record, has_stop);
+    if updated && has_stop {
+        track_assistant_timing(
+            state,
+            ctx.path,
+            parsed,
+            local_idx,
+            message_id,
+            dirty_windows,
+        );
+    }
 }
 
 fn track_assistant_timing(
@@ -329,11 +388,51 @@ fn apply_dirty_windows(state: &State, parsed: &mut ParsedFile, dirty_windows: Ha
     }
 }
 
+/// Extract the parent session ID when `path` is a Claude Code subagent transcript:
+/// `<project>/<parent_session_id>/subagents/<agent_stem>.jsonl`.
+fn claude_subagent_parent(path: &Path) -> Option<&str> {
+    let parent_dir = path.parent()?;
+    if parent_dir.file_name()?.to_str()? != "subagents" {
+        return None;
+    }
+    parent_dir
+        .parent()?
+        .file_name()?
+        .to_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_session_title(
+    event: &Value,
+    kind: Option<&str>,
+    subagent_parent: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let explicit_title = metadata_title(match kind {
+        Some("custom-title" | "custom_title") => text(event, "title")
+            .or_else(|| text(event, "customTitle"))
+            .or_else(|| text(&event["data"], "title")),
+        Some("queue-operation") if text(event, "operation") == Some("set_title") => {
+            text(event, "title")
+        }
+        _ => None,
+    });
+    let fallback_title = subagent_parent.and_then(|_| {
+        metadata_title(
+            text(event, "agentName")
+                .or_else(|| text(event, "subagentType"))
+                .or_else(|| text(event, "slug")),
+        )
+    });
+    (explicit_title, fallback_title)
+}
+
 fn observe_session(
     parsed: &mut ParsedFile,
     event: &Value,
     kind: Option<&str>,
     stem: Option<&str>,
+    subagent_parent: Option<&str>,
     time: Option<i64>,
 ) {
     if !matches!(
@@ -353,31 +452,60 @@ fn observe_session(
     let Some(stem) = stem.filter(|stem| !stem.trim().is_empty()) else {
         return;
     };
-    match text(event, "sessionId") {
-        // Forks copy rows from another session. They cannot identify or update this file.
-        Some(id) if id != stem => return,
-        None if parsed.session.is_none() => return,
-        _ => {}
+    let mut relation = dm_core::SessionRelation::default();
+    if let Some(dir_parent) = subagent_parent {
+        let ev_session = text(event, "sessionId")
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let is_sidechain = event["isSidechain"].as_bool() == Some(true);
+        let agent_id = text(event, "agentId")
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let corroborated = is_sidechain
+            || agent_id.is_some()
+            || ev_session == Some(dir_parent)
+            || ev_session == Some(stem);
+        if !corroborated && parsed.session.is_none() {
+            return;
+        }
+        let parent_id = ev_session.filter(|id| *id != stem).unwrap_or(dir_parent);
+        if parent_id != stem {
+            relation.parent_session_id = Some(parent_id.to_owned());
+        }
+        relation.session_origin = Some("subagent".to_owned());
+        relation.thread_source = text(event, "agentName")
+            .or_else(|| text(event, "subagentType"))
+            .or_else(|| text(event, "slug"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| Some("claude_subagent".to_owned()));
+    } else {
+        match text(event, "sessionId") {
+            // Forks copy rows from another session. They cannot identify or update this file.
+            Some(id) if id != stem => return,
+            None if parsed.session.is_none() => return,
+            _ => {}
+        }
     }
 
     let cwd = text(event, "cwd");
-    let title = metadata_title(match kind {
-        Some("custom-title" | "custom_title") => text(event, "title")
-            .or_else(|| text(event, "customTitle"))
-            .or_else(|| text(&event["data"], "title")),
-        Some("queue-operation") if text(event, "operation") == Some("set_title") => {
-            text(event, "title")
-        }
-        _ => None,
-    });
+    let (explicit_title, fallback_title) = resolve_session_title(event, kind, subagent_parent);
+    let title = explicit_title.clone().or(fallback_title);
     if let Some(session) = &mut parsed.session {
         if session.workspace.key == "__unknown__"
             && let Some(cwd) = cwd.filter(|cwd| !cwd.trim().is_empty())
         {
             session.workspace = Workspace::from_path(Some(cwd));
         }
-        if title.is_some() {
+        if explicit_title.is_some() || (title.is_some() && session.title.is_none()) {
             session.title = title;
+        }
+        if session.relation.parent_session_id.is_none() && relation.parent_session_id.is_some() {
+            session.relation.parent_session_id = relation.parent_session_id;
+        }
+        if session.relation.session_origin.is_none() && relation.session_origin.is_some() {
+            session.relation.session_origin = relation.session_origin;
         }
         if let Some(time) = time {
             session.created_at = Some(session.created_at.map_or(time, |created| created.min(time)));
@@ -392,7 +520,7 @@ fn observe_session(
             created_at: time,
             updated_at: time,
             archived: false,
-            relation: dm_core::SessionRelation::default(),
+            relation,
             first_linkable: parsed.next_record_seq(),
             from_state: false,
         });
@@ -809,6 +937,32 @@ mod tests {
         assert_eq!(rec.tokens.output, 500);
         assert_eq!(rec.metadata.latency_ms, Some(1000));
         assert_eq!(rec.metadata.first_token_ms, Some(250));
+        Ok(())
+    }
+
+    #[test]
+    fn claude_subagent_file_links_parent_and_tracks_own_usage() -> Result<()> {
+        let path = Path::new("encoded-project/parent-123/subagents/agent-a1b2c3.jsonl");
+        let mut parsed = ParsedFile::default();
+        let mut state = ParserState::default();
+        let jsonl = r#"
+{"type":"user","isSidechain":true,"agentId":"a1b2c3","sessionId":"parent-123","cwd":"/repo","slug":"Explore codebase","timestamp":"2026-09-01T12:00:00Z","message":{"content":"Find auth middleware"}}
+{"type":"assistant","isSidechain":true,"agentId":"a1b2c3","sessionId":"parent-123","cwd":"/repo","timestamp":"2026-09-01T12:00:02Z","requestId":"req-1","message":{"id":"msg-1","model":"claude-sonnet-4-5","stop_reason":"end_turn","usage":{"input_tokens":120,"output_tokens":45}}}
+{"type":"custom-title","isSidechain":true,"agentId":"a1b2c3","sessionId":"parent-123","title":"Auth middleware lookup","timestamp":"2026-09-01T12:00:03Z"}
+"#;
+        resume(&mut jsonl.as_bytes(), path, &mut parsed, &mut state)?;
+        let session = parsed.session.as_ref().expect("subagent session created");
+        assert_eq!(session.id, "agent-a1b2c3");
+        assert_eq!(session.workspace.key, "/repo");
+        assert_eq!(session.title.as_deref(), Some("Auth middleware lookup"));
+        assert_eq!(
+            session.relation.parent_session_id.as_deref(),
+            Some("parent-123")
+        );
+        assert_eq!(session.relation.session_origin.as_deref(), Some("subagent"));
+        assert_eq!(parsed.records.len(), 1);
+        assert_eq!(parsed.records[0].1.session.as_deref(), Some("agent-a1b2c3"));
+        assert_eq!(parsed.records[0].1.tokens.total(), 165);
         Ok(())
     }
 }

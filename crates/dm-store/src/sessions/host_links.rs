@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::Result;
 use dm_core::{IndexedSession, SessionKey, SessionRelation, Tokens, Tool, Workspace};
 use rusqlite::{Connection, Transaction, params, params_from_iter};
 
-use super::{SessionListFilter, SessionListItem};
+use super::{SessionHierarchyFilter, SessionListFilter, SessionListItem};
 use crate::desktop_host::{self, HostPreviewTarget, HostSessionLink, is_meaningful_title};
 
 pub(crate) const SESSION_LINKS_V11: &str = "
@@ -359,6 +359,12 @@ pub(super) fn load_host_only_items(
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query([])?;
 
+    let parents_with_children = if filter.hierarchy == Some(SessionHierarchyFilter::WithSubs) {
+        Some(load_parent_ids_with_children(conn, table, filter)?)
+    } else {
+        None
+    };
+
     let mut matched = Vec::new();
     let mut tool_counts: BTreeMap<String, usize> = BTreeMap::new();
     let search_lower = filter
@@ -368,8 +374,12 @@ pub(super) fn load_host_only_items(
         .map(str::to_lowercase);
 
     while let Some(row) = rows.next()? {
-        if let Some((tool_id, item)) = host_only_row_to_item(row, filter, search_lower.as_deref())?
-        {
+        if let Some((tool_id, item)) = host_only_row_to_item(
+            row,
+            filter,
+            search_lower.as_deref(),
+            parents_with_children.as_ref(),
+        )? {
             *tool_counts.entry(tool_id).or_default() += 1;
             if let Some(item) = item {
                 matched.push(item);
@@ -379,10 +389,96 @@ pub(super) fn load_host_only_items(
     Ok((matched, tool_counts))
 }
 
+fn load_parent_ids_with_children(
+    conn: &Connection,
+    table: &str,
+    filter: &SessionListFilter<'_>,
+) -> Result<BTreeSet<(String, String)>> {
+    let mut parents = BTreeSet::new();
+    let mut native_clauses = vec![
+        "s.parent_session_id IS NOT NULL".to_owned(),
+        "TRIM(s.parent_session_id) != ''".to_owned(),
+        "s.parent_session_id != s.session_id".to_owned(),
+        r"instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\'), '\\wsl.localhost\') != 1"
+            .to_owned(),
+        r"instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\'), '\\wsl$\') != 1".to_owned(),
+    ];
+    let mut bound: Vec<rusqlite::types::Value> = Vec::new();
+    for distro in filter.excluded_distros {
+        for host in ["wsl.localhost", "wsl$"] {
+            native_clauses.push(
+                r"instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\') || '\', ?) != 1".to_owned(),
+            );
+            bound.push(rusqlite::types::Value::Text(format!(
+                r"\\{host}\{}\",
+                distro.to_ascii_lowercase()
+            )));
+        }
+    }
+    if let Some(archived) = filter.archived {
+        native_clauses.push("s.archived = ?".to_owned());
+        bound.push(rusqlite::types::Value::Integer(i64::from(archived)));
+    }
+    let native_sql = format!(
+        "SELECT DISTINCT s.tool, s.parent_session_id FROM {table} s WHERE {}",
+        native_clauses.join(" AND ")
+    );
+    let mut nstmt = conn.prepare(&native_sql)?;
+    for row in nstmt.query_map(params_from_iter(&bound), |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })? {
+        parents.insert(row?);
+    }
+    let archived_clause = if let Some(archived) = filter.archived
+        && has_archived_column(conn)
+    {
+        format!(" AND l.archived = {}", i64::from(archived))
+    } else {
+        String::new()
+    };
+    let link_sql = format!(
+        "SELECT DISTINCT
+            l.tool,
+            COALESCE((SELECT p.acp_session_id FROM session_links p
+                      WHERE p.host_instance_id = l.host_instance_id
+                        AND p.host_session_id = l.parent_host_session_id LIMIT 1),
+                     l.parent_host_session_id) AS resolved_parent,
+            l.acp_session_id
+        FROM session_links l
+        WHERE l.parent_host_session_id IS NOT NULL
+          AND TRIM(l.parent_host_session_id) != ''{archived_clause}"
+    );
+    let mut lstmt = conn.prepare(&link_sql)?;
+    for row in lstmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })? {
+        let (tool_id, parent_id, child_id) = row?;
+        if !parent_id.trim().is_empty() && parent_id != child_id {
+            parents.insert((tool_id, parent_id));
+        }
+    }
+    Ok(parents)
+}
+
+fn is_host_only_sub_session(parent_session_id: Option<&str>, origin: Option<&str>) -> bool {
+    if parent_session_id.is_some_and(|p| !p.trim().is_empty()) {
+        return true;
+    }
+    matches!(
+        origin.map(str::to_ascii_lowercase).as_deref(),
+        Some("subagent" | "guardian" | "fork")
+    )
+}
+
 fn host_only_row_to_item(
     row: &rusqlite::Row<'_>,
     filter: &SessionListFilter<'_>,
     search_lower: Option<&str>,
+    parents_with_children: Option<&BTreeSet<(String, String)>>,
 ) -> rusqlite::Result<Option<(String, Option<SessionListItem>)>> {
     let host_instance_id: String = row.get(0)?;
     let host_session_id: String = row.get(1)?;
@@ -391,7 +487,7 @@ fn host_only_row_to_item(
         return Ok(None);
     };
     let acp_session_id: String = row.get(3)?;
-    let parent_session_id = row.get(4)?;
+    let parent_session_id: Option<String> = row.get(4)?;
     let title: Option<String> = row.get(5)?;
     let project_path: Option<String> = row.get(6)?;
     let origin: Option<String> = row.get(7)?;
@@ -401,6 +497,28 @@ fn host_only_row_to_item(
     let takeover_linked = row.get::<_, i64>(11)? != 0;
     let archived = row.get::<_, i64>(12)? != 0;
 
+    if let Some(want_parent) = filter
+        .parent_session_id
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        && (acp_session_id == want_parent || parent_session_id.as_deref() != Some(want_parent))
+    {
+        return Ok(None);
+    }
+    match filter.hierarchy {
+        Some(SessionHierarchyFilter::SubOnly)
+            if !is_host_only_sub_session(parent_session_id.as_deref(), origin.as_deref()) =>
+        {
+            return Ok(None);
+        }
+        Some(SessionHierarchyFilter::WithSubs)
+            if !parents_with_children
+                .is_some_and(|set| set.contains(&(tool_id.clone(), acp_session_id.clone()))) =>
+        {
+            return Ok(None);
+        }
+        _ => {}
+    }
     if filter.archived.is_some_and(|want| want != archived) {
         return Ok(None);
     }
@@ -458,6 +576,7 @@ fn host_only_row_to_item(
             host_only: true,
             host_session_id: Some(host_session_id),
             takeover_linked,
+            subsession_count: 0,
         }),
     )))
 }

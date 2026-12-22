@@ -245,7 +245,13 @@ function UpdateProgressBox({
   );
 }
 
-export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
+export function UpdatePanel({
+  readOnly = false,
+  compact = false,
+}: {
+  readOnly?: boolean;
+  compact?: boolean;
+}) {
   const [autoCheck, setAutoCheck] = useState<boolean>(getAutoCheckUpdates);
   const {
     info,
@@ -264,35 +270,42 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
   const currentVer = info?.currentVersion || getDesktopVersion();
 
   return (
-    <div className="space-y-4 p-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-0.5">
+    <div className={compact ? "space-y-3.5" : "space-y-4 p-4"}>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3.5">
+        <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-2">
-            <h2 className="t-set-group">软件更新</h2>
-            <span className="num rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-              当前 v{currentVer}
-            </span>
+            <h2 className="text-[13px] font-semibold text-foreground">软件更新</h2>
+            {!compact ? (
+              <span className="num rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                当前 v{currentVer}
+              </span>
+            ) : null}
           </div>
-          <p className="t-set-desc">
-            从官方 GitHub Releases 检查更新，支持软件内一键下载、SHA-256 强制校验并自动安装重启。
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            自动检测 GitHub Releases，SHA-256 校验保护，支持软件内一键升级
           </p>
         </div>
         <button
           type="button"
           disabled={checking || isUpdating}
           onClick={() => void checkNow()}
-          className="tp-tool-btn tp-tool-btn-surface inline-flex h-8 shrink-0 items-center gap-1.5 px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+          data-variant="primary"
+          className="tp-tool-btn inline-flex h-8 shrink-0 items-center gap-1.5 px-3.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-45"
         >
-          <IconRefresh size={13} className={checking ? "icon-spin" : ""} />
+          {checking ? (
+            <IconRefresh size={13} className="icon-spin" />
+          ) : (
+            <IconDownload size={13} />
+          )}
           <span>{checking ? "检查中…" : "检查更新"}</span>
         </button>
       </div>
 
-      <div className="flex items-center justify-between gap-4 border-t border-border/50 pt-3">
+      <div className="flex items-center justify-between gap-4">
         <div className="space-y-0.5">
-          <div className="text-[13px] font-medium leading-5 text-foreground">启动时自动检查更新</div>
-          <div className="text-[12px] leading-[18px] text-muted-foreground">
-            每 6 小时最多静默探测一次 GitHub Releases；如需完全离线运行可关闭此开关
+          <div className="text-xs font-medium text-foreground">启动时自动检查更新</div>
+          <div className="text-[11px] leading-[17px] text-muted-foreground">
+            每 6 小时最多静默探测一次；完全离线运行可关闭
           </div>
         </div>
         <Switch
@@ -349,7 +362,7 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
                     type="button"
                     disabled={isUpdating}
                     onClick={() => void runUpdate()}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
                   >
                     <IconDownload size={13} />
                     <span>
@@ -371,9 +384,9 @@ export function UpdatePanel({ readOnly = false }: { readOnly?: boolean }) {
               ) : null}
             </div>
           ) : (
-            <div className="flex items-center gap-2 border-t border-border/60 pt-4 text-xs">
+            <div className="flex items-center gap-2 border-t border-border/50 pt-3 text-xs">
               <IconCheck size={14} className="text-success" />
-              <span className="num text-success font-medium">当前 v{info.currentVersion} 已是最新版本</span>
+              <span className="font-medium text-success">当前已是最新版本</span>
               <a
                 href={info.releaseUrl}
                 target="_blank"

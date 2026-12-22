@@ -2512,9 +2512,9 @@ aria-label="远程节点访问令牌（Token）"
           </div>
         ) : null}
 
-        {/* Peer Cards List */}
+        {/* Peer Cards List (Direction A: Calm spacious cards with clear status & amber outdated action) */}
         {peers.length > 0 ? (
-          <div className="mt-4 divide-y divide-border/60 border-t border-border/60">
+          <div className="mt-4 flex flex-col gap-3">
             {peers.map((p) => {
               const probe = peerProbes[p.device];
               const isConfirmingRemove = confirmRemoveDevice === p.device;
@@ -2530,263 +2530,248 @@ aria-label="远程节点访问令牌（Token）"
                   ? summarizeUpgradeProgress(inlineUpgradeJob)
                   : null;
               const endpointText = tunnel
-                ? `${tunnel.user ? `${tunnel.user}@` : ""}${tunnel.host}:${tunnel.port} → 127.0.0.1:${tunnel.remotePort}${tunnel.localUrl ? ` (本机转发 ${tunnel.localUrl})` : ""}`
+                ? `${tunnel.user ? `${tunnel.user}@` : ""}${tunnel.host}:${tunnel.port} → 127.0.0.1:${tunnel.remotePort}${tunnel.localUrl ? ` · ${tunnel.localUrl}` : ""}`
                 : p.baseUrl;
+
+              // Strictly coherent status dot & concise summary (no green badge when disabled).
+              const statusDotClass = !isPeerEnabled
+                ? "tp-dot-muted"
+                : isPeerUnreachable
+                  ? "tp-dot-danger"
+                  : p.summary?.status === "ok" && (!tunnel || tunnel.running)
+                    ? "tp-dot-success"
+                    : "tp-dot-warning";
+
+              const summaryText = !isPeerEnabled
+                ? visible
+                  ? "已关闭连接（保留历史展示）"
+                  : "已关闭连接"
+                : isPeerUnreachable
+                  ? "暂时无法连接（已停止重试）"
+                  : tunnel
+                    ? tunnel.running
+                      ? p.summary?.status === "ok"
+                        ? "SSH 隧道 · 运行中 · 已汇总"
+                        : p.summary?.status === "upgrade_required"
+                          ? "SSH 隧道 · 运行中 · 需更新以同步总览"
+                          : "SSH 隧道 · 运行中"
+                      : (p.retryCount ?? 0) > 0
+                        ? `SSH 隧道 · 重连中 (${p.retryCount}/${p.maxRetries ?? 5})`
+                        : "SSH 隧道 · 连接中"
+                    : p.summary?.status === "ok"
+                      ? "直连 · 已汇总"
+                      : "直连";
+
               return (
                 <div
                   key={p.device}
-                  className="py-3"
+                  className="border-b border-border/50 py-3.5 first:pt-1 last:border-b-0 last:pb-1"
                 >
+                  {/* Row 1: Identity, coherent status, version highlight, primary action & enable switch */}
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex min-w-0 flex-[1_1_15rem] items-start gap-3">
-                    <span aria-hidden="true" className={`mt-1.5 size-2 shrink-0 rounded-full ${
-                      !visible || !isPeerEnabled ? "bg-muted-foreground/50" : isPeerUnreachable
-                        ? "bg-destructive" : p.summary?.status === "ok" ? "bg-success" : "bg-muted-foreground"
-                    }`} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-sm font-semibold text-foreground">{p.device}</span>
-                        {!visible && <span className="t-caption">已隐藏</span>}
-                        {!isPeerEnabled ? (
-                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                            已关闭连接
-                          </span>
-                        ) : isPeerUnreachable ? (
-                          <span className="rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
-                            暂时无法连接（已停止重试）
-                          </span>
-                        ) : tunnel ? (
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                              tunnel.running
-                                ? "bg-success/15 text-success"
-                                : "bg-warning/15 text-warning"
-                            }`}
-                          >
-                            {tunnel.running
-                              ? "SSH 隧道 · 运行中"
-                              : (p.retryCount ?? 0) > 0
-                                ? `SSH 隧道 · 重连中 (${p.retryCount}/${p.maxRetries ?? 5})`
-                                : "SSH 隧道 · 连接中"}
-                          </span>
-                        ) : (
-                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                            直连
-                          </span>
-                        )}
-                        {p.hasToken ? (
-                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                            已存令牌
-                          </span>
-                        ) : (
-                          <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
-                            未配置令牌
-                          </span>
-                        )}
-                        {isPeerEnabled && p.updateAvailable ? (
-                          <span className="num rounded bg-warning/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-warning">
-                            {p.remoteVersion
-                              ? `v${p.remoteVersion}${localVersion ? ` → v${localVersion}` : " 可更新"}`
-                              : `旧版${localVersion ? ` → v${localVersion}` : " 需更新"}`}
-                          </span>
-                        ) : p.remoteVersion ? (
-                          <span className="num rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
-                            v{p.remoteVersion}
-                          </span>
-                        ) : null}
-                        {isPeerEnabled && p.summary?.status === "ok" ? (
-                          <span
-                            title={
-                              p.summary.syncedAt
-                                ? `最近同步时间：${new Date(p.summary.syncedAt).toLocaleString()}`
-                                : undefined
-                            }
-                            className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary"
-                          >
-                            总览用量已汇总
-                          </span>
-                        ) : isPeerEnabled && p.summary?.status === "upgrade_required" ? (
-                          <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
-                            需更新远端以同步总览
-                          </span>
-                        ) : null}
-                        {isPeerEnabled && probe ? (
-                          <span
-                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                              probe.state === "ok"
-                                ? "bg-success/15 text-success"
-                                : probe.state === "error"
-                                  ? "bg-destructive/10 text-destructive"
-                                  : "bg-secondary text-muted-foreground"
-                            }`}
-                          >
-                            {probe.state === "testing"
-                              ? "正在测试连通性…"
-                              : probe.state === "ok"
-                                ? `✓ ${probe.text}`
-                                : `✕ ${probe.text}`}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div
-                        title={endpointText}
-                        className="num mt-1 truncate font-mono text-[11px] text-muted-foreground"
-                      >
-                        {endpointText}
-                      </div>
-                      {!isPeerEnabled && (
-                        <p className="t-caption">{visible ? "已停止连接和轮询，历史数据仍显示。可关闭右侧的显示开关隐藏历史。" : "已停止连接和轮询，历史数据已隐藏。"}</p>
-                      )}
-                      {isPeerEnabled && tunnel?.error && !tunnel.running ? (
-                        <div role="alert" className="mt-0.5 truncate text-[11px] text-destructive" title={tunnel.error}>
-                          隧道提示：{tunnel.error}
-                        </div>
+                    <div className="flex min-w-0 flex-[1_1_18rem] flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <span aria-hidden="true" className={`tp-dot ${statusDotClass}`} />
+                      <strong className="text-[14px] font-semibold tracking-[-0.01em] text-foreground">
+                        {p.device}
+                      </strong>
+                      <span className="text-[11.5px] text-muted-foreground">{summaryText}</span>
+                      {!p.hasToken ? (
+                        <span className="tp-tag tp-tag-amber">未配置令牌</span>
                       ) : null}
-                      {isPeerEnabled && p.summary?.status === "upgrade_required" && p.summary.error ? (
-                        <div className="mt-0.5 text-[11px] text-warning">
-                          {p.summary.error}
-                        </div>
-                      ) : isPeerEnabled &&
-                        (p.summary?.status === "error" || p.summary?.status === "unreachable") &&
-                        p.summary.error ? (
-                        <div role="alert" className="mt-0.5 truncate text-[11px] text-destructive" title={p.summary.error}>
-                          连接提示：{p.summary.error}
-                        </div>
+                      {isPeerEnabled && p.updateAvailable ? (
+                        <span className="tp-tag tp-tag-amber num font-mono">
+                          {p.remoteVersion
+                            ? `v${p.remoteVersion}${localVersion ? ` → v${localVersion}` : " 待更新"}`
+                            : `旧版${localVersion ? ` → v${localVersion}` : " 待更新"}`}
+                        </span>
+                      ) : p.remoteVersion ? (
+                        <span className="num font-mono text-[11px] text-muted-foreground">
+                          v{p.remoteVersion}
+                        </span>
+                      ) : null}
+                      {isPeerEnabled && probe ? (
+                        <span
+                          className={`tp-tag ${
+                            probe.state === "ok"
+                              ? "tp-tag-success"
+                              : probe.state === "error"
+                                ? "tp-tag-danger"
+                                : "tp-tag-soft"
+                          }`}
+                        >
+                          {probe.state === "testing"
+                            ? "测试中…"
+                            : probe.state === "ok"
+                              ? `✓ ${probe.text}`
+                              : `✕ ${probe.text}`}
+                        </span>
                       ) : null}
                     </div>
-                  </div>
 
-                  <div className="flex max-w-full flex-wrap items-center gap-1.5">
-                    {!readOnly && isPeerEnabled && isPeerUnreachable ? (
-                      <button
-                        type="button"
-                        disabled={busy || isRetrying}
-                        onClick={() => void handleRetryPeer(p.device)}
-                        className="inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2.5 text-[11px] font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
-                      >
-                        <IconRefresh size={11} className={isRetrying ? "icon-spin" : ""} />
-                        <span>{isRetrying ? "正在重试…" : "重试连接"}</span>
-                      </button>
-                    ) : null}
-                    {!readOnly && isPeerEnabled ? (
-                      <button
-                        type="button"
-                        disabled={
-                          busy ||
-                          isDeploying ||
-                          (isThisUpgrading && Boolean(inlineUpgradeJob?.running)) ||
-                          isThisQueued
-                        }
-                        onClick={() => handleUpgradePeer(p)}
-                        title={
-                          p.wslUpgradeable
-                            ? "经本地 WSL 管道免 SSH 直接热替换并重启服务端"
-                            : p.sshTarget ?? p.tunnel
-                              ? "后台无缝推送本机版本并重启远端服务"
-                              : "通过 SSH 部署并升级此远端设备的 TokenPulse 服务"
-                        }
-                        className={
-                          isThisUpgrading && inlineUpgradeJob?.running
-                            ? "inline-flex h-7 items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2.5 text-[11px] font-medium text-primary"
-                            : p.updateAvailable
-                              ? "inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2.5 text-[11px] font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
-                              : "tp-tool-btn tp-tool-btn-surface inline-flex h-7 items-center gap-1 px-2.5 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
-                        }
-                      >
-                        {isThisUpgrading && inlineUpgradeJob?.running ? (
-                          <IconRefresh size={11} className="icon-spin" />
-                        ) : (
-                          <IconDownload size={11} />
-                        )}
-                        <span className="num">
-                          {isThisUpgrading && inlineUpgradeJob?.running
-                            ? "正在更新…"
-                            : isThisQueued
-                              ? "等待更新…"
-                              : p.updateAvailable
-                                ? localVersion
-                                  ? `更新至 v${localVersion}`
-                                  : "更新远端"
-                                : "更新远端"}
-                        </span>
-                      </button>
-                    ) : null}
-                    {isPeerEnabled && !isPeerUnreachable ? (
-                      <button
-                        type="button"
-                        disabled={busy || probe?.state === "testing"}
-                        onClick={() => void handleProbePeer(p.device)}
-                        className="tp-tool-btn tp-tool-btn-surface inline-flex h-7 items-center gap-1 px-2.5 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
-                      >
-                        <IconRefresh size={11} />
-                        <span>测试连接</span>
-                      </button>
-                    ) : null}
-                    {!readOnly ? (
-                      <>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!readOnly && isPeerEnabled && isPeerUnreachable ? (
                         <button
                           type="button"
-                          disabled={busy}
-                          onClick={() => openEditComposer(p)}
-                          className="tp-tool-btn tp-tool-btn-surface inline-flex h-7 items-center gap-1 px-2.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                          disabled={busy || isRetrying}
+                          onClick={() => void handleRetryPeer(p.device)}
+                          data-variant="primary"
+                          className="tp-tool-btn inline-flex h-7 items-center gap-1 px-2.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
                         >
-                          <IconEdit size={11} />
-                          <span>编辑</span>
+                          <IconRefresh size={11} className={isRetrying ? "icon-spin" : ""} />
+                          <span>{isRetrying ? "正在重试…" : "重试连接"}</span>
                         </button>
-                        {isConfirmingRemove ? (
-                          <div className="inline-flex items-center gap-1">
+                      ) : null}
+                      {!readOnly && isPeerEnabled && (p.updateAvailable || isThisUpgrading || isThisQueued) ? (
+                        <button
+                          type="button"
+                          disabled={
+                            busy ||
+                            isDeploying ||
+                            (isThisUpgrading && Boolean(inlineUpgradeJob?.running)) ||
+                            isThisQueued
+                          }
+                          onClick={() => handleUpgradePeer(p)}
+                          data-variant="amber"
+                          className="tp-tool-btn inline-flex h-7 items-center gap-1 px-2.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                        >
+                          {isThisUpgrading && inlineUpgradeJob?.running ? (
+                            <IconRefresh size={11} className="icon-spin" />
+                          ) : (
+                            <IconDownload size={11} />
+                          )}
+                          <span className="num">
+                            {isThisUpgrading && inlineUpgradeJob?.running
+                              ? "正在更新…"
+                              : isThisQueued
+                                ? "等待更新…"
+                                : localVersion
+                                  ? `更新至 v${localVersion}`
+                                  : "更新远端"}
+                          </span>
+                        </button>
+                      ) : null}
+                      {isPeerEnabled && !isPeerUnreachable ? (
+                        <button
+                          type="button"
+                          disabled={busy || probe?.state === "testing"}
+                          onClick={() => void handleProbePeer(p.device)}
+                          className="tp-tool-btn tp-tool-btn-surface inline-flex h-7 items-center gap-1 px-2.5 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                        >
+                          <IconRefresh size={11} />
+                          <span>测试连接</span>
+                        </button>
+                      ) : null}
+                      {!readOnly ? (
+                        <>
+                          {isPeerEnabled && !p.updateAvailable && !isThisUpgrading && !isThisQueued ? (
                             <button
                               type="button"
-                              disabled={busy}
-                              onClick={() => void handleRemovePeer(p.device)}
-                              className="h-7 rounded-md bg-destructive px-2.5 text-[11px] font-medium text-destructive-foreground hover:opacity-90"
+                              disabled={busy || isDeploying}
+                              onClick={() => handleUpgradePeer(p)}
+                              title="推送本机版本并重启远端服务"
+                              className="tp-tool-btn inline-flex h-7 items-center gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
                             >
-                              确认移除
+                              <IconDownload size={11} />
+                              <span>更新</span>
                             </button>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => setConfirmRemoveDevice(null)}
-                              className="tp-tool-btn tp-tool-btn-surface h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                            >
-                              取消
-                            </button>
-                          </div>
-                        ) : (
+                          ) : null}
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => setConfirmRemoveDevice(p.device)}
-                            className="inline-flex h-7 items-center gap-1 rounded-[var(--control-radius)] px-2 text-[11px] text-destructive shadow-[inset_0_0_0_1px_hsl(var(--destructive)/0.35)] transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                            onClick={() => openEditComposer(p)}
+                            className="tp-tool-btn inline-flex h-7 items-center gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
                           >
-                            <IconTrash size={11} />
-                            <span>移除</span>
+                            <IconEdit size={11} />
+                            <span>编辑</span>
                           </button>
-                        )}
-                        <div className="ml-1 grid gap-2 border-l border-border/60 pl-3 text-xs [&_button]:before:inset-y-[-4px]">
-                          <div className="flex items-center justify-between gap-2">
-                            连接与同步
+                          {isConfirmingRemove ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleRemovePeer(p.device)}
+                                className="h-7 rounded-md bg-destructive px-2.5 text-[11px] font-medium text-destructive-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                              >
+                                确认移除
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setConfirmRemoveDevice(null)}
+                                className="tp-tool-btn tp-tool-btn-surface h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`移除 ${p.device}`}
+                              onClick={() => setConfirmRemoveDevice(p.device)}
+                              className="tp-tool-btn inline-flex h-7 items-center gap-1 px-2 text-[11px] text-destructive hover:bg-destructive/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                            >
+                              <IconTrash size={11} />
+                            </button>
+                          )}
+                          <div className="ml-1 flex items-center pl-2 border-l border-border/50">
                             <Switch
                               aria-label={`${p.device} 连接与同步`}
-                              disabled={busy || changingDevice || isDeploying || (isThisUpgrading && Boolean(inlineUpgradeJob?.running))}
+                              disabled={
+                                busy ||
+                                changingDevice ||
+                                isDeploying ||
+                                (isThisUpgrading && Boolean(inlineUpgradeJob?.running))
+                              }
                               checked={isPeerEnabled}
                               onCheckedChange={(enabled) => void changePeerState(p.device, { enabled })}
                             />
                           </div>
-                          <div className="flex items-center justify-between gap-2">
-                            在各页面显示
-                            <Switch
-                              aria-label={`${p.device} 在各页面显示`}
-                              disabled={busy || changingDevice}
-                              checked={visible}
-                              onCheckedChange={(visible) => void changePeerState(p.device, { visible })}
-                            />
-                          </div>
-                        </div>
-                      </>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {/* Row 2: Tunnel endpoint + linked dependent visibility switch */}
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/45 pt-2.5 text-[11.5px] text-muted-foreground">
+                    <span title={endpointText} className="num min-w-0 truncate font-mono text-[11px]">
+                      {endpointText}
+                    </span>
+                    {!readOnly ? (
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="text-[11px]">
+                          {isPeerEnabled
+                            ? "在各页面显示"
+                            : visible
+                              ? "已停连 · 仍显示历史"
+                              : "开启连接后可控制页面展示"}
+                        </span>
+                        <Switch
+                          aria-label={`${p.device} 在各页面显示`}
+                          disabled={busy || changingDevice || (!isPeerEnabled && !visible)}
+                          checked={visible}
+                          onCheckedChange={(nextVisible) =>
+                            void changePeerState(p.device, { visible: nextVisible })
+                          }
+                        />
+                      </div>
                     ) : null}
                   </div>
-                  </div>
+
+                  {isPeerEnabled && tunnel?.error && !tunnel.running ? (
+                    <div role="alert" className="mt-1.5 truncate text-[11px] text-destructive" title={tunnel.error}>
+                      隧道提示：{tunnel.error}
+                    </div>
+                  ) : null}
+                  {isPeerEnabled && p.summary?.status === "upgrade_required" && p.summary.error ? (
+                    <div className="mt-1.5 text-[11px] text-warning">{p.summary.error}</div>
+                  ) : isPeerEnabled &&
+                    (p.summary?.status === "error" || p.summary?.status === "unreachable") &&
+                    p.summary.error ? (
+                    <div role="alert" className="mt-1.5 truncate text-[11px] text-destructive" title={p.summary.error}>
+                      连接提示：{p.summary.error}
+                    </div>
+                  ) : null}
 
                   {/* Inline per-device upgrade progress (modern updater UX; never reopens Add-Device form) */}
                   {isThisUpgrading && inlineUpgradeJob && upgradeSummary ? (

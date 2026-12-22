@@ -1,7 +1,7 @@
 ﻿import { useState } from "react";
 import { getDesktopVersion } from "../lib/desktop";
 import { Button } from "./Button";
-import { BrandMark, IconCheck } from "./Icons";
+import { BrandMark, IconCheck, IconCopy, IconExternalLink } from "./Icons";
 import { SettingsSectionHeader } from "./settings/SettingsLayout";
 import { UpdatePanel } from "./UpdatePanel";
 
@@ -42,121 +42,111 @@ export function AboutPanel({
 
   return (
     <div className="flex flex-col gap-4">
-      <SettingsSectionHeader title="关于" description="版本信息、软件更新与项目链接。" />
+      <SettingsSectionHeader title="关于 TokenPulse" description="软件更新、本地数据目录与开源信息。" />
 
-      {/* Compact Brand Header */}
-      <section className="tp-well overflow-hidden">
-        <div className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+        {/* Left Card: Single Canonical Version + Primary Software Update */}
+        <section className="tp-well flex min-w-0 flex-col gap-4 p-5">
           <div className="flex items-center gap-3.5">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-foreground/[0.04]">
-              <BrandMark size={38} />
+            <div className="tp-well-sub flex h-12 w-12 shrink-0 items-center justify-center rounded-xl">
+              <BrandMark size={36} />
             </div>
-            <div className="min-w-0 space-y-1">
+            <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-[17px] font-semibold tracking-[-0.01em] text-foreground" translate="no">TokenPulse</h2>
-                <span className="num rounded-full bg-primary/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-primary">
-                  v{version}
-                </span>
+                <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-foreground" translate="no">
+                  TokenPulse
+                </h2>
+                <span className="tp-tag tp-tag-primary num font-mono">v{version}</span>
               </div>
-              <p className="text-xs text-muted-foreground">
+              <p className="mt-0.5 text-xs text-muted-foreground">
                 本地优先的多工具 AI 编程观测与资产工作台
               </p>
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <span aria-live="polite" className="text-xs text-destructive">
-              {copyFeedback?.target === "version" && !copyFeedback.ok ? "复制失败，请手动复制版本信息" : null}
-              {verCopied && <span className="sr-only">已复制版本信息</span>}
-            </span>
-            <Button variant="surface" size="lg" onClick={copyVersionInfo}>
-              {verCopied ? <IconCheck size={13} className="text-success" /> : null}
-              <span>{verCopied ? "已复制" : "复制版本信息"}</span>
-            </Button>
+          <UpdatePanel readOnly={readOnly} compact />
+        </section>
+
+        {/* Right Card: Local Environment & Clean Links */}
+        <section className="tp-well flex min-w-0 flex-col gap-3 p-5" aria-label="本地环境与开源信息">
+          <h2 className="text-[13.5px] font-semibold text-foreground">本地环境</h2>
+
+          <div className="flex items-center justify-between gap-3 border-t border-border/45 pt-3">
+            <div className="min-w-0">
+              <div className="text-[11px] text-muted-foreground">本地数据目录</div>
+              <div
+                title={dataDir || "~/.tokenpulse"}
+                className="mt-0.5 truncate font-mono text-[11.5px] text-foreground select-text"
+              >
+                {dataDir || "~/.tokenpulse"}
+              </div>
+            </div>
+            {dataDir ? (
+              <Button variant="surface" size="sm" onClick={() => void copy("dir", dataDir)}>
+                {dirCopied ? <IconCheck size={11} className="text-success" /> : <IconCopy size={11} />}
+                <span>{dirCopied ? "已复制" : "复制"}</span>
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 border-t border-border/45 pt-3 text-xs">
+            <span className="text-muted-foreground">开源协议</span>
+            <span className="text-foreground">MIT · © 2026 DoraJasmine</span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-border/45 pt-3">
             <a
               href={REPO_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex h-8 items-center rounded-[var(--control-radius)] bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
-              GitHub
+              <IconExternalLink size={11} />
+              <span>GitHub</span>
             </a>
+            <a
+              href={`${REPO_URL}/blob/main/CHANGELOG.md`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            >
+              <IconExternalLink size={11} />
+              <span>更新日志</span>
+            </a>
+            <a
+              href={`${REPO_URL}/blob/main/docs/README.md`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            >
+              <IconExternalLink size={11} />
+              <span>文档</span>
+            </a>
+            <a
+              href={`${REPO_URL}/issues`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            >
+              <IconExternalLink size={11} />
+              <span>反馈</span>
+            </a>
+            <Button variant="surface" size="sm" onClick={copyVersionInfo}>
+              {verCopied ? <IconCheck size={11} className="text-success" /> : <IconCopy size={11} />}
+              <span>{verCopied ? "已复制诊断" : "复制诊断"}</span>
+            </Button>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border/50 px-4 py-2.5 text-xs">
-          <a
-            href={`${REPO_URL}/releases`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-muted-foreground transition-colors hover:text-primary"
-          >
-            版本发布
-          </a>
-          <a
-            href={`${REPO_URL}/blob/main/CHANGELOG.md`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-muted-foreground transition-colors hover:text-primary"
-          >
-            更新日志
-          </a>
-          <a
-            href={`${REPO_URL}/blob/main/docs/README.md`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-muted-foreground transition-colors hover:text-primary"
-          >
-            使用文档
-          </a>
-          <a
-            href={`${REPO_URL}/issues`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-muted-foreground transition-colors hover:text-primary"
-          >
-            问题反馈
-          </a>
-        </div>
-      </section>
-
-      {/* Software Update */}
-      <section className="tp-well overflow-hidden">
-        <UpdatePanel readOnly={readOnly} />
-      </section>
-
-      {/* Essential Info */}
-      <section className="tp-well px-4 py-1" aria-label="基本信息">
-        <dl className="divide-y divide-border/50 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 py-3">
-            <dt className="text-muted-foreground">当前版本</dt>
-            <dd className="num font-mono font-medium text-foreground">v{version}</dd>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 py-3">
-            <dt className="text-muted-foreground">数据目录</dt>
-            <dd className="flex items-center gap-2">
-              <span className="break-all font-mono text-[11px] text-foreground">
-                {dataDir || "~/.tokenpulse"}
-              </span>
-              {dataDir ? (
-                <>
-                  <span aria-live="polite" className="text-xs text-destructive">
-                    {copyFeedback?.target === "dir" && !copyFeedback.ok ? "复制失败，请手动复制路径" : null}
-                    {dirCopied && <span className="sr-only">已复制数据目录</span>}
-                  </span>
-                  <Button variant="surface" size="sm" onClick={() => void copy("dir", dataDir)}>
-                    {dirCopied ? "已复制" : "复制"}
-                  </Button>
-                </>
-              ) : null}
-            </dd>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 py-3">
-            <dt className="text-muted-foreground">开源协议</dt>
-            <dd className="text-foreground">MIT License · Copyright © 2026 DoraJasmine</dd>
-          </div>
-        </dl>
-      </section>
+          {copyFeedback && !copyFeedback.ok ? (
+            <p role="alert" className="text-[11px] text-destructive">
+              复制失败，请手动选中复制。
+            </p>
+          ) : null}
+          <span role="status" aria-live="polite" className="sr-only">
+            {dirCopied ? "已复制本地数据目录路径" : verCopied ? "已复制诊断信息" : ""}
+          </span>
+        </section>
+      </div>
     </div>
   );
 }

@@ -107,6 +107,8 @@ export function fetchSessions(
   params: {
     tool?: string;
     workspace?: string;
+    parentSessionId?: string;
+    hierarchy?: "all" | "with-subs" | "sub-only";
     archived?: boolean;
     q?: string;
     sortBy?: "updatedAt" | "createdAt" | "tokens";
@@ -121,6 +123,12 @@ export function fetchSessions(
   const sp = new URLSearchParams();
   if (params.tool && params.tool !== "all") sp.set("tool", params.tool);
   if (params.workspace && params.workspace !== "all") sp.set("workspace", params.workspace);
+  if (params.parentSessionId && params.parentSessionId.trim()) {
+    sp.set("parentSessionId", params.parentSessionId.trim());
+  }
+  if (params.hierarchy && params.hierarchy !== "all") {
+    sp.set("hierarchy", params.hierarchy);
+  }
   if (typeof params.archived === "boolean") sp.set("archived", String(params.archived));
   if (params.q && params.q.trim()) sp.set("q", params.q.trim());
   if (params.sortBy) sp.set("sortBy", params.sortBy);
@@ -369,9 +377,15 @@ export function probeMcpHealth(payload: {
   });
 }
 
-export function fetchSkillContent(tool: string, dirName: string): Promise<SkillDetail> {
+export function fetchSkillContent(
+  tool: string,
+  dirName: string,
+  path?: string,
+  signal?: AbortSignal,
+): Promise<SkillDetail> {
   const sp = new URLSearchParams({ tool, dirName });
-  return fetchJson<SkillDetail>(`/api/extensions/skills/content?${sp.toString()}`);
+  if (path && path.trim()) sp.set("path", path.trim());
+  return fetchJson<SkillDetail>(`/api/extensions/skills/content?${sp.toString()}`, { signal });
 }
 
 export function saveSkill(payload: {

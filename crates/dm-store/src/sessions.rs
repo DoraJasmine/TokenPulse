@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
 
 use anyhow::{Result, ensure};
 use dm_core::{
@@ -85,6 +86,15 @@ pub struct SessionUsage {
     pub requests: i64,
 }
 
+/// Hierarchy filter for browsing parent vs sub-session/sub-agent rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionHierarchyFilter {
+    /// Only sessions that have at least one child sub-session/sub-agent.
+    WithSubs,
+    /// Only sub-sessions / sub-agents / review threads / forks.
+    SubOnly,
+}
+
 /// Filter parameters for browsing indexed sessions across all tools.
 #[derive(Debug, Default)]
 pub struct SessionListFilter<'a> {
@@ -92,6 +102,8 @@ pub struct SessionListFilter<'a> {
     pub tools: &'a [Tool],
     pub excluded_distros: &'a [String],
     pub workspace: Option<&'a str>,
+    pub parent_session_id: Option<&'a str>,
+    pub hierarchy: Option<SessionHierarchyFilter>,
     pub archived: Option<bool>,
     pub search: Option<&'a str>,
     pub sort_by: Option<&'a str>,
@@ -125,6 +137,7 @@ pub struct SessionListItem {
     pub host_only: bool,
     pub host_session_id: Option<String>,
     pub takeover_linked: bool,
+    pub subsession_count: usize,
 }
 
 /// Paginated session index result.
@@ -426,7 +439,8 @@ impl Reader {
         let native_offset = filter.offset.saturating_sub(host_only_items.len());
         let skip = filter.offset - native_offset;
         let mut items = if native_offset < native_total {
-            let (where_sql, bound) = build_session_where(filter, has_links, has_link_archived);
+            let (where_sql, bound) =
+                build_session_where(filter, table, has_links, has_link_archived);
             query_native_session_page(
                 &connection,
                 filter,
@@ -456,6 +470,7 @@ impl Reader {
             native.retain(|item| !host_links::is_wsl_unc_scope(&item.session.key.scope));
             host_links::enrich_native_items(&connection, &mut native, has_link_archived)?;
         }
+        populate_subsession_counts(&connection, &mut items, filter, table, has_links)?;
         Ok(SessionListPage {
             items,
             total,
@@ -533,6 +548,7 @@ fn query_native_session_page(
                 host_only: false,
                 host_session_id: None,
                 takeover_linked: false,
+                subsession_count: 0,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -606,6 +622,8 @@ fn query_tool_counts(
         tools: &[],
         excluded_distros: filter.excluded_distros,
         workspace: filter.workspace,
+        parent_session_id: filter.parent_session_id,
+        hierarchy: filter.hierarchy,
         archived: filter.archived,
         search: filter.search,
         sort_by: None,
@@ -613,7 +631,8 @@ fn query_tool_counts(
         limit: 0,
         offset: 0,
     };
-    let (tc_where, tc_bound) = build_session_where(&count_filter, has_links, has_link_archived);
+    let (tc_where, tc_bound) =
+        build_session_where(&count_filter, table, has_links, has_link_archived);
     let tc_sql = format!("SELECT s.tool, COUNT(*) FROM {table} s{tc_where} GROUP BY s.tool");
     let mut tc_stmt = connection.prepare_cached(&tc_sql)?;
     let tc_rows = tc_stmt.query_map(params_from_iter(&tc_bound), |row| {
@@ -627,25 +646,140 @@ fn query_tool_counts(
     Ok(tool_counts)
 }
 
-pub(super) fn build_session_where(
-    filter: &SessionListFilter<'_>,
-    has_links: bool,
-    has_link_archived: bool,
-) -> (String, Vec<Value>) {
-    let mut clauses: Vec<String> = Vec::new();
-    let mut bound: Vec<Value> = Vec::new();
-    for distro in filter.excluded_distros {
+const NOT_WSL_SCOPE_SQL: &str = r"instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\'), '\\wsl.localhost\') != 1 AND instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\'), '\\wsl$\') != 1";
+
+fn append_excluded_distro_clauses(
+    clauses: &mut Vec<String>,
+    bound: &mut Vec<Value>,
+    alias: &str,
+    excluded_distros: &[String],
+) {
+    for distro in excluded_distros {
         // Scope is a BLOB. Match exact UNC path components, without LIKE wildcards.
         for host in ["wsl.localhost", "wsl$"] {
-            clauses.push(
-                r"instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\') || '\', ?) != 1".to_owned(),
-            );
+            clauses.push(format!(
+                r"instr(replace(lower(CAST({alias}.scope AS TEXT)), '/', '\') || '\', ?) != 1"
+            ));
             bound.push(Value::Text(format!(
                 r"\\{host}\{}\",
                 distro.to_ascii_lowercase()
             )));
         }
     }
+}
+
+fn append_hierarchy_filters(
+    clauses: &mut Vec<String>,
+    bound: &mut Vec<Value>,
+    filter: &SessionListFilter<'_>,
+    table: &str,
+    has_links: bool,
+    has_link_archived: bool,
+) {
+    if let Some(parent_id) = filter
+        .parent_session_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if has_links {
+            clauses.push(format!(
+                "(s.session_id != ? AND (s.parent_session_id = ? OR ({NOT_WSL_SCOPE_SQL} AND EXISTS (SELECT 1 FROM session_links l WHERE l.tool = s.tool AND l.acp_session_id = s.session_id AND (l.native_scope IS NULL OR l.native_scope = s.scope) AND COALESCE((SELECT p.acp_session_id FROM session_links p WHERE p.host_instance_id = l.host_instance_id AND p.host_session_id = l.parent_host_session_id LIMIT 1), l.parent_host_session_id) = ?))))"
+            ));
+            bound.push(Value::Text(parent_id.to_owned()));
+            bound.push(Value::Text(parent_id.to_owned()));
+            bound.push(Value::Text(parent_id.to_owned()));
+        } else {
+            clauses.push("(s.session_id != ? AND s.parent_session_id = ?)".to_owned());
+            bound.push(Value::Text(parent_id.to_owned()));
+            bound.push(Value::Text(parent_id.to_owned()));
+        }
+    }
+    let Some(hierarchy) = filter.hierarchy else {
+        return;
+    };
+    match hierarchy {
+        SessionHierarchyFilter::SubOnly => {
+            let mut sub_clause = String::from(
+                "((s.parent_session_id IS NOT NULL AND TRIM(s.parent_session_id) != '') \
+                 OR LOWER(COALESCE(s.session_origin, '')) IN ('subagent', 'guardian', 'fork') \
+                 OR LOWER(COALESCE(s.thread_source, '')) LIKE '%subagent%' \
+                 OR LOWER(COALESCE(s.thread_source, '')) LIKE '%guardian%' \
+                 OR LOWER(COALESCE(s.thread_source, '')) LIKE '%thread_spawn%'",
+            );
+            if has_links {
+                let _ = write!(
+                    sub_clause,
+                    " OR ({NOT_WSL_SCOPE_SQL} AND EXISTS (SELECT 1 FROM session_links l \
+                     WHERE l.tool = s.tool AND l.acp_session_id = s.session_id \
+                       AND (l.native_scope IS NULL OR l.native_scope = s.scope) \
+                       AND ((l.parent_host_session_id IS NOT NULL AND TRIM(l.parent_host_session_id) != '') \
+                         OR LOWER(COALESCE(l.origin, '')) IN ('subagent', 'guardian', 'fork'))))"
+                );
+            }
+            sub_clause.push(')');
+            clauses.push(sub_clause);
+        }
+        SessionHierarchyFilter::WithSubs => {
+            let mut child_clauses = vec![
+                "c.tool = s.tool".to_owned(),
+                "c.scope = s.scope".to_owned(),
+                "c.parent_session_id = s.session_id".to_owned(),
+                "c.session_id != s.session_id".to_owned(),
+            ];
+            append_excluded_distro_clauses(&mut child_clauses, bound, "c", filter.excluded_distros);
+            if let Some(archived) = filter.archived {
+                if has_link_archived {
+                    let link_arch = "COALESCE((SELECT cl.archived FROM session_links cl WHERE cl.tool = c.tool AND cl.acp_session_id = c.session_id AND (cl.native_scope IS NULL OR cl.native_scope = c.scope) ORDER BY cl.native_scope IS NULL, cl.updated_at DESC LIMIT 1), 0)";
+                    if archived {
+                        child_clauses.push(format!("(c.archived = 1 OR {link_arch} = 1)"));
+                    } else {
+                        child_clauses.push(format!("(c.archived = 0 AND {link_arch} = 0)"));
+                    }
+                } else {
+                    child_clauses.push("c.archived = ?".to_owned());
+                    bound.push(Value::Integer(i64::from(archived)));
+                }
+            }
+            let mut parent_clause = format!(
+                "(EXISTS (SELECT 1 FROM {table} c WHERE {})",
+                child_clauses.join(" AND ")
+            );
+            if has_links {
+                let mut link_extra = String::new();
+                if let Some(archived) = filter.archived
+                    && has_link_archived
+                {
+                    link_extra = format!(" AND l.archived = {}", i64::from(archived));
+                }
+                let _ = write!(
+                    parent_clause,
+                    " OR ({NOT_WSL_SCOPE_SQL} AND EXISTS (SELECT 1 FROM session_links l \
+                      WHERE l.tool = s.tool \
+                        AND l.parent_host_session_id IS NOT NULL \
+                        AND TRIM(l.parent_host_session_id) != '' \
+                        AND l.acp_session_id != s.session_id \
+                        AND (l.native_scope IS NULL OR l.native_scope = s.scope){link_extra} \
+                        AND COALESCE((SELECT p.acp_session_id FROM session_links p \
+                                      WHERE p.host_instance_id = l.host_instance_id \
+                                        AND p.host_session_id = l.parent_host_session_id LIMIT 1), \
+                                     l.parent_host_session_id) = s.session_id))"
+                );
+            }
+            parent_clause.push(')');
+            clauses.push(parent_clause);
+        }
+    }
+}
+
+pub(super) fn build_session_where(
+    filter: &SessionListFilter<'_>,
+    table: &str,
+    has_links: bool,
+    has_link_archived: bool,
+) -> (String, Vec<Value>) {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut bound: Vec<Value> = Vec::new();
+    append_excluded_distro_clauses(&mut clauses, &mut bound, "s", filter.excluded_distros);
     if !filter.tools.is_empty() {
         let placeholders = vec!["?"; filter.tools.len()].join(",");
         clauses.push(format!("s.tool IN ({placeholders})"));
@@ -660,7 +794,15 @@ pub(super) fn build_session_where(
         clauses.push("s.workspace_key = ?".to_owned());
         bound.push(Value::Text(workspace.to_owned()));
     }
-    let not_wsl_scope = r"instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\'), '\\wsl.localhost\') != 1 AND instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\'), '\\wsl$\') != 1";
+    append_hierarchy_filters(
+        &mut clauses,
+        &mut bound,
+        filter,
+        table,
+        has_links,
+        has_link_archived,
+    );
+    let not_wsl_scope = NOT_WSL_SCOPE_SQL;
     if let Some(archived) = filter.archived {
         if has_link_archived {
             let link_archived = format!(
@@ -807,6 +949,187 @@ fn price_session_items(
                 .max_by_key(|(_, total)| *total)
                 .map(|(model, _)| model);
         }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct SubsessionMaps {
+    native: HashMap<(String, Vec<u8>, String), BTreeSet<String>>,
+    host: HashMap<(String, String), BTreeSet<String>>,
+}
+
+fn collect_native_subsession_batch(
+    connection: &rusqlite::Connection,
+    batch: &[String],
+    placeholders: &str,
+    filter: &SessionListFilter<'_>,
+    table: &str,
+    has_link_archived: bool,
+    maps: &mut SubsessionMaps,
+) -> Result<()> {
+    let mut clauses = vec![format!("s.parent_session_id IN ({placeholders})")];
+    let mut bound: Vec<Value> = batch.iter().map(|id| Value::Text(id.clone())).collect();
+    append_excluded_distro_clauses(&mut clauses, &mut bound, "s", filter.excluded_distros);
+    if let Some(archived) = filter.archived {
+        if has_link_archived {
+            let link_arch = "COALESCE((SELECT sl.archived FROM session_links sl WHERE sl.tool = s.tool AND sl.acp_session_id = s.session_id AND (sl.native_scope IS NULL OR sl.native_scope = s.scope) ORDER BY sl.native_scope IS NULL, sl.updated_at DESC LIMIT 1), 0)";
+            if archived {
+                clauses.push(format!("(s.archived = 1 OR {link_arch} = 1)"));
+            } else {
+                clauses.push(format!("(s.archived = 0 AND {link_arch} = 0)"));
+            }
+        } else {
+            clauses.push("s.archived = ?".to_owned());
+            bound.push(Value::Integer(i64::from(archived)));
+        }
+    }
+    let sql = format!(
+        "SELECT s.tool, s.scope, s.parent_session_id, s.session_id FROM {table} s WHERE {}",
+        clauses.join(" AND ")
+    );
+    let mut stmt = connection.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(&bound), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (tool_id, scope, parent_id, child_id) = row?;
+        if parent_id != child_id {
+            if !host_links::is_wsl_unc_scope(&scope) {
+                maps.host
+                    .entry((tool_id.clone(), parent_id.clone()))
+                    .or_default()
+                    .insert(child_id.clone());
+            }
+            maps.native
+                .entry((tool_id, scope, parent_id))
+                .or_default()
+                .insert(child_id);
+        }
+    }
+    Ok(())
+}
+
+fn collect_link_subsession_batch(
+    connection: &rusqlite::Connection,
+    batch: &[String],
+    placeholders: &str,
+    archived_filter: Option<bool>,
+    has_link_archived: bool,
+    maps: &mut SubsessionMaps,
+) -> Result<()> {
+    let archived_clause = if let Some(archived) = archived_filter
+        && has_link_archived
+    {
+        format!(" AND l.archived = {}", i64::from(archived))
+    } else {
+        String::new()
+    };
+    let link_sql = format!(
+        "SELECT l.tool,
+                COALESCE((SELECT p.acp_session_id FROM session_links p
+                          WHERE p.host_instance_id = l.host_instance_id
+                            AND p.host_session_id = l.parent_host_session_id LIMIT 1),
+                         l.parent_host_session_id) AS resolved_parent,
+                l.acp_session_id
+         FROM session_links l
+         WHERE l.parent_host_session_id IS NOT NULL
+           AND TRIM(l.parent_host_session_id) != ''{archived_clause}
+           AND COALESCE((SELECT p.acp_session_id FROM session_links p
+                         WHERE p.host_instance_id = l.host_instance_id
+                           AND p.host_session_id = l.parent_host_session_id LIMIT 1),
+                        l.parent_host_session_id) IN ({placeholders})"
+    );
+    let mut lstmt = connection.prepare_cached(&link_sql)?;
+    let lrows = lstmt.query_map(params_from_iter(batch.iter().map(String::as_str)), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    for pair in lrows {
+        let (tool_id, parent_id, child_id) = pair?;
+        if parent_id != child_id {
+            maps.host
+                .entry((tool_id, parent_id))
+                .or_default()
+                .insert(child_id);
+        }
+    }
+    Ok(())
+}
+
+fn populate_subsession_counts(
+    connection: &rusqlite::Connection,
+    items: &mut [SessionListItem],
+    filter: &SessionListFilter<'_>,
+    table: &str,
+    has_links: bool,
+) -> Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let has_link_archived = has_links && host_links::has_archived_column(connection);
+    let mut maps = SubsessionMaps::default();
+    let parent_ids: Vec<String> = items
+        .iter()
+        .map(|item| item.session.key.id.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    for batch in parent_ids.chunks(SESSION_BATCH) {
+        let placeholders = vec!["?"; batch.len()].join(",");
+        collect_native_subsession_batch(
+            connection,
+            batch,
+            &placeholders,
+            filter,
+            table,
+            has_link_archived,
+            &mut maps,
+        )?;
+        if has_links {
+            collect_link_subsession_batch(
+                connection,
+                batch,
+                &placeholders,
+                filter.archived,
+                has_link_archived,
+                &mut maps,
+            )?;
+        }
+    }
+    for item in items {
+        let tool_id = item.tool.id().to_owned();
+        if item.host_only {
+            item.subsession_count = maps
+                .host
+                .get(&(tool_id, item.session.key.id.clone()))
+                .map_or(0, BTreeSet::len);
+            continue;
+        }
+        let mut children = maps
+            .native
+            .get(&(
+                tool_id.clone(),
+                item.session.key.scope.clone(),
+                item.session.key.id.clone(),
+            ))
+            .cloned()
+            .unwrap_or_default();
+        if has_links
+            && !host_links::is_wsl_unc_scope(&item.session.key.scope)
+            && let Some(extra) = maps.host.get(&(tool_id, item.session.key.id.clone()))
+        {
+            children.extend(extra.iter().cloned());
+        }
+        item.subsession_count = children.len();
     }
     Ok(())
 }

@@ -9,7 +9,7 @@
 | 用量 | `/usage` | `/` 打开用量页；时间和筛选参数见下文 |
 | 额度 | `/quota` | 查看可见设备的官方额度；「配置设备」选择的是配置目标 |
 | 会话 | `/sessions`、`/sessions/{tool}/{id}` | 详情的两个路径段分别编码；`scope` 区分会话来源，`peerDevice` 指定对端 |
-| 扩展中心 | `/extensions`、`/extensions?section=skills` | 默认 MCP；`/mcp`、`/tools` 对应 MCP，`/skills` 对应 Skills |
+| 扩展中心（本地 Skills） | `/extensions` | 默认只读浏览本地 Skills；`/skills` 兼容指向 Skills，`/mcp`、`/tools` 保留旧路由解析 |
 | 设置 | `/settings`、`/settings?section=…` | 默认 `general`；`/sync` 对应 `section=sync`；未知分区回到通用设置 |
 
 [服务端路由](../crates/dm-server/src/routes.rs)为这些入口返回 `index.html`，不是 HTTP 重定向。[路由解析与序列化](../frontend/src/lib/routing.ts)和 [App.tsx](../frontend/src/App.tsx) 决定选中的页面，并用 `history.replaceState` 规范化地址。增加入口时，还要覆盖直接访问、刷新、从兼容地址进入和复制链接后重新打开四条路径。

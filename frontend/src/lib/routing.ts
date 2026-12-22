@@ -132,7 +132,7 @@ export function parseRouteAndScope(
   } else if (pathname === "/skills") {
     route = { tab: "extensions", sessionDetail: null, extensionsSection: "skills" };
   } else if (pathname === "/extensions") {
-    const sec = sp.get("section") === "skills" ? "skills" : "mcp";
+    const sec = sp.get("section") === "mcp" ? "mcp" : "skills";
     route = { tab: "extensions", sessionDetail: null, extensionsSection: sec };
   } else if (pathname === "/sync") {
     route = { tab: "settings", sessionDetail: null, settingsSection: "sync" };
@@ -228,8 +228,8 @@ export function serializeRouteUrl(
         break;
       case "extensions":
         path = "/extensions";
-        if (route.extensionsSection && route.extensionsSection !== "mcp") {
-          sp.set("section", route.extensionsSection);
+        if (route.extensionsSection === "mcp") {
+          sp.set("section", "mcp");
         }
         break;
       case "settings":

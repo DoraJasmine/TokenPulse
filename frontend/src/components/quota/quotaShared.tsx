@@ -36,7 +36,10 @@ export const LOG_MODES = [
   { value: "all", label: "全部采样" },
 ] as const;
 
-export const quotaSamplesCache = new Map<string, { samples: QuotaSample[]; fetchedAt: number }>();
+export const quotaSamplesCache = new Map<
+  string,
+  { samples: QuotaSample[]; fetchedAt: number; revision?: string }
+>();
 
 let quotaSamplesPrunerMounted = 0;
 

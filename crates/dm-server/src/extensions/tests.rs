@@ -731,3 +731,102 @@ fn extensions_cache_skips_unchanged_scan_and_invalidates_on_write() -> anyhow::R
     assert_eq!(scan_calls, 2);
     Ok(())
 }
+
+#[test]
+fn read_skill_content_supports_discovered_project_and_fallback_skills_and_rejects_arbitrary_paths()
+-> anyhow::Result<()> {
+    let (tmp, mut roots) = make_roots()?;
+
+    let proj = tmp.path().join("workspace-demo");
+    let proj_skill = proj.join(".agents").join("skills").join("proj-reader");
+    fs::create_dir_all(&proj_skill)?;
+    fs::write(
+        proj_skill.join("SKILL.md"),
+        "---\nname: proj-reader\ndescription: Project skill body\n---\n\n# Project Instructions\n",
+    )?;
+    roots.authorized_projects.insert(proj.canonicalize()?);
+
+    let fallback_skill = roots
+        .home
+        .join(".cc-switch")
+        .join("skills")
+        .join("ccs-helper");
+    fs::create_dir_all(&fallback_skill)?;
+    fs::write(
+        fallback_skill.join("SKILL.md"),
+        "---\nname: ccs-helper\ndescription: Fallback skill\n---\n\n# Fallback Body\n",
+    )?;
+
+    let secret_file = tmp.path().join("secret.md");
+    fs::write(&secret_file, "TOP SECRET")?;
+
+    let discovered = scan_skills(&roots);
+    let proj_entry = discovered
+        .iter()
+        .find(|s| s.dir_name == "proj-reader")
+        .expect("project skill discovered");
+    let detail = super::skills::read_skill_content_with_path(
+        &roots,
+        proj_entry.tool,
+        &proj_entry.dir_name,
+        Some(&proj_entry.path),
+    )?;
+    assert!(detail.content.contains("# Project Instructions"));
+
+    let fallback_detail =
+        super::skills::read_skill_content_with_path(&roots, "shared", "ccs-helper", None)?;
+    assert!(fallback_detail.content.contains("# Fallback Body"));
+
+    // Arbitrary path outside discovered skills must be rejected.
+    let rejected = super::skills::read_skill_content_with_path(
+        &roots,
+        "shared",
+        "proj-reader",
+        Some(&secret_file.display().to_string()),
+    );
+    assert!(rejected.is_err());
+    Ok(())
+}
+
+#[test]
+fn read_skill_content_rejects_symlink_dir_escape_with_or_without_path() -> anyhow::Result<()> {
+    let (tmp, roots) = make_roots()?;
+    let outside_dir = tmp.path().join("outside-secret-skill");
+    fs::create_dir_all(&outside_dir)?;
+    fs::write(
+        outside_dir.join("SKILL.md"),
+        "---\nname: leak\ndescription: secret\n---\n\nDO NOT READ\n",
+    )?;
+    let skills_root = roots.home.join(".claude").join("skills");
+    fs::create_dir_all(&skills_root)?;
+    let link_dir = skills_root.join("evil-link");
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_dir, &link_dir)?;
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_dir(&outside_dir, &link_dir).is_err() {
+        // Without Developer Mode / SeCreateSymbolicLinkPrivilege on Windows, skip symlink creation.
+        return Ok(());
+    }
+
+    let err_no_path =
+        super::skills::read_skill_content_with_path(&roots, "claude-code", "evil-link", None)
+            .unwrap_err();
+    assert!(matches!(
+        err_no_path,
+        ExtError::SymlinkRejected | ExtError::PathEscape
+    ));
+
+    let err_with_path = super::skills::read_skill_content_with_path(
+        &roots,
+        "claude-code",
+        "evil-link",
+        Some(&link_dir.display().to_string()),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err_with_path,
+        ExtError::SymlinkRejected | ExtError::PathEscape
+    ));
+    Ok(())
+}

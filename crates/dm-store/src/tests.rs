@@ -2614,6 +2614,79 @@ fn replace_retains_record_conflicts_so_later_removal_rescans_runner_up() -> Resu
 }
 
 #[test]
+fn list_sessions_reports_subsession_counts_and_filters_by_parent_session_id() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(dir.path())?;
+    let mut parent = indexed(b"local", "parent-1");
+    parent.title = Some("Main task".to_owned());
+    parent.created_at = Some(1_000);
+    parent.updated_at = Some(4_000);
+    parent.relation = dm_core::SessionRelation {
+        parent_session_id: None,
+        session_origin: Some("user".to_owned()),
+        thread_source: None,
+    };
+
+    let mut child1 = indexed(b"local", "child-1");
+    child1.title = Some("Explore subagent".to_owned());
+    child1.created_at = Some(2_000);
+    child1.updated_at = Some(3_000);
+    child1.relation = dm_core::SessionRelation {
+        parent_session_id: Some("parent-1".to_owned()),
+        session_origin: Some("subagent".to_owned()),
+        thread_source: Some("thread_spawn".to_owned()),
+    };
+
+    let mut child2 = indexed(b"local", "child-2");
+    child2.title = Some("Review guardian".to_owned());
+    child2.created_at = Some(2_500);
+    child2.updated_at = Some(2_800);
+    child2.relation = dm_core::SessionRelation {
+        parent_session_id: Some("parent-1".to_owned()),
+        session_origin: Some("guardian".to_owned()),
+        thread_source: Some("guardian_review".to_owned()),
+    };
+
+    writer.sync(
+        Tool::Codex,
+        &[],
+        &[],
+        &[parent, child1, child2],
+        &checkpoint(),
+    )?;
+
+    let pricing = PriceSettings::default();
+    let top_one = reader.list_sessions(
+        &super::SessionListFilter {
+            limit: 1,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(top_one.items.len(), 1);
+    assert_eq!(top_one.items[0].session.key.id, "parent-1");
+    assert_eq!(top_one.items[0].subsession_count, 2);
+
+    let children = reader.list_sessions(
+        &super::SessionListFilter {
+            parent_session_id: Some("parent-1"),
+            limit: 20,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(children.total, 2);
+    assert_eq!(children.items.len(), 2);
+    assert!(
+        children
+            .items
+            .iter()
+            .all(|c| c.session.relation.parent_session_id.as_deref() == Some("parent-1"))
+    );
+    Ok(())
+}
+
+#[test]
 fn claude_same_file_append_upgrades_partial_stream_row() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut writer, reader) = Writer::open(temp.path())?;
@@ -2660,5 +2733,261 @@ fn claude_same_file_append_upgrades_partial_stream_row() -> Result<()> {
     assert_eq!(usage.totals.ttft_sum_ms, 200);
     assert_eq!(usage.totals.speed_output, 500);
     assert_eq!(usage.totals.speed_duration_ms, 800);
+    Ok(())
+}
+
+#[test]
+fn list_sessions_filters_hierarchy_before_pagination() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(dir.path())?;
+
+    // Three newer root sessions sit ahead of any sub-agent / parent-with-subs row.
+    let mut newer = Vec::new();
+    for (idx, ts) in [(1, 9_000_i64), (2, 8_000), (3, 7_000)] {
+        let mut root = indexed(b"local", &format!("root-new-{idx}"));
+        root.title = Some(format!("Newer root {idx}"));
+        root.created_at = Some(ts - 100);
+        root.updated_at = Some(ts);
+        root.relation = dm_core::SessionRelation {
+            parent_session_id: None,
+            session_origin: Some("user".to_owned()),
+            thread_source: None,
+        };
+        newer.push(root);
+    }
+
+    let mut parent = indexed(b"local", "parent-page-2");
+    parent.title = Some("Older parent with subagent".to_owned());
+    parent.created_at = Some(5_000);
+    parent.updated_at = Some(6_000);
+    parent.relation = dm_core::SessionRelation {
+        parent_session_id: None,
+        session_origin: Some("user".to_owned()),
+        thread_source: None,
+    };
+
+    let mut subagent = indexed(b"local", "sub-page-2");
+    subagent.title = Some("Subagent on page 2".to_owned());
+    subagent.created_at = Some(4_000);
+    subagent.updated_at = Some(5_000);
+    subagent.relation = dm_core::SessionRelation {
+        parent_session_id: Some("parent-page-2".to_owned()),
+        session_origin: Some("subagent".to_owned()),
+        thread_source: Some("thread_spawn".to_owned()),
+    };
+
+    let mut fork = indexed(b"local", "fork-page-2");
+    fork.title = Some("Standalone fork session".to_owned());
+    fork.created_at = Some(3_000);
+    fork.updated_at = Some(4_000);
+    fork.relation = dm_core::SessionRelation {
+        parent_session_id: None,
+        session_origin: Some("fork".to_owned()),
+        thread_source: None,
+    };
+
+    let mut all = newer;
+    all.push(parent);
+    all.push(subagent);
+    all.push(fork);
+    writer.sync(Tool::Codex, &[], &[], &all, &checkpoint())?;
+
+    let pricing = PriceSettings::default();
+
+    // Unfiltered page 1 (limit=2) only contains newer roots; matching sub-sessions are past page 1.
+    let page1_all = reader.list_sessions(
+        &super::SessionListFilter {
+            limit: 2,
+            offset: 0,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(page1_all.total, 6);
+    assert_eq!(page1_all.items[0].session.key.id, "root-new-1");
+    assert_eq!(page1_all.items[1].session.key.id, "root-new-2");
+
+    // SubOnly must filter BEFORE pagination so page 1 returns the subagent & fork with exact total=2.
+    let sub_page1 = reader.list_sessions(
+        &super::SessionListFilter {
+            hierarchy: Some(super::SessionHierarchyFilter::SubOnly),
+            limit: 2,
+            offset: 0,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(sub_page1.total, 2);
+    assert_eq!(sub_page1.tool_counts.get("codex").copied(), Some(2));
+    assert_eq!(sub_page1.items.len(), 2);
+    assert_eq!(sub_page1.items[0].session.key.id, "sub-page-2");
+    assert_eq!(sub_page1.items[1].session.key.id, "fork-page-2");
+
+    // Second page slice of SubOnly (limit=1, offset=1) returns fork-page-2 with exact total=2.
+    let sub_page2 = reader.list_sessions(
+        &super::SessionListFilter {
+            hierarchy: Some(super::SessionHierarchyFilter::SubOnly),
+            limit: 1,
+            offset: 1,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(sub_page2.total, 2);
+    assert_eq!(sub_page2.items.len(), 1);
+    assert_eq!(sub_page2.items[0].session.key.id, "fork-page-2");
+
+    // WithSubs must filter BEFORE pagination and surface parent-page-2 right on page 1 with total=1.
+    let with_subs = reader.list_sessions(
+        &super::SessionListFilter {
+            hierarchy: Some(super::SessionHierarchyFilter::WithSubs),
+            limit: 2,
+            offset: 0,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(with_subs.total, 1);
+    assert_eq!(with_subs.tool_counts.get("codex").copied(), Some(1));
+    assert_eq!(with_subs.items.len(), 1);
+    assert_eq!(with_subs.items[0].session.key.id, "parent-page-2");
+    assert_eq!(with_subs.items[0].subsession_count, 1);
+
+    Ok(())
+}
+
+fn make_codex_link(
+    host_session_id: &str,
+    acp_session_id: &str,
+    parent_host_session_id: Option<&str>,
+    origin: &str,
+    updated_at: i64,
+) -> crate::HostSessionLink {
+    crate::HostSessionLink {
+        host_instance_id: "kettu".to_owned(),
+        host_session_id: host_session_id.to_owned(),
+        agent_id: "codex".to_owned(),
+        tool: Tool::Codex,
+        acp_session_id: acp_session_id.to_owned(),
+        parent_host_session_id: parent_host_session_id.map(ToOwned::to_owned),
+        title: Some(host_session_id.to_owned()),
+        project_path: None,
+        origin: Some(origin.to_owned()),
+        model: None,
+        created_at: Some(1_000),
+        updated_at: Some(updated_at),
+        takeover_linked: false,
+        archived: false,
+    }
+}
+
+#[test]
+fn hierarchy_filters_exclude_self_links_cross_tool_and_wsl_host_links() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(dir.path())?;
+    let wsl_scope = br"\\wsl.localhost\Ubuntu-22.04\home\dora\.codex";
+
+    let mut local_parent = indexed(b"local", "shared-id");
+    local_parent.updated_at = Some(5_000);
+    // Self-referential parent must not count as its own child.
+    local_parent.relation.parent_session_id = Some("shared-id".to_owned());
+
+    let mut other_tool_child = indexed(b"local", "other-tool-child");
+    other_tool_child.updated_at = Some(4_000);
+    other_tool_child.relation.parent_session_id = Some("shared-id".to_owned());
+
+    let mut wsl_same_id = indexed(wsl_scope, "shared-id");
+    wsl_same_id.updated_at = Some(3_000);
+
+    let mut wsl_child = indexed(wsl_scope, "wsl-child");
+    wsl_child.updated_at = Some(2_500);
+    wsl_child.relation.parent_session_id = Some("shared-id".to_owned());
+
+    writer.sync(
+        Tool::Codex,
+        &[],
+        &[],
+        &[local_parent, wsl_same_id, wsl_child],
+        &checkpoint(),
+    )?;
+    writer.sync(
+        Tool::ClaudeCode,
+        &[],
+        &[],
+        &[other_tool_child],
+        &checkpoint(),
+    )?;
+
+    // Attach a desktop host link targeting `codex` / `shared-id` with a host child.
+    writer.sync_desktop_host_links(&[
+        make_codex_link("h-parent", "shared-id", None, "user", 5_000),
+        make_codex_link(
+            "h-child",
+            "host-child-1",
+            Some("h-parent"),
+            "subagent",
+            4_500,
+        ),
+    ])?;
+
+    let pricing = PriceSettings::default();
+    let self_children = reader.list_sessions(
+        &super::SessionListFilter {
+            tool: Some(Tool::Codex),
+            parent_session_id: Some("shared-id"),
+            excluded_distros: &["Ubuntu-22.04".to_owned()],
+            limit: 20,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert!(
+        self_children
+            .items
+            .iter()
+            .all(|i| i.session.key.id != "shared-id"
+                && i.tool == Tool::Codex
+                && i.session.key.id != "wsl-child")
+    );
+
+    let with_subs = reader.list_sessions(
+        &super::SessionListFilter {
+            tool: Some(Tool::Codex),
+            hierarchy: Some(super::SessionHierarchyFilter::WithSubs),
+            limit: 20,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    let wsl_row = with_subs
+        .items
+        .iter()
+        .find(|i| i.session.key.scope == wsl_scope)
+        .expect("wsl parent has its own wsl child");
+    assert_eq!(wsl_row.subsession_count, 1);
+
+    // Excluding Ubuntu-22.04 hides wsl-child from counts and drops the WSL parent row.
+    let excluded = reader.list_sessions(
+        &super::SessionListFilter {
+            tool: Some(Tool::Codex),
+            hierarchy: Some(super::SessionHierarchyFilter::WithSubs),
+            excluded_distros: &["Ubuntu-22.04".to_owned()],
+            limit: 20,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert!(
+        excluded
+            .items
+            .iter()
+            .all(|i| i.session.key.scope != wsl_scope)
+    );
+    let local_row = excluded
+        .items
+        .iter()
+        .find(|i| i.session.key.scope == b"local")
+        .expect("local parent has host child");
+    assert_eq!(local_row.subsession_count, 1);
     Ok(())
 }

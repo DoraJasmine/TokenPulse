@@ -117,14 +117,14 @@ fi
 
 | 方法与路径 | 请求与响应 |
 | --- | --- |
-| `GET /api/sessions` | `tool?, workspace?, archived?, q?, sortBy?, order?, limit?, offset?` → `{total, toolCounts, limit, offset, items}`。默认 50 条，限制 1–2000；`archived` 用 `true` 或 `false`；`sortBy` 用 `updatedAt`、`createdAt` 或 `tokens`；默认降序 |
+| `GET /api/sessions` | `tool?, workspace?, parentSessionId?, hierarchy?, archived?, q?, sortBy?, order?, limit?, offset?` → `{total, toolCounts, limit, offset, items}`。默认 50 条，限制 1–2000；`hierarchy` 取 `all`、`with-subs`、`sub-only`（分页前过滤）；`archived` 用 `true` 或 `false`；`sortBy` 用 `updatedAt`、`createdAt` 或 `tokens`；默认降序 |
 | `GET /api/sessions/preview` | `tool, sessionId, sessionScope?, limit?, before?` → `{available, tool, sessionId, sourcePath, sourceKind?, messageCount, totalMessages, startIndex, hasMoreBefore, truncated, resumeCommand, messages:[{index,role,time,text}], reason}`。默认 80 条，限制 1–300；上一页传 `before=startIndex` |
 | `POST /api/sessions/kimi/archive` | `{workspaceId?, sessionId, confirm:true}` → `{ok, workspaceId, sessionId, status:"archived"}` |
 | `POST /api/sessions/kimi/unarchive` | 同上，返回 `status:"active"` |
 | `POST /api/sessions/kimi/delete` | `{workspaceId?, sessionId, status?, confirm:true}` → `{ok, workspaceId, sessionId, deleted:true}`；`status` 仅为查找顺序提示 |
 | `POST /api/sessions/kimi/delete-workspace` | `{workspaceId, force?, confirm:true}` → `{ok, workspaceId, deleted:true}`；`force` 不能跳过两侧的会话目录检查，仅影响活动目录的其他残留项 |
 
-`items[]` 包含标识 `tool, toolLabel, sessionId, sessionScope, kimiWorkspaceId`，来源和展示字段 `isLocal, device, deviceLabel, workspaceKey, workspaceName, title, createdAt, updatedAt, archived`，计量 `requests, totalTokens, inputOther, output, inputCacheRead, inputCacheCreation, cacheHitRate, costCny, unpricedRequests, primaryModel`，关系 `parentSessionId, sessionOrigin, threadSource, hostLinked, hostOnly, hostSessionId, takeoverLinked`。不含正文或 `lastPrompt`。
+`items[]` 包含标识 `tool, toolLabel, sessionId, sessionScope, kimiWorkspaceId`，来源和展示字段 `isLocal, device, deviceLabel, workspaceKey, workspaceName, title, createdAt, updatedAt, archived`，计量 `requests, totalTokens, inputOther, output, inputCacheRead, inputCacheCreation, cacheHitRate, costCny, unpricedRequests, primaryModel`，关系 `parentSessionId, sessionOrigin, threadSource, subsessionCount, hostLinked, hostOnly, hostSessionId, takeoverLinked`。不含正文或 `lastPrompt`。
 
 列表或预览校验错误为 `400 invalid_tool`、`missing_session_id`、`invalid_session_scope`，读取失败为 `500 usage_unavailable`。正常空态看 `available`、`reason` 及 `messageCount`。文件操作另有 `400 confirmation_required`、`invalid_workspace`、`invalid_session`、`path_escape`、`symlink_rejected`，`404 not_found`，`409 exists`、`not_empty`，`500 io_error`。仅将明确选中的本机 Kimi 行提交给写接口；操作结果与索引刷新分开确认。
 
@@ -175,7 +175,7 @@ fi
 
 | 方法与路径 | 请求与响应 |
 | --- | --- |
-| `GET /api/extensions/skills/content` | 查询 `tool, dirName` → `{tool, dirName, name, description, readOnly, content, path}`。`claude-code` 可用 `cmd:名称` 读取主目录命令；常规查找先读托管 `SKILL.md`，找不到时仅 Claude Code、Antigravity 有插件目录回退。不能靠 `projectPath` 读取项目文件 |
+| `GET /api/extensions/skills/content` | 查询 `tool, dirName` 及可选 `path` → `{tool, dirName, name, description, readOnly, content, path}`。`claude-code` 可用 `cmd:名称` 读取主目录命令；带 `path` 或直读未命中时仅从已发现且位于授权技能根目录内的清单白名单匹配，并拒绝符号链接目录/文件逃逸 |
 | `POST /api/extensions/skills/save` | `{tool, dirName, content?, name?, description?, body?}`。传 `content` 时整份替换，否则合并头部元数据和正文。结果上限 512 KiB，写后检查非空。返回 `{ok, tool, dirName, name, description, path}`，`path` 指向文件 |
 | `POST /api/extensions/skills/import` | `{sourcePath, targetTool?, dirName?, overwrite?}`。来源须为含 `SKILL.md` 的绝对目录，目标默认为 `shared`，目录名默认取来源末段，禁止复制到自身或子目录。返回字段同保存，`path` 指向目录 |
 | `POST /api/extensions/skills/distribute` | `{sourceTool, dirName, targetTools, overwrite?}`。按目标顺序复制，跳过来源工具；返回 `{ok, dirName, sourceTool, copiedTo}` |

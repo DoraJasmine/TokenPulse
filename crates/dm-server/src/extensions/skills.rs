@@ -848,7 +848,156 @@ pub struct SkillDeletePayload {
     pub confirm: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn read_skill_content(
+    roots: &ExtensionRoots,
+    tool: &str,
+    dir_name: &str,
+) -> Result<SkillDetail, ExtError> {
+    read_skill_content_with_path(roots, tool, dir_name, None)
+}
+
+fn normalize_compare_path(raw: &str) -> String {
+    let stripped = raw
+        .trim()
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| raw.trim().strip_prefix(r"\\?\").map(ToOwned::to_owned))
+        .unwrap_or_else(|| raw.trim().to_owned());
+    let unified = stripped.replace('\\', "/").trim_end_matches('/').to_owned();
+    if cfg!(windows) {
+        unified.to_ascii_lowercase()
+    } else {
+        unified
+    }
+}
+
+fn authorized_skill_roots(roots: &ExtensionRoots) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for (tool, _) in SKILL_TOOLS {
+        if let Some(dir) = tool_skills_dir(&roots.home, tool) {
+            dirs.push(dir);
+        }
+    }
+    dirs.push(roots.home.join(".cc-switch").join("skills"));
+    dirs.push(roots.home.join(".kimi").join("skills"));
+    dirs.push(roots.home.join(".pi").join("agent").join("skills"));
+    dirs.push(roots.home.join(".grok").join("skills"));
+    dirs.push(roots.home.join(".claude").join("commands"));
+    dirs.push(roots.home.join(".cursor").join("commands"));
+    dirs.push(roots.home.join(".grok").join("commands"));
+    dirs.push(roots.home.join(".claude").join("plugins"));
+    dirs.push(roots.home.join(".gemini").join("config").join("plugins"));
+
+    let home_canon = roots.home.canonicalize().ok();
+    for proj in &roots.authorized_projects {
+        if proj.parent().is_none() || home_canon.as_deref() == Some(proj.as_path()) {
+            continue;
+        }
+        for rel in [
+            ".agents/skills",
+            ".claude/skills",
+            ".codex/skills",
+            ".gemini/skills",
+            ".kimi-code/skills",
+            ".dsh/skills",
+            ".omp/agent/skills",
+            ".zcode/skills",
+            ".gemini/antigravity/skills",
+            ".cursor/skills",
+            ".grok/skills",
+            ".github/skills",
+            ".claude/commands",
+            ".cursor/commands",
+            ".grok/commands",
+        ] {
+            dirs.push(proj.join(rel));
+        }
+    }
+    dirs
+}
+
+fn ensure_within_authorized_skill_roots(
+    roots: &ExtensionRoots,
+    target: &Path,
+) -> Result<(), ExtError> {
+    let target_canon = target.canonicalize().map_err(|_| ExtError::IoFailed)?;
+    for root in authorized_skill_roots(roots) {
+        let Ok(root_canon) = root.canonicalize() else {
+            continue;
+        };
+        if target_canon.starts_with(&root_canon) {
+            return Ok(());
+        }
+    }
+    Err(ExtError::PathEscape)
+}
+
+pub(crate) fn read_skill_content_with_path(
+    roots: &ExtensionRoots,
+    tool: &str,
+    dir_name: &str,
+    requested_path: Option<&str>,
+) -> Result<SkillDetail, ExtError> {
+    let req_norm = requested_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_compare_path);
+
+    if req_norm.is_none() {
+        match read_skill_content_direct(roots, tool, dir_name) {
+            Ok(detail) => return Ok(detail),
+            Err(ExtError::NotFound) => {}
+            Err(err) => return Err(err),
+        }
+    }
+
+    // Resolve strictly against the discovered local skills allowlist (covers project-level,
+    // fallback directories like ~/.cc-switch/skills, plugins, nested packs, and slash commands).
+    let discovered = scan_all(roots);
+    let matched = discovered.into_iter().find(|entry| {
+        if entry.tool != tool || entry.dir_name != dir_name {
+            return false;
+        }
+        match &req_norm {
+            Some(want) => normalize_compare_path(&entry.path) == *want,
+            None => true,
+        }
+    });
+
+    if let Some(entry) = matched {
+        let entry_path = PathBuf::from(&entry.path);
+        ensure_not_symlink(&entry_path)?;
+        let md_path = if entry_path.is_file() {
+            entry_path
+        } else {
+            entry_path.join("SKILL.md")
+        };
+        if !md_path.is_file() {
+            return Err(ExtError::NotFound);
+        }
+        ensure_not_symlink(&md_path)?;
+        ensure_within_authorized_skill_roots(roots, &md_path)?;
+        let content = fs::read_to_string(&md_path).map_err(|_| ExtError::IoFailed)?;
+        let (name, description) = extract_frontmatter_fields(&content, &entry.name);
+        return Ok(SkillDetail {
+            tool: entry.tool.to_owned(),
+            dir_name: entry.dir_name,
+            name,
+            description: description.or(entry.description),
+            read_only: entry.read_only,
+            content,
+            path: super::clean_display_path(&md_path),
+        });
+    }
+
+    if req_norm.is_some() {
+        return Err(ExtError::NotFound);
+    }
+    read_skill_content_direct(roots, tool, dir_name)
+}
+
+fn read_skill_content_direct(
     roots: &ExtensionRoots,
     tool: &str,
     dir_name: &str,
