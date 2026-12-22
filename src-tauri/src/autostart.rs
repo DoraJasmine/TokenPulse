@@ -1,5 +1,6 @@
 //! Cross-platform autostart registration for the desktop binary.
 
+#[cfg(not(target_os = "windows"))]
 use std::path::PathBuf;
 
 #[cfg(target_os = "windows")]
@@ -63,9 +64,14 @@ pub fn set_enabled(enable: bool) -> std::io::Result<()> {
             if let Some(parent) = plist.parent() {
                 std::fs::create_dir_all(parent)?;
             }
+            let escaped = exe
+                .display()
+                .to_string()
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
             let body = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>io.tokenpulse.app</string><key>ProgramArguments</key><array><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>\n",
-                exe.display()
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>io.tokenpulse.app</string><key>ProgramArguments</key><array><string>{escaped}</string></array><key>RunAtLoad</key><true/></dict></plist>\n"
             );
             std::fs::write(plist, body)?;
         } else if plist.exists() {
@@ -82,9 +88,14 @@ pub fn set_enabled(enable: bool) -> std::io::Result<()> {
             if let Some(parent) = desktop.parent() {
                 std::fs::create_dir_all(parent)?;
             }
+            let escaped = exe
+                .display()
+                .to_string()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('%', "%%");
             let body = format!(
-                "[Desktop Entry]\nType=Application\nName=TokenPulse\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",
-                exe.display()
+                "[Desktop Entry]\nType=Application\nName=TokenPulse\nExec=\"{escaped}\"\nX-GNOME-Autostart-enabled=true\n"
             );
             std::fs::write(desktop, body)?;
         } else if desktop.exists() {
@@ -111,7 +122,3 @@ fn linux_desktop_path() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .map(|cfg| cfg.join("autostart").join("tokenpulse.desktop"))
 }
-
-#[cfg(target_os = "windows")]
-#[allow(dead_code)]
-fn _keep_pathbuf(_: PathBuf) {}

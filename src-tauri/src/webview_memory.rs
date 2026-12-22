@@ -200,7 +200,19 @@ mod imp {
         pub(crate) fn on_resized(&self, window: &WebviewWindow) {
             if window.is_minimized().unwrap_or(false) {
                 self.enter_minimized_low_memory(window);
-            } else if self.state.should_clear_minimize_low() {
+            } else if self.state.should_clear_minimize_low()
+                || (window.is_visible().unwrap_or(false)
+                    && !self.state.visible.load(Ordering::SeqCst))
+            {
+                self.restore_webview(window);
+            }
+        }
+
+        pub(crate) fn on_external_show(&self, window: &WebviewWindow) {
+            if window.is_visible().unwrap_or(false)
+                && !window.is_minimized().unwrap_or(false)
+                && !self.state.visible.load(Ordering::SeqCst)
+            {
                 self.restore_webview(window);
             }
         }
@@ -389,6 +401,12 @@ mod imp {
             reason = "Matches Windows WebViewMemoryController method signature"
         )]
         pub(crate) fn on_resized(&self, _window: &WebviewWindow) {}
+
+        #[expect(
+            clippy::unused_self,
+            reason = "Matches Windows WebViewMemoryController method signature"
+        )]
+        pub(crate) fn on_external_show(&self, _window: &WebviewWindow) {}
 
         #[expect(
             clippy::unused_self,

@@ -2,10 +2,12 @@
 
 #[cfg(windows)]
 mod imp {
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM,
+    };
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        EnumWindows, GetWindowTextW, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
     };
 
     pub(crate) struct InstanceGuard {
@@ -28,6 +30,38 @@ mod imp {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    struct EnumState<'a> {
+        prefix: &'a str,
+        found: HWND,
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "Win32 EnumWindows callback matching dynamic TokenPulse window title"
+    )]
+    unsafe extern "system" fn match_window_title(hwnd: HWND, lparam: LPARAM) -> i32 {
+        // SAFETY: `lparam` points to the live `EnumState` passed to `EnumWindows`.
+        let state = unsafe { &mut *(lparam as *mut EnumState<'_>) };
+        let mut buf = [0_u16; 256];
+        // SAFETY: `buf` is a valid writable UTF-16 buffer of length 256.
+        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), 256) };
+        if let Ok(len) = usize::try_from(len)
+            && len > 0
+            && len <= buf.len()
+        {
+            let title = String::from_utf16_lossy(&buf[..len]);
+            let matches = title == state.prefix
+                || title
+                    .strip_prefix(state.prefix)
+                    .is_some_and(|rest| rest.starts_with(" — ") || rest.starts_with(" - "));
+            if matches {
+                state.found = hwnd;
+                return 0; // Stop enumeration
+            }
+        }
+        1
+    }
+
     #[expect(
         unsafe_code,
         reason = "Windows named mutex and existing window activation"
@@ -44,15 +78,20 @@ mod imp {
         }
         // SAFETY: `GetLastError` reads thread-local error state immediately after `CreateMutexW`.
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            let title = wide_null(window_title);
-            // SAFETY: `FindWindowW` accepts a null class name and valid NUL-terminated window title.
-            let existing = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
-            if !existing.is_null() {
-                // SAFETY: `existing` is a valid top-level window handle returned by `FindWindowW`.
+            let mut state = EnumState {
+                prefix: window_title,
+                found: std::ptr::null_mut(),
+            };
+            // SAFETY: `state` outlives the synchronous `EnumWindows` call.
+            unsafe {
+                EnumWindows(Some(match_window_title), (&raw mut state) as LPARAM);
+            }
+            if !state.found.is_null() {
+                // SAFETY: `state.found` is a valid top-level window handle returned by `EnumWindows`.
                 unsafe {
-                    ShowWindow(existing, SW_SHOW);
-                    ShowWindow(existing, SW_RESTORE);
-                    SetForegroundWindow(existing);
+                    ShowWindow(state.found, SW_SHOW);
+                    ShowWindow(state.found, SW_RESTORE);
+                    SetForegroundWindow(state.found);
                 }
             }
             // SAFETY: Close the duplicate handle before exiting.

@@ -82,12 +82,30 @@ FunctionEnd
 
 !macro StopRunningTokenPulse ID
   DetailPrint "正在检查并停止运行中的 TokenPulse 进程..."
-  ; Terminate running TokenPulse desktop & CLI processes (and child ssh.exe tunnels via /T)
-  ; without dropping PowerShell scripts or invoking ExecutionPolicy Bypass.
-  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /T /IM TokenPulse.exe'
+  ; Wait up to 4 seconds for an in-app updater's parent TokenPulse process to exit gracefully
+  ; and release its file lock (allowing its own TunnelManager to clean up child ssh tunnels).
+  StrCpy $9 0
+  tp_wait_graceful_${ID}:
+    IfFileExists "$INSTDIR\bin\TokenPulse.exe" 0 tp_graceful_done_${ID}
+    ClearErrors
+    FileOpen $8 "$INSTDIR\bin\TokenPulse.exe" a
+    IfErrors tp_wait_next_${ID} tp_unlocked_close_${ID}
+    tp_unlocked_close_${ID}:
+      FileClose $8
+      Goto tp_graceful_done_${ID}
+    tp_wait_next_${ID}:
+      IntOp $9 $9 + 1
+      IntCmp $9 20 tp_graceful_done_${ID} 0 tp_graceful_done_${ID}
+      Sleep 200
+      Goto tp_wait_graceful_${ID}
+  tp_graceful_done_${ID}:
+
+  ; Terminate any remaining TokenPulse desktop & CLI processes WITHOUT `/T` so a silent
+  ; installer launched directly by TokenPulse never terminates itself via parent-tree kill.
+  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM TokenPulse.exe'
   Pop $0
   Pop $1
-  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /T /IM tokenpulse-cli.exe'
+  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM tokenpulse-cli.exe'
   Pop $0
   Pop $1
   Sleep 450

@@ -7,9 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to attach assets to (e.g. v2.8.3)"
+        description: "Release tag to attach assets to (e.g. v3.1.0)"
         required: true
-        default: "v2.8.3"
         type: string
       include_windows:
         description: "Also build Windows NSIS setup.exe"
@@ -146,7 +145,10 @@ jobs:
         run: |
           $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
           $cargo = Get-Content Cargo.toml -Raw
-          $version = if ($cargo -match 'version\s*=\s*"([^"]+)"') { $Matches[1] } else { "2.8.0" }
+          if ($cargo -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            throw "Failed to parse [workspace.package].version from Cargo.toml"
+          }
+          $version = $Matches[1]
           $exe = "target\release\TokenPulse-$version-x64-setup.exe"
 
           gh release view $tag *> $null
@@ -159,7 +161,7 @@ jobs:
   publish-checksums:
     name: Publish SHA256SUMS.txt & Release Notes
     needs: [build-linux-deb, build-windows-setup]
-    if: always() && (needs.build-linux-deb.result == 'success' || needs.build-windows-setup.result == 'success')
+    if: needs.build-linux-deb.result == 'success' && needs.build-windows-setup.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

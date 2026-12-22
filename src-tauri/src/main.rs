@@ -284,7 +284,7 @@ fn main() -> Result<()> {
     let close_bounds = Arc::clone(&pending_bounds);
     let close_data_dir = data_dir.clone();
     let event_memory = memory.clone();
-    let setup_memory = memory;
+    let setup_memory = memory.clone();
     let exit_quitting = Arc::clone(&quitting);
     let exit_bounds = Arc::clone(&pending_bounds);
     let exit_data_dir = data_dir.clone();
@@ -374,6 +374,7 @@ fn main() -> Result<()> {
                             *guard = Some(st);
                         }
                     }
+                    event_memory.on_external_show(&event_window);
                 }
                 WindowEvent::Resized(_) => {
                     if let Some(st) = window_state::capture(&event_window) {
@@ -406,21 +407,40 @@ fn main() -> Result<()> {
         .build(tauri::generate_context!())
         .context("could not initialize Tauri")?;
 
-    let exit_code = app.run_return(|_, _| {});
+    let reopen_memory = memory.clone();
+    let exit_code = app.run_return(move |app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } = event
+        {
+            reopen_memory.show_main_window(app_handle);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (&app_handle, &event, &reopen_memory);
+    });
     if let Ok(guard) = pending_bounds.lock() {
         if let Some(st) = *guard {
             ops::write_window_state(&data_dir, st);
         }
     }
     quitting.store(true, Ordering::SeqCst);
-    // Only an in-flight tray callback can still own a strong reference.
-    let server = loop {
+    // Only an in-flight tray callback can still own a strong reference; bound the wait
+    // so a stalled tooltip query can never hang desktop exit indefinitely.
+    let mut owned_server = None;
+    for _ in 0..300 {
         match Arc::try_unwrap(server) {
-            Ok(owned) => break owned,
+            Ok(owned) => {
+                owned_server = Some(owned);
+                break;
+            }
             Err(shared) => server = shared,
         }
         std::thread::sleep(Duration::from_millis(10));
-    };
-    async_runtime::block_on(server.stop()).context("could not stop the desktop HTTP server")?;
+    }
+    if let Some(owned) = owned_server {
+        async_runtime::block_on(owned.stop()).context("could not stop the desktop HTTP server")?;
+    }
     std::process::exit(exit_code);
 }

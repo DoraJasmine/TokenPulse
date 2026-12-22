@@ -108,7 +108,7 @@ set -eu
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 export PATH="${HERE}/usr/bin:${PATH:-/usr/bin:/bin}"
 case "${1:-}" in
-  web|status|stop|usage|sessions|quota|sync|remote-node|version|--version|-V)
+  web|status|stop|tools|sync|ccswitch|usage|--version|-V|--help|-h)
     exec "${HERE}/usr/bin/tokenpulse" "$@"
     ;;
   *)
