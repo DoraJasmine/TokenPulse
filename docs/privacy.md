@@ -9,7 +9,7 @@ TokenPulse 的核心原则：**本地优先、只读用量元数据、不上传�
 - 模型名、路由码与模型显示别名
 - 请求时间戳与耗时元数据
 - Token 四分项（新增输入 / 模型输出 / 缓存读取 / 缓存创建）及 credits
-- 官方额度窗口快照（Kimi / Codex / Antigravity）
+- 官方额度窗口快照（Kimi / Codex / Antigravity / DeepSeek / ZCode / omp）
 - 设备名、随机设备 ID 与工作区键（仅用于多设备同步的去重与归属）
 - 会话元数据（标题、工作区路径、创建/更新时间）——仅用于会话列表；正文仅在用户显式点击预览时按需读取并脱敏
 
@@ -33,8 +33,8 @@ TokenPulse 的核心原则：**本地优先、只读用量元数据、不上传�
 - **仅回环监听**：主服务固定绑定 `127.0.0.1`（默认端口 `3847`），`loopback_only` 中间件拒绝非回环 `Host` 头（防御 DNS 重绑定）。
 - **无 CORS 头 + 写请求 `Origin` 强校验**：浏览器跨站页面无法读取本地 API，也无法伪造跨站 `POST`/`PUT`/`DELETE` 写请求。
 - **RemoteNode 与 SSH 一键部署安全边界**：
-  - 跨端只读监听默认绑定 `127.0.0.1`，仅当设置中同时启用 `enabled` 与 `allowRemoteRead` 且令牌非空时才启动，端口默认 `3849`；
-  - 所有 `/api/remote/*` 端点（含 `/api/remote/summary`）严格限定为 `GET` 并要求 `X-Dora-Session-Token` 经恒定时间 HMAC 校验；
+  - 跨端监听默认绑定 `127.0.0.1`，仅当设置中同时启用 `enabled` 与 `allowRemoteRead` 且令牌非空时才启动，默认端口为 `0`（随机可用端口，SSH 一键部署默认配置为 `3849`）；
+  - 所有 `/api/remote/*` 端点均要求 `X-Dora-Session-Token` 经恒定时间 HMAC 校验；默认仅允许 `GET`，唯一受限写例外为 `POST /api/remote/quota/config`（仅接收额度配置字段，且旧库只读模式拒绝启动监听器）；
   - 内置 SSH 隧道模式下远端仅监听 `127.0.0.1`，不向公网或局域网暴露任何端口；
   - SSH 一键部署与自动配置免密密钥使用的临时密码仅在当次经 `SSH_ASKPASS` 传递，**绝不落盘、不写入日志**；远端随机令牌经 `stdin` 管道写入配置，不出现在远端进程命令行中；全程免 `sudo`。
 - **可预期的出站网络请求**（除第 5 条明确列出的内容外，均不携带本机用量数据）：
@@ -44,10 +44,6 @@ TokenPulse 的核心原则：**本地优先、只读用量元数据、不上传�
   4. **软件内更新下载（按需触发）**：仅在用户点击「立即下载并更新」时访问 `https://github.com/DoraJasmine/TokenPulse/releases/download/...`；下载地址限定于该仓库前缀，下载大小上限 128 MiB，所有更新包**强制校验 SHA-256 摘要**（GitHub 资产摘要或 `SHA256SUMS.txt`）后才允许执行安装。发布流程不包含签名步骤，也未配置签名公钥，完整性仅由上述摘要保证；
   5. **显式启用的多设备同步 / RemoteNode / SSH 部署**：仅在用户手动配置或触发后发生。WebDAV 同步会把聚合用量、额度样本与脱敏扩展清单写入用户指定的共享目录；RemoteNode 经内置 SSH 隧道或直连向对端提供只读接口；MCP HTTP 探活只向已配置的 MCP 服务地址发起健康请求。
   6. **SSH 一键部署**：本机下载或复用缓存的 Linux 安装包并经 SSH 推送到远端 `~/.local/bin`，属于用户显式触发的操作。
-
-## 5. 相关文档
-
-- [部署与运行](./deployment.md)、[已知限制](./limitations.md)、[构建与发布指南](./release.md)。
 
 ## 4. 审计入口速查
 
@@ -61,3 +57,7 @@ TokenPulse 的核心原则：**本地优先、只读用量元数据、不上传�
 6. `crates/dm-server/src/extensions/skills.rs` & `health.rs` — Skill 安全导入校验与 MCP 探活防重定向；
 7. `crates/dm-server/src/kimi_config.rs` & `ccswitch.rs` — 掩码视图、原子写备份与静态错误码；
 8. `crates/dm-collect/src/` — 各工具只读解析器与会话预览脱敏。
+
+## 5. 相关文档
+
+- [部署与运行](./deployment.md)、[已知限制](./limitations.md)、[构建与发布指南](./release.md)。

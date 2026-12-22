@@ -116,8 +116,8 @@ systemd 单元由 `install-linux.sh` 写入 `~/.config/systemd/user/tokenpulse-w
 | 路径 | 内容 |
 | --- | --- |
 | `~/.tokenpulse/usage.sqlite3` | 用量账本（SQLite WAL） |
-| `~/.tokenpulse/quota.sqlite3` | 官方额度快照、通道状态与采样历史独立账本（SQLite WAL 读写分离） |
-| `~/.tokenpulse/quota-accounts/` | 已验证账号的历史切换快照归档（供 `/quota` 展示历史缓存卡） |
+| `~/.tokenpulse/quota.sqlite3` | 官方额度快照、通道状态、历史归档卡与采样历史独立账本（SQLite WAL 读写分离） |
+| `~/.tokenpulse/quota-accounts/` | 旧版历史切换快照归档目录（仅用于向 `quota.sqlite3` 的一次性迁移输入） |
 | `~/.tokenpulse/config.json` | 数据目录与数据源路径配置（`TOKENPULSE_CONFIG` 可指向其他路径） |
 | `~/.tokenpulse/app-settings.json` | 应用设置（含同步凭据，GET 接口脱敏返回） |
 | `~/.tokenpulse/device-id` | 随机安装 ID |

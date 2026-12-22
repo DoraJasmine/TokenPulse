@@ -10,7 +10,7 @@ TokenPulse 是本地优先、隐私优先的 AI 编程工具全链路观测与�
 | [统一术语表](./terminology.md) | 领域术语与规范译法对照、写作约定 | 所有读者与维护者 |
 | [功能与计算方式](./features.md) | 用量、额度、会话、MCP/Skills、六分区设置、桌面快捷键与 CLI 总览 | 想快速了解全部功能的人 |
 | [配色方案](./design-colors.md) | 主题语义色、表面变量、工具色、模型色、图表色板与 Token 类型色的亮 / 暗取值表 | 修改 UI / 图表时对照 |
-| [当前架构总览](./architecture.md) | Rust Workspace 分层、`quota/*` 模块、SQLite WAL 账本与 13 版迁移、查询投影与缓存、文件监听、RemoteNode、自动更新与 Tauri 桌面端 | 想理解项目如何运转的人 |
+| [当前架构总览](./architecture.md) | Rust Workspace 分层、`quota/*` 模块、SQLite WAL 账本与 16 版迁移、查询投影与缓存、文件监听、RemoteNode、自动更新与 Tauri 桌面端 | 想理解项目如何运转的人 |
 | [用量统计与数据源](./tools.md) | 8 款工具采集器的数据目录、Token 口径、TTFT 采样、去重规则与 WSL 探测 | 关心数字准确性的用户与开发者 |
 | [计价体系](./pricing.md) | CNY 账本、内置价目与别名、自定义价格、长上下文与峰谷价、额度消耗归因 | 关心费用的用户 |
 | [HTTP API](./api.md) | 本地、自动更新、RemoteNode 与扩展中心全部端点、SSE 事件、错误码与排障参考 | 二次开发者 |

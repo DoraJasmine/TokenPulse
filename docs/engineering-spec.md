@@ -28,7 +28,7 @@
 - 工作空间使用 Rust 2024，继承根 [Cargo.toml](../Cargo.toml) 的版本和 lint 配置。`clippy::all`、`clippy::pedantic` 在清单中为警告，门禁通过 `-D warnings` 将警告视为失败。不得用全局放宽 lint、伪调用或占位分支掩盖平台差异。
 - 非测试代码不得使用 `.unwrap()`；外部输入、损坏文件、进程退出和网络失败必须有明确错误路径。处理 UTF-8 字符串时不得按未经检查的字节位置截断。每个 `unsafe` 块旁必须有 `// SAFETY:`，说明指针有效性、资源所有权、调用线程或其他实际前提。
 - 平台专用依赖、导入、声明和调用点必须使用一致的条件编译边界。不要假设非 Windows 系统都有 `/proc`，或每种文件系统都支持本机事件。涉及平台分支的变更须通过 Linux、Windows、macOS 对应 CI；某个平台通过编译不等于该平台已有安装包。
-- Windows 的 `std::process::Command` 和 `tokio::process::Command` 必须设置 `CREATE_NO_WINDOW`（`0x0800_0000`）。应用内更新器启动 PowerShell 时另加 `CREATE_NEW_PROCESS_GROUP`，不得使用 `DETACHED_PROCESS`。参数逐项传递，不把用户输入拼进 Shell 命令。
+- Windows 的 `std::process::Command` 和 `tokio::process::Command` 必须设置 `CREATE_NO_WINDOW`（`0x0800_0000`）。应用内更新器直启 NSIS 安装程序时另加 `CREATE_NEW_PROCESS_GROUP`，不得使用 `DETACHED_PROCESS`。参数逐项传递，不把用户输入拼进 Shell 命令。
 
 ### 2.2 任务、锁与缓存
 
@@ -95,15 +95,15 @@
 - MCP 与 Skills 的发现、读取、编辑是不同权限。`scan_all` 展示的条目应能在授权范围内读取；嵌套、软链接、项目级和远程只读条目不得因可预览而获得写权限。忽略系统内置资源，规范化目标后再检查授权根、只读标记和备份策略。远程清单不直接覆盖本地配置。
 - [远程部署](../crates/dm-server/src/remote_provision.rs) 必须区分 POSIX 与 Windows 命令环境。POSIX/WSL 脚本经 `wrap_posix_sh` 编码，Windows PowerShell 使用 UTF-16LE 的 `-EncodedCommand`；不得以可能命中自身命令行的 `pkill -f 'tokenpulse web'` 停止服务。处理超时和子进程回收，保留直连与 SSH 隧道的不同失败信息。
 - 远端或 WSL 安装包必须按实际目标版本和资产名验证 SHA-256，缺少可信摘要或校验失败时中止，不得先替换可执行文件。Linux 升级须核对解包工具及现有用户服务的 `ExecStart`；不要把 `dpkg-deb` 当作唯一选择。界面使用服务端 `outdatedPeerCount`、`updateAvailable`，不按版本字符串自行排序。
-- [应用更新器](../crates/dm-server/src/updater.rs) 与 [Windows 安装脚本](../scripts/installer.nsi) 必须约定唯一重启方。静默更新传 `TOKENPULSE_UPDATER_RELAUNCH=1`，由更新脚本负责重启和校验，区分 `TokenPulse` 与 `tokenpulse-cli`。停止进程时只处理属于目标进程的 SSH 子进程，不做无差别进程树终止。安装前等待文件解锁，仍被锁定时保留同卷改名为 `.old` 后删除的路径；当前按用户安装脚本明确不用 `/REBOOTOK`。
+- [应用更新器](../crates/dm-server/src/updater.rs) 与 [Windows 安装脚本](../scripts/installer.nsi) 必须约定唯一重启方。本地应用内静默更新直启 NSIS 并传 `TOKENPULSE_UPDATER_RELAUNCH=0`（远程 SSH 升级传 `TOKENPULSE_UPDATER_RELAUNCH=1` 抑制 GUI 重启），由 `.onInstSuccess` 负责重启并区分 `TokenPulse` 与 `tokenpulse-cli`。安装程序先短暂等待运行中进程优雅释放文件锁，再按目标进程名终止（**不得**对 `TokenPulse.exe` 使用 `/T` 进程树终止，避免误杀由其拉起的自身安装进程）。仍被锁定时保留同卷改名为 `.old` 后删除的路径；当前按用户安装脚本明确不用 `/REBOOTOK`。
 
 ## 6. 构建、发布与文档治理
 
 ### 6.1 版本和门禁：要求与现状
 
 - **版本要求**：根 `Cargo.toml` 的 `[workspace.package].version` 为唯一权威版本。同步检查锁文件、桌面配置、打包参数、标签和发布资产名。解析失败必须报错，不得新增硬编码回退。[vite.config.ts](../frontend/vite.config.ts) 从该节读取版本并注入 `__APP_VERSION__`；`src-tauri/tauri.conf.json` 仍有单独的版本字段，需要核对。
-- **提交要求**：按[开发指南](./development.md)运行前端构建、指定的前端逻辑测试、格式检查、工作空间 Clippy、Rust 测试及 CLI 构建。涉及计价、授权、路径、采集解析、破坏性写入或额度投影的逻辑变更必须附可复现的回归用例。**现状**：[ci.yml](../.github/workflows/ci.yml) 的 Node 测试步骤仅运行 `routing.test.ts`，不等同于仓库协作规则列出的测试集合。
-- **发布要求**：发布前逐一核对目标平台产物、版本和校验清单，不能仅凭校验任务成功认定全平台成功。下载构建工具应固定版本并核对摘要。**现状**：[release.yml](../.github/workflows/release.yml) 中 `publish-checksums` 在 Linux 或 Windows 至少一方成功时即可运行，Windows 资产版本解析仍有固定回退；[AppImage 脚本](../scripts/build-appimage-linux.sh) 优先使用本机工具，否则从 `continuous` 下载。上述路径不提供完整的版本固定和全平台成功保证。发布操作见[构建与发布](./release.md)。
+- **提交要求**：按[开发指南](./development.md)运行前端构建、`npm --prefix frontend test` 全量前端逻辑测试、格式检查、工作空间 Clippy、Rust 测试及 CLI 构建。涉及计价、授权、路径、采集解析、破坏性写入或额度投影的逻辑变更必须附可复现的回归用例。
+- **发布要求**：发布前逐一核对目标平台产物、版本和校验清单，不能仅凭校验任务成功认定全平台成功。下载构建工具应固定版本并核对摘要。**现状**：[AppImage 脚本](../scripts/build-appimage-linux.sh) 优先使用本机工具，否则从 `continuous` 下载，不提供版本固定和摘要校验保证。发布操作见[构建与发布](./release.md)。
 
 ### 6.2 文档与验收证据
 
