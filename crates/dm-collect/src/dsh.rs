@@ -1,4 +1,4 @@
-﻿use std::collections::HashMap;
+use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::Path;
 
@@ -76,7 +76,8 @@ pub(super) fn resume(
                     return;
                 }
                 Some("step/start") => {
-                    record_step_start(&mut state.step_starts, data, timestamp(&event["time"]));
+                    let start = dsh_time(&event["time"]).unwrap_or(0);
+                    record_step_start(&mut state.step_starts, data, start);
                     return;
                 }
                 Some("assistant/message") => {}
@@ -122,20 +123,30 @@ pub(super) fn resume(
                 native_id,
                 tokens,
             );
-            identity::apply(&mut record, text(source, "provider"));
-            record.metadata.reasoning_effort = text(source, "effort")
-                .or_else(|| text(source, "reasoningEffort"))
-                .or_else(|| text(data, "effort"))
-                .or_else(|| text(data, "reasoningEffort"))
-                .and_then(dm_core::normalize_reasoning_effort);
-            record.metadata.latency_ms = latency;
-            record.metadata.latency_approx = latency.is_some();
-            record.metadata.duration_ms = latency;
-            record.metadata.first_token_ms = first_token;
-            record.metadata.ttft_approx = first_token.is_some();
+            apply_dsh_metadata(&mut record, source, data, latency, first_token);
             output.records.push((signature, record));
         },
     )
+}
+
+fn apply_dsh_metadata(
+    record: &mut dm_core::Record,
+    source: &Value,
+    data: &Value,
+    latency: Option<i64>,
+    first_token: Option<i64>,
+) {
+    identity::apply(record, text(source, "provider"));
+    record.metadata.reasoning_effort = text(source, "effort")
+        .or_else(|| text(source, "reasoningEffort"))
+        .or_else(|| text(data, "effort"))
+        .or_else(|| text(data, "reasoningEffort"))
+        .and_then(dm_core::normalize_reasoning_effort);
+    record.metadata.latency_ms = latency;
+    record.metadata.latency_approx = latency.is_some();
+    record.metadata.duration_ms = None;
+    record.metadata.first_token_ms = first_token;
+    record.metadata.ttft_approx = first_token.is_some();
 }
 
 fn observe_title(event: &Value, parsed: &mut ParsedFile) {
@@ -323,8 +334,16 @@ mod tests {
         assert_eq!(record.tokens.input_cache_read, 11);
         assert_eq!(record.tokens.input_cache_creation, 5);
         assert_eq!(record.metadata.latency_ms, Some(1250));
-        assert_eq!(record.metadata.duration_ms, Some(1250));
+        assert_eq!(record.metadata.duration_ms, None);
         assert_eq!(record.metadata.first_token_ms, Some(250));
+        assert_eq!(
+            dm_core::effective_generation_ms(
+                record.metadata.duration_ms,
+                record.metadata.latency_ms,
+                record.metadata.first_token_ms,
+            ),
+            Some(1000)
+        );
         assert!(record.metadata.ttft_approx);
         assert_eq!(next.metadata.latency_ms, None);
         Ok(())
@@ -371,6 +390,29 @@ mod tests {
         assert!(parsed.session.is_none());
         assert_eq!(parsed.records[1].1.session.as_deref(), Some("own"));
         assert_eq!(parsed.records[1].1.tokens.output, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_unix_second_step_start_computes_latency_and_ttft() -> Result<()> {
+        let frame = br#"
+{"type":"step/start","time":1791763200.0,"data":{"turn":1,"step":1}}
+{"type":"assistant/message","time":1791763202.5,"data":{"turn":1,"step":1,"message":{"id":"m1","source":{"model":"deepseek-v4"}},"usage":{"inputTokens":10,"outputTokens":200},"stream":[{"time":1791763200.5}]}}
+"#;
+        let mut parsed = ParsedFile::default();
+        let mut state = ParserState::default();
+        resume_frame(
+            frame,
+            Path::new("p/s/session.v4.jsonl.zstd"),
+            &mut parsed,
+            &mut state,
+        )?;
+        let [(_, rec)] = parsed.records.as_slice() else {
+            panic!("expected one billable message");
+        };
+        assert_eq!(rec.metadata.latency_ms, Some(2500));
+        assert_eq!(rec.metadata.first_token_ms, Some(500));
+        assert_eq!(rec.metadata.duration_ms, None);
         Ok(())
     }
 

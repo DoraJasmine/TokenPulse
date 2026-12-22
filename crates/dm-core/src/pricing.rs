@@ -166,7 +166,8 @@ impl Catalog {
     }
 
     fn find_row(&self, model: &str) -> Option<(usize, bool)> {
-        let bare = model.rsplit('/').next().unwrap_or(model);
+        let model = model.trim();
+        let bare = bare_model(model);
         if let Some(found) = self
             .exact_pattern(bare)
             .or_else(|| self.exact_pattern(model))
@@ -181,11 +182,28 @@ impl Catalog {
         });
         let mut confident = prefix.is_some();
         let candidate = if confident { &bare[3..] } else { bare };
+        if confident && let Some(found) = self.exact_pattern(candidate) {
+            return Some((found, false));
+        }
         let mut segments: Vec<_> = candidate
             .split(['-', '_', ' '])
             .filter(|part| !part.is_empty())
             .collect();
         while segments.len() > 1 {
+            if segments.len() > 3
+                && is_iso_date_segments(
+                    segments[segments.len() - 3],
+                    segments[segments.len() - 2],
+                    segments[segments.len() - 1],
+                )
+            {
+                segments.truncate(segments.len() - 3);
+                confident = true;
+                if let Some(found) = self.exact_pattern(&segments.join("-")) {
+                    return Some((found, !confident));
+                }
+                continue;
+            }
             let last = segments.pop()?.to_ascii_lowercase();
             if short_version(&last)
                 || matches!(
@@ -210,6 +228,15 @@ impl Catalog {
         }
         None
     }
+}
+
+fn is_iso_date_segments(year: &str, month: &str, day: &str) -> bool {
+    year.len() == 4
+        && month.len() == 2
+        && day.len() == 2
+        && year.bytes().all(|b| b.is_ascii_digit())
+        && month.parse::<u8>().is_ok_and(|m| (1..=12).contains(&m))
+        && day.parse::<u8>().is_ok_and(|d| (1..=31).contains(&d))
 }
 
 fn short_version(value: &str) -> bool {
@@ -258,7 +285,7 @@ pub fn model_pricing_key(model: &str) -> Option<&'static str> {
         return Some(value);
     }
 
-    let mut variant = key.as_ref();
+    let mut variant = bare_model(&key);
     while let Some(candidate) = model_variant(variant) {
         if let Some(value) = aliases.get(candidate) {
             return Some(value);
@@ -388,7 +415,7 @@ impl<'a> Pricer<'a> {
             input: row.rates.input * input_factor,
             output: row.rates.output * output_mult * conversion,
             cache_hit: row.rates.cache_hit * input_factor,
-            cache_write: Some(row.rates.cache_write.unwrap_or(row.rates.input) * input_factor),
+            cache_write: row.rates.cache_write.map(|rate| rate * input_factor),
             cache_write_long: row.rates.cache_write_long.map(|rate| rate * input_factor),
         };
         let mut estimated = row.estimated || guessed || guessed_time;
@@ -747,5 +774,66 @@ mod tests {
             assert_eq!(quote.unpriced_requests, 0, "{alias}");
             assert!((quote.cost_cny - expected_cost).abs() < 1e-9, "{alias}");
         }
+    }
+
+    #[test]
+    fn dated_prefixed_and_gpt5_variant_models_price_accurately() {
+        let settings = PriceSettings {
+            fx_rate: 1.0,
+            ..PriceSettings::default()
+        };
+        let mut pricer = super::Pricer::new(&settings);
+
+        for (model, expected_id, expected_estimated) in [
+            ("gpt-4.1-2025-04-14", "gpt-4.1", false),
+            ("o3-2025-04-16", "o3", false),
+            ("gpt-5.4-2026-03-05", "gpt-5.4", false),
+            ("gpt-5.5-2026-06-01", "gpt-5.5", false),
+            ("gpt-5.4-high", "gpt-5.4", true),
+            ("gpt-5.2-codex-high", "gpt-5.3-codex", true),
+            ("sn-gpt-5.4", "gpt-5.4", false),
+            ("sn-gpt-4.1", "gpt-4.1", false),
+            ("sn-glm-5.3", "glm-5.3", false),
+            ("openrouter:gpt-4.1", "gpt-4.1", false),
+            ("gpt-5-2025-08-07", "gpt-5", false),
+        ] {
+            let quote = pricer.quote(&request(model));
+            assert_eq!(quote.price_id, expected_id, "{model}");
+            assert_eq!(quote.unpriced_requests, 0, "{model}");
+            assert_eq!(quote.cost_estimated, expected_estimated, "{model}");
+        }
+
+        assert_eq!(
+            super::model_pricing_key("vendor/sn-gfmodel-1017-512k"),
+            Some("glm-5.3-flash")
+        );
+    }
+
+    #[test]
+    fn custom_input_override_propagates_to_unspecified_cache_write() {
+        let settings = PriceSettings {
+            fx_rate: 1.0,
+            custom_prices: vec![super::CustomPrice {
+                model: "gpt-5.4".to_owned(),
+                currency: "USD".to_owned(),
+                input: Some(10.0),
+                output: None,
+                cache_hit: None,
+                cache_write: None,
+                cache_write_long: None,
+            }],
+            ..PriceSettings::default()
+        };
+        let mut pricer = super::Pricer::new(&settings);
+        let mut rec = request("gpt-5.4");
+        rec.tokens = crate::Tokens {
+            input_other: 0,
+            input_cache_read: 0,
+            input_cache_creation: 1_000_000,
+            output: 0,
+        };
+        let quote = pricer.quote(&rec);
+        assert_eq!(quote.price_id, "custom:gpt-5.4");
+        assert!((quote.cost_cny - 10.0).abs() < 1e-9);
     }
 }

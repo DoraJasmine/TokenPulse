@@ -84,7 +84,7 @@
     {"id":"gpt-5.3-codex","patterns":["(?i)gpt[_-]?5\\.3[_-]?codex","(?i)^gpt[_-]?5\\.2(?:[_-]?codex)?$"],"cacheHit":0.175,"input":1.75,"output":14,"context":400000,"currency":"USD"},
     {"id":"gpt-5-mini","patterns":["(?i)gpt[_-]?5[_-]?mini"],"cacheHit":0.025,"input":0.25,"output":2,"context":400000,"currency":"USD"},
     {"id":"gpt-5-nano","patterns":["(?i)gpt[_-]?5[_-]?nano"],"cacheHit":0.005,"input":0.05,"output":0.4,"context":400000,"currency":"USD"},
-    {"id":"gpt-5","patterns":["(?i)gpt[_-]?5","(?i)o[34][-_]?mini"],"cacheHit":0.125,"input":1.25,"output":10,"context":400000,"currency":"USD"},
+    {"id":"gpt-5","patterns":["(?i)gpt[_-]?5(?![._][0-9]|-[0-9](?:$|[^0-9]))","(?i)o[34][-_]?mini"],"cacheHit":0.125,"input":1.25,"output":10,"context":400000,"currency":"USD"},
     {"id":"gpt-4.1-mini","patterns":["(?i)gpt[_-]?4\\.1[_-]?mini"],"cacheHit":0.1,"input":0.4,"output":1.6,"context":1047576,"currency":"USD"},
     {"id":"gpt-4.1","patterns":["(?i)^gpt[_-]?4\\.1$"],"cacheHit":0.5,"input":2,"output":8,"context":1047576,"currency":"USD"},
     {"id":"gpt-4o-mini","patterns":["(?i)gpt[_-]?4o[_-]?mini"],"cacheHit":0.075,"input":0.15,"output":0.6,"context":128000,"currency":"USD"},

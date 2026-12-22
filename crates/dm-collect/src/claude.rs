@@ -1,4 +1,4 @@
-﻿use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::BufRead;
 use std::path::Path;
 
@@ -151,6 +151,7 @@ pub(super) fn resume(
     let track_chain_changes = !state.chain_links.is_empty();
     let mut changed_chain = HashSet::new();
     let mut dirty_windows = HashSet::new();
+    let mut batch_native = HashMap::<String, usize>::new();
     for_each_event(reader, EVENT_MARKERS, |event| {
         let kind = text(event, "type");
         let time = timestamp(&event["timestamp"]);
@@ -218,24 +219,81 @@ pub(super) fn resume(
             message,
             message_id.and_then(|id| state.windows.get(id)),
         );
-        let global_seq = parsed.next_record_seq();
-        if let Some(id) = message_id.filter(|_| text(message, "stop_reason").is_some()) {
-            let key = usage_key(
-                path.as_os_str().as_encoded_bytes(),
-                global_seq,
-                signature.as_ref(),
-                &record,
+        let has_stop = text(message, "stop_reason").is_some();
+        let (local_idx, updated) =
+            upsert_batch_record(parsed, &mut batch_native, signature, record, has_stop);
+        if updated && has_stop {
+            track_assistant_timing(
+                state,
+                path,
+                parsed,
+                local_idx,
+                message_id,
+                &mut dirty_windows,
             );
-            if state.track_timing(id, global_seq, key) {
-                dirty_windows.insert(id.to_owned());
-            }
         }
-        parsed.records.push((signature, record));
     })?;
     state.mark_chain_windows(&changed_chain, &mut dirty_windows);
     apply_dirty_windows(state, parsed, dirty_windows);
     state.prune();
     Ok(())
+}
+
+fn track_assistant_timing(
+    state: &mut State,
+    path: &Path,
+    parsed: &ParsedFile,
+    local_idx: usize,
+    message_id: Option<&str>,
+    dirty_windows: &mut HashSet<String>,
+) {
+    let Some(id) = message_id else {
+        return;
+    };
+    let global_seq = parsed.record_base_seq + local_idx;
+    let (stored_sig, stored_rec) = &parsed.records[local_idx];
+    let key = usage_key(
+        path.as_os_str().as_encoded_bytes(),
+        global_seq,
+        stored_sig.as_ref(),
+        stored_rec,
+    );
+    if state.track_timing(id, global_seq, key) {
+        dirty_windows.insert(id.to_owned());
+    }
+}
+
+fn upsert_batch_record(
+    parsed: &mut ParsedFile,
+    batch_native: &mut HashMap<String, usize>,
+    signature: Option<Signature>,
+    mut record: dm_core::Record,
+    has_stop: bool,
+) -> (usize, bool) {
+    if let Some(native) = record.native_id.as_deref()
+        && let Some(&existing_idx) = batch_native.get(native)
+    {
+        let prev = &parsed.records[existing_idx].1;
+        let should_upgrade = has_stop
+            || record.tokens.output >= prev.tokens.output
+            || record.tokens.total() > prev.tokens.total();
+        if should_upgrade {
+            if record.metadata.reasoning_effort.is_none() {
+                record
+                    .metadata
+                    .reasoning_effort
+                    .clone_from(&prev.metadata.reasoning_effort);
+            }
+            parsed.records[existing_idx].1 = record;
+        }
+        return (existing_idx, should_upgrade);
+    }
+    let idx = parsed.records.len();
+    if let Some(native) = record.native_id.as_deref() {
+        batch_native.insert(native.to_owned(), idx);
+    }
+    parsed.records.push((signature, record));
+    (idx, true)
 }
 
 fn apply_dirty_windows(state: &State, parsed: &mut ParsedFile, dirty_windows: HashSet<String>) {
@@ -727,6 +785,30 @@ mod tests {
         assert_eq!(session.updated_at, Some(400));
         assert_eq!(parsed.records[2].1.session.as_deref(), Some("own"));
         assert_eq!(parsed.records[3].1.session.as_deref(), Some("parent"));
+        Ok(())
+    }
+
+    #[test]
+    fn multi_block_streaming_keeps_final_stop_reason_tokens_and_timing() -> Result<()> {
+        let jsonl = r#"
+{"type":"user","uuid":"u1","timestamp":"2026-09-01T12:00:00Z"}
+{"type":"assistant","parentUuid":"u1","requestId":"req1","apiBlockIndex":0,"timestamp":"2026-09-01T12:00:00.400Z","thinkingDurationMs":150,"message":{"id":"msg1","stop_reason":null,"content":[{"type":"thinking"}],"usage":{"input_tokens":100,"output_tokens":5}}}
+{"type":"assistant","requestId":"req1","apiBlockIndex":1,"timestamp":"2026-09-01T12:00:01.000Z","message":{"id":"msg1","stop_reason":"end_turn","content":[{"type":"text"}],"usage":{"input_tokens":100,"output_tokens":500}}}
+"#;
+        let mut parsed = ParsedFile::default();
+        resume(
+            &mut jsonl.as_bytes(),
+            Path::new("project/session.jsonl"),
+            &mut parsed,
+            &mut ParserState::default(),
+        )?;
+        let [(sig, rec)] = parsed.records.as_slice() else {
+            panic!("expected one deduplicated assistant record");
+        };
+        assert_eq!(*sig, Some(Signature::Native("msg1|req1".to_owned())));
+        assert_eq!(rec.tokens.output, 500);
+        assert_eq!(rec.metadata.latency_ms, Some(1000));
+        assert_eq!(rec.metadata.first_token_ms, Some(250));
         Ok(())
     }
 }

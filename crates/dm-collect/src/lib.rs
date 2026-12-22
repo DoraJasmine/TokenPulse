@@ -371,9 +371,10 @@ impl Collector {
         let mut actions = Vec::new();
         let mut upserts = Vec::new();
         let mut removes = Vec::new();
+        let defer_races = targets.len() > 1;
         for (path, priority) in targets {
             let key = path.as_os_str().as_encoded_bytes();
-            let stamp = match self.source.stamp(&self.locations, &path, priority) {
+            let mut stamp = match self.source.stamp(&self.locations, &path, priority) {
                 Ok(stamp) => stamp,
                 Err(error)
                     if error
@@ -398,18 +399,25 @@ impl Collector {
             if unchanged {
                 continue;
             }
-            if let Some((action, slot)) = self.refresh_file(
+            match self.refresh_file_with_retry(
                 &prepared.parser,
                 &path,
                 key,
-                &stamp,
+                &mut stamp,
                 deps,
                 &scopes,
                 false,
                 false,
-            )? {
-                actions.push(action);
-                upserts.push((key.to_vec(), slot));
+            ) {
+                Ok(Some((action, slot))) => {
+                    actions.push(action);
+                    upserts.push((key.to_vec(), slot));
+                }
+                Ok(None) => {}
+                Err(error)
+                    if defer_races
+                        && error.to_string().contains("usage log changed during scan") => {}
+                Err(error) => return Err(error),
             }
         }
         if actions.is_empty() {
@@ -450,7 +458,7 @@ impl Collector {
         for path in paths {
             let key = path.as_os_str().as_encoded_bytes();
             let priority = self.slots.get(key).map_or(0, |slot| slot.priority);
-            let stamp = match self.source.stamp(&self.locations, path, priority) {
+            let mut stamp = match self.source.stamp(&self.locations, path, priority) {
                 Ok(stamp) => stamp,
                 Err(error)
                     if error
@@ -466,11 +474,11 @@ impl Collector {
                 Err(error) => return Err(error),
             };
             let deps = deps_hash(&stamp.dependencies);
-            if let Some((action, slot)) = self.refresh_file(
+            if let Some((action, slot)) = self.refresh_file_with_retry(
                 &prepared.parser,
                 path,
                 key,
-                &stamp,
+                &mut stamp,
                 deps,
                 &scopes,
                 false,

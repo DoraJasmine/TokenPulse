@@ -81,7 +81,13 @@ pub(super) fn read_db<T>(path: &Path, read: impl Fn(&mut Connection) -> Result<T
                 Path::new(&uri),
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
             );
-            if !is_open_or_lock_error(&immutable) {
+            // Fall through on any SQLite error (including DatabaseCorrupt / NotADatabase
+            // caused by a concurrent writer checkpointing during an unlocked immutable read).
+            if immutable
+                .as_ref()
+                .err()
+                .is_none_or(|err| err.downcast_ref::<rusqlite::Error>().is_none())
+            {
                 return immutable;
             }
         }
@@ -96,11 +102,20 @@ pub(super) fn read_db<T>(path: &Path, read: impl Fn(&mut Connection) -> Result<T
     let temp = tempfile::tempdir()?;
     let copy = temp.path().join("source.db");
     fs::copy(path, &copy)?;
-    for sidecar in [wal, shm] {
-        match fs::copy(sidecar(path), sidecar(&copy)) {
-            Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+    match fs::copy(wal(path), wal(&copy)) {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    // Copy `-shm` best-effort: on Windows, active writers may hold sharing locks on `-shm`,
+    // and SQLite safely rebuilds `-shm` from `-wal` when opening the private copy READ_WRITE.
+    if let Err(error) = fs::copy(shm(path), shm(&copy)) {
+        let ignorable = matches!(
+            error.kind(),
+            ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::WouldBlock
+        ) || cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33));
+        if !ignorable {
+            return Err(error.into());
         }
     }
     query(&copy, OpenFlags::SQLITE_OPEN_READ_WRITE)

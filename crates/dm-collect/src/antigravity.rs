@@ -1,4 +1,4 @@
-﻿use std::borrow::Cow;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -408,7 +408,7 @@ fn model_name(response: &str, display: &str) -> Option<ModelName> {
             .collect::<Vec<_>>()
             .join("-")
     };
-    let override_price = NAMED.captures(raw).and_then(|parts| {
+    let override_price = NAMED.captures(cleaned).and_then(|parts| {
         let outer = parts.get(1)?.as_str().trim();
         let inner = parts.get(2)?.as_str().trim();
         if KNOWN.is_match(outer) {
@@ -706,5 +706,20 @@ mod tests {
         assert!(!parsed.catalog.contains_key("shell"));
         assert!(parsed.catalog.contains_key("real"));
         Ok(())
+    }
+
+    #[test]
+    fn effort_suffix_in_display_does_not_clobber_specific_response_model() {
+        let opus = model_name("claude-opus-5-5", "Claude Opus (High)").expect("opus model");
+        assert_eq!(opus.price.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(opus.effort.as_deref(), Some("high"));
+
+        let helium = model_name("gemini-4-helium", "Gemini 4 (Thinking)").expect("helium model");
+        assert_eq!(helium.price.as_deref(), Some("gemini-4-helium"));
+        assert_eq!(helium.effort.as_deref(), Some("thinking"));
+
+        let mini = model_name("gpt-5.4-mini", "GPT 5.4 (Medium)").expect("mini model");
+        assert_eq!(mini.price.as_deref(), Some("gpt-5.4-mini"));
+        assert_eq!(mini.effort.as_deref(), Some("medium"));
     }
 }

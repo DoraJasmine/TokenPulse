@@ -187,23 +187,36 @@ fn aliases(config: &str) -> BTreeMap<String, Alias> {
     for line in config.lines().map(str::trim) {
         if line.starts_with('[') {
             name = line
-                .strip_prefix("[models.\"")
-                .and_then(|line| line.strip_suffix("\"]"));
+                .strip_prefix("[models.")
+                .and_then(|rest| rest.strip_suffix(']'))
+                .map(str::trim)
+                .map(|raw| {
+                    raw.strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .or_else(|| raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                        .unwrap_or(raw)
+                })
+                .filter(|raw| !raw.is_empty());
         } else if let Some((name, (key, value))) = name.zip(line.split_once('=')) {
             let key = key.trim();
             if matches!(key, "model" | "display_name") {
-                if let Some(value) = value
-                    .trim()
+                let raw = value.trim();
+                let parsed = raw
                     .strip_prefix('"')
                     .and_then(|value| value.split_once('"'))
-                {
+                    .or_else(|| {
+                        raw.strip_prefix('\'')
+                            .and_then(|value| value.split_once('\''))
+                    })
+                    .map(|(v, _)| v);
+                if let Some(value) = parsed {
                     let alias = aliases.entry(name.to_owned()).or_default();
                     let field = if key == "model" {
                         &mut alias.model
                     } else {
                         &mut alias.display
                     };
-                    *field = Some(value.0.to_owned());
+                    *field = Some(value.to_owned());
                 }
             }
         }
@@ -342,11 +355,22 @@ fn usage(
     reasoning_effort: Option<String>,
 ) -> (Option<Signature>, Record) {
     let usage = &event["usage"];
+    let cache_creation_short = usage.get("inputCacheCreationShort").map(super::integer);
+    let cache_creation_long = usage.get("inputCacheCreationLong").map(super::integer);
+    let raw_creation = count(usage, "inputCacheCreation");
+    let input_cache_creation = if raw_creation > 0 {
+        raw_creation
+    } else {
+        cache_creation_short
+            .unwrap_or(0)
+            .max(0)
+            .saturating_add(cache_creation_long.unwrap_or(0).max(0))
+    };
     let tokens = Tokens {
         input_other: count(usage, "inputOther"),
         output: count(usage, "output"),
         input_cache_read: count(usage, "inputCacheRead"),
-        input_cache_creation: count(usage, "inputCacheCreation"),
+        input_cache_creation,
     };
     let model = text(event, "model").unwrap_or("unknown");
     let time = count(event, "time");
@@ -366,8 +390,8 @@ fn usage(
             session: session.map(str::to_owned),
             native_id: None,
             tokens,
-            cache_creation_short: usage.get("inputCacheCreationShort").map(super::integer),
-            cache_creation_long: usage.get("inputCacheCreationLong").map(super::integer),
+            cache_creation_short,
+            cache_creation_long,
             requests: 1,
             metadata: RecordMetadata {
                 reasoning_effort,

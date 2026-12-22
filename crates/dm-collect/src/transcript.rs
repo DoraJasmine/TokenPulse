@@ -108,7 +108,7 @@ impl Log {
     pub fn matches_unchanged(&mut self, cursor: &Cursor, previous_size: u64) -> io::Result<bool> {
         Ok(matches!(self.format, Format::Jsonl | Format::ZstdFrames)
             && self.size == previous_size
-            && cursor.offset <= previous_size
+            && cursor.offset == previous_size
             && self.identity == cursor.file
             && fingerprint(&mut self.file, cursor.offset)? == cursor.fingerprint)
     }

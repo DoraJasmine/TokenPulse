@@ -91,7 +91,7 @@ impl Locations {
         self.homes
             .iter()
             .enumerate()
-            .filter(|(_, home)| path.starts_with(home))
+            .filter(|(_, home)| strip_prefix_case_aware(path, home).is_some())
             .max_by_key(|(_, home)| home.as_os_str().len())
             .and_then(|(index, _)| self.device_ids.get(index))
             .filter(|id| !id.is_empty())
@@ -278,28 +278,30 @@ impl Source {
             }
         }
         for (priority, home) in locations.homes.iter().enumerate() {
-            let Ok(relative) = path.strip_prefix(home) else {
+            let Some(relative) = strip_prefix_case_aware(path, home) else {
                 continue;
             };
             if matches!(self.parse, Parser::Kimi)
                 && path
                     .file_name()
                     .is_some_and(|name| name == "config.toml" || name == "workspaces.json")
-                && path.parent() == Some(home.as_path())
+                && relative.components().count() == 1
             {
                 return DirtyPath::RescanAll;
             }
-            if path.is_dir() {
-                if self.tracks_directory(home, relative) {
+            if path.is_dir() || (!path.exists() && path.extension().is_none()) {
+                if self.tracks_directory(home, &relative) {
                     return DirtyPath::RescanAll;
                 }
-                continue;
+                if path.is_dir() {
+                    continue;
+                }
             }
             match self.layout {
                 Layout::Transcripts(directories, matches) => {
                     for directory in directories {
                         let root = home.join(directory);
-                        if !path.starts_with(&root) {
+                        if strip_prefix_case_aware(path, &root).is_none() {
                             continue;
                         }
                         if path
@@ -747,14 +749,45 @@ fn classify_conversation_path(home: &Path, path: &Path) -> Option<PathBuf> {
         }
     }
     let brain_dir = home.join("brain");
-    if path.starts_with(&brain_dir)
-        && path
-            .file_name()
-            .is_some_and(|name| name == "transcript.jsonl")
-    {
-        return Some(path.to_path_buf());
+    if let Some(rel) = strip_prefix_case_aware(path, &brain_dir) {
+        let parts: Vec<_> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect();
+        if parts.len() == 4
+            && parts[1] == ".system_generated"
+            && parts[2] == "logs"
+            && parts[3] == "transcript.jsonl"
+        {
+            return Some(path.to_path_buf());
+        }
     }
     None
+}
+
+fn strip_prefix_case_aware(path: &Path, prefix: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = path.strip_prefix(prefix) {
+        return Some(rel.to_path_buf());
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let mut path_iter = path.components();
+        for prefix_comp in prefix.components() {
+            let path_comp = path_iter.next()?;
+            if !path_comp
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&prefix_comp.as_os_str().to_string_lossy())
+            {
+                return None;
+            }
+        }
+        Some(path_iter.as_path().to_path_buf())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        None
+    }
 }
 
 fn strip_sqlite_sidecar(path: &Path) -> PathBuf {
