@@ -212,7 +212,7 @@ export function ShellHeader({
                   <dd className="num text-right text-foreground">{fmtRelativeIso(meta?.scannedAt)}</dd>
                   <dt className="text-muted-foreground">{t("fx_rate")}</dt>
                   <dd className="num text-right text-foreground">
-                    1 USD = {(meta?.fxRate ?? 6.67).toFixed(2)} CNY
+                    1 USD = {(meta?.fxRate && meta.fxRate > 0 ? meta.fxRate : 6.67).toFixed(2)} CNY
                   </dd>
                 </dl>
 

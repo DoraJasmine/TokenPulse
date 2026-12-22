@@ -51,6 +51,7 @@ const STANDARD_RECORD_KEYS = new Set([
   "cacheSavedCny",
   "priceId",
   "costEstimated",
+  "unpricedRequests",
 ]);
 
 export function RequestDetailModal({

@@ -155,10 +155,41 @@ function buildThreadedSessionEntries(list: SessionListItem[]): ThreadedSessionEn
       roots.push(row);
     }
   }
-  return roots.map((row) => ({
-    row,
-    children: childrenByParent.get(keyOf(row)) ?? [],
-  }));
+
+  const visited = new Set<string>();
+  const collectDescendants = (parentKey: string): SessionListItem[] => {
+    const out: SessionListItem[] = [];
+    const stack = [...(childrenByParent.get(parentKey) ?? [])];
+    while (stack.length > 0) {
+      const child = stack.shift();
+      if (!child) continue;
+      const childKey = keyOf(child);
+      if (visited.has(childKey)) continue;
+      visited.add(childKey);
+      out.push(child);
+      const grandChildren = childrenByParent.get(childKey);
+      if (grandChildren?.length) {
+        stack.unshift(...grandChildren);
+      }
+    }
+    return out;
+  };
+
+  const entries: ThreadedSessionEntry[] = [];
+  for (const row of roots) {
+    const rootKey = keyOf(row);
+    if (visited.has(rootKey)) continue;
+    visited.add(rootKey);
+    entries.push({ row, children: collectDescendants(rootKey) });
+  }
+  // Surface any cycle-only components instead of silently dropping them.
+  for (const row of list) {
+    const k = keyOf(row);
+    if (visited.has(k)) continue;
+    visited.add(k);
+    entries.push({ row, children: collectDescendants(k) });
+  }
+  return entries;
 }
 
 const sessionsPageStore: {
@@ -554,7 +585,10 @@ export function SessionsPage({
       group.sessions.push(row);
       group.totalTokens += row.totalTokens;
       group.totalCostCny += row.costCny;
-      const ts = row.updatedAt ?? row.createdAt ?? 0;
+      const ts =
+        sortBy === "createdAt"
+          ? (row.createdAt ?? row.updatedAt ?? 0)
+          : (row.updatedAt ?? row.createdAt ?? 0);
       if (ts > group.latestAt) group.latestAt = ts;
     }
     return [...map.values()].sort((a, b) =>
@@ -625,7 +659,6 @@ export function SessionsPage({
 
   const enrichedDetail: SessionDetailTarget | null = useMemo(() => {
     if (!activeDetail) return null;
-    if (activeDetail.item) return activeDetail;
     const matched = items.find(
       (r) =>
         r.peerDevice === activeDetail.peerDevice &&
@@ -1241,37 +1274,35 @@ export function SessionsPage({
                         ) : null}
                       </div>
 
-                      {isOpen ? (
-                        <ul className="divide-y divide-border/50 border-t border-border/50 pl-3">
-                          {buildThreadedSessionEntries(group.sessions)
-                            .slice(0, groupVisibleCounts[group.key] ?? 50)
-                            .map((entry) =>
+                      {isOpen ? (() => {
+                        const threaded = buildThreadedSessionEntries(group.sessions);
+                        const visibleLimit = groupVisibleCounts[group.key] ?? 50;
+                        return (
+                          <ul className="divide-y divide-border/50 border-t border-border/50 pl-3">
+                            {threaded.slice(0, visibleLimit).map((entry) =>
                               renderSessionListItem(entry.row, true, {
                                 childSessions: entry.children,
                               }),
                             )}
-                          {group.sessions.length > (groupVisibleCounts[group.key] ?? 50) ? (
-                            <li className="px-4 py-2.5 text-center">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setGroupVisibleCounts((prev) => ({
-                                    ...prev,
-                                    [group.key]: (prev[group.key] ?? 50) + 100,
-                                  }))
-                                }
-                                className="num inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-                              >
-                                展开更多（还有{" "}
-                                {fmtInt(
-                                  group.sessions.length - (groupVisibleCounts[group.key] ?? 50),
-                                )}{" "}
-                                个会话）
-                              </button>
-                            </li>
-                          ) : null}
-                        </ul>
-                      ) : null}
+                            {threaded.length > visibleLimit ? (
+                              <li className="px-4 py-2.5 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setGroupVisibleCounts((prev) => ({
+                                      ...prev,
+                                      [group.key]: (prev[group.key] ?? 50) + 100,
+                                    }))
+                                  }
+                                  className="num inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-card px-3 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                                >
+                                  展开更多（还有 {fmtInt(threaded.length - visibleLimit)} 个会话）
+                                </button>
+                              </li>
+                            ) : null}
+                          </ul>
+                        );
+                      })() : null}
                     </li>
                   );
                 })}

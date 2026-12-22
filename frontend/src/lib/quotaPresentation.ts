@@ -477,9 +477,6 @@ export function groupQuotaConsumption(
     } else {
       grp.windows.push(item);
     }
-    const d = item.deltaPercent ?? -1;
-    if (d > grp.maxDelta) grp.maxDelta = d;
-    if ((item.deltaPercent ?? 0) > 0.05) grp.hasActivity = true;
   }
 
   const groups = [...map.values()]
@@ -490,8 +487,17 @@ export function groupQuotaConsumption(
       const visible = sorted.filter(
         (w) => isPrimaryQuotaWindow(w.window) || (w.deltaPercent ?? 0) > 0.05,
       );
+      let maxDelta = -1;
+      let hasActivity = false;
+      for (const w of sorted) {
+        const d = w.deltaPercent ?? -1;
+        if (d > maxDelta) maxDelta = d;
+        if ((w.deltaPercent ?? 0) > 0.05) hasActivity = true;
+      }
       return {
         ...grp,
+        maxDelta,
+        hasActivity,
         windows: visible.length > 0 ? visible : sorted,
       };
     })

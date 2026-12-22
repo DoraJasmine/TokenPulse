@@ -324,8 +324,8 @@ export function isQuotaCardHidden(hidden: readonly string[], provider: QuotaCard
 
 export function setQuotaCardVisible(
   hidden: readonly string[],
-  provider: ProviderQuota,
-  providers: readonly ProviderQuota[],
+  provider: QuotaCardIdentity,
+  providers: readonly QuotaCardIdentity[],
   visible: boolean,
 ): string[] {
   const next = new Set(hidden);
@@ -417,9 +417,15 @@ export function quotaMessage(code: string): string {
 
 export function quotaError(error: unknown, fallback: string): string {
   if (error instanceof Error) {
-    const code = /^API \d+:\s*([a-z0-9_]+)$/i.exec(error.message)?.[1];
-    if (code) return quotaMessage(code);
-    if (error.message.trim()) return error.message;
+    const msg = error.message.trim();
+    const apiMatch = /^API \d+:\s*([a-z0-9_]+)$/i.exec(msg)?.[1];
+    if (apiMatch) return quotaMessage(apiMatch);
+    if (Object.hasOwn(MESSAGES, msg) || /^http_\d+$/i.test(msg)) {
+      return quotaMessage(msg.toLowerCase());
+    }
+    const httpMatch = /^HTTP\s+(\d+)$/i.exec(msg)?.[1];
+    if (httpMatch) return quotaMessage(`http_${httpMatch}`);
+    if (msg) return msg;
   }
   return fallback;
 }

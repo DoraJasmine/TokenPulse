@@ -288,8 +288,8 @@ export function computeCardPaceMetrics(params: {
 }): PaceSummary {
   const { range, totals, daily, trend } = params;
   if (range === "today" && trend && trend.granularity === "1h") {
-    const nowHour = (params.now ?? new Date()).getHours() + 1;
-    const totalCount = Math.max(1, Math.min(24, trend.begunHours ?? nowHour));
+    const fallbackCount = trend.labels.length > 0 ? trend.labels.length : (params.now ?? new Date()).getHours() + 1;
+    const totalCount = Math.max(1, Math.min(24, trend.begunHours ?? fallbackCount));
     let activeCount = 0;
     for (let i = 0; i < totalCount; i++) {
       const sum = trend.byTool.reduce((acc, s) => acc + (s.values[i] ?? 0), 0);

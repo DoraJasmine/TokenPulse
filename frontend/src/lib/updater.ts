@@ -86,9 +86,18 @@ export function dismissUpdateVersion(version: string): void {
 }
 
 let cachedVersionInfo: VersionCheckInfo | null = null;
+let cachedUpdateJob: UpdateJobState | null = null;
 
 export function getCachedVersionCheck(): VersionCheckInfo | null {
   return cachedVersionInfo;
+}
+
+export function getCachedUpdateJob(): UpdateJobState | null {
+  return cachedUpdateJob;
+}
+
+export function setCachedUpdateJob(job: UpdateJobState | null): void {
+  cachedUpdateJob = job;
 }
 
 function broadcastUpdateInfo(info: VersionCheckInfo): void {

@@ -58,6 +58,7 @@ import { collectResetsAhead, formatCompactCountdown } from "../lib/visualStats";
 import {
   clampQuotaPercent,
   canonicalCardVisibilityKey,
+  setQuotaCardVisible,
   fetchQuota,
   fetchRemoteQuotaConfig,
   historicalCardKey,
@@ -965,23 +966,22 @@ function ProviderStatus({
   );
 }
 
-function useAccountsGridUnits(containerRef: React.RefObject<HTMLDivElement | null>): 2 | 4 | 6 | 8 {
+function useAccountsGridUnits(containerEl: HTMLDivElement | null): 2 | 4 | 6 | 8 {
   const [units, setUnits] = useState<2 | 4 | 6 | 8>(4);
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!containerEl || typeof ResizeObserver === "undefined") return;
     const sync = (width: number) => {
       const next = quotaGridUnitsForWidth(width);
       setUnits((prev) => (prev === next ? prev : next));
     };
-    sync(el.getBoundingClientRect().width);
+    sync(containerEl.getBoundingClientRect().width);
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width;
       if (typeof width === "number" && width > 0) sync(width);
     });
-    observer.observe(el);
+    observer.observe(containerEl);
     return () => observer.disconnect();
-  }, [containerRef]);
+  }, [containerEl]);
   return units;
 }
 
@@ -1148,8 +1148,8 @@ export function QuotaPage({ readOnly }: QuotaProps) {
     [primaryConfigured, visibleHistorical],
   );
 
-  const accountsContainerRef = useRef<HTMLDivElement>(null);
-  const accountsUnitsPerRow = useAccountsGridUnits(accountsContainerRef);
+  const [accountsContainerEl, setAccountsContainerEl] = useState<HTMLDivElement | null>(null);
+  const accountsUnitsPerRow = useAccountsGridUnits(accountsContainerEl);
 
   // Timeline strictly tracks active accounts — switched historical accounts never enter resets ahead.
   const resetsAheadItems = useMemo(
@@ -1548,7 +1548,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
         return (
           <div className="min-w-0 space-y-4 [container:quota/inline-size]">
             <div className={layoutClass}>
-              <div ref={accountsContainerRef} className="min-w-0 [container:accounts/inline-size]">
+              <div ref={setAccountsContainerEl} className="min-w-0 [container:accounts/inline-size]">
                 <div
                   className="tp-accounts-grid"
                   data-single-card={plannedGrid.items.length === 1 ? "true" : undefined}
@@ -1743,40 +1743,45 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
                 return (
                   <div
                     key={cardId}
-                    onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
-                    tabIndex={0}
-                  onKeyDown={activateQuotaCard}
-                  className={`-mx-2 grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 py-2.5 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                    className={`relative -mx-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 py-2.5 transition-colors ${
                       active ? "bg-primary/5" : "hover:bg-foreground/[0.035]"
                     }`}
                   >
-                    <div className="min-w-0">
+                    <button
+                      type="button"
+                      aria-expanded={active}
+                      aria-label={`查看 ${provider.label} 详情`}
+                      onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
+                      className="tp-quota-card-trigger absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    />
+                    <div className="pointer-events-none relative min-w-0">
                       <div className="flex min-w-0 flex-wrap items-center gap-[7px]">
                         <ProviderMark tool={provider.tool} size={15} />
                         <span className="truncate text-[12.5px] font-medium text-foreground">
                           {provider.label}
                         </span>
                         {devices.length > 1 ? <DeviceBadge provider={provider} /> : null}
-                        <HoverCard
-                          widthClassName="w-[260px] max-w-[90vw]"
-                          trigger={
-                            <span
-                              tabIndex={0}
-                              onClick={(e) => e.stopPropagation()}
-                              className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium focus-visible:ring-2 focus-visible:ring-primary/40 ${badgeTone}`}
-                            >
-                              {status.label}
-                            </span>
-                          }
-                          content={
-                            <div className="space-y-1 text-[11px]">
-                              <p className="font-semibold text-foreground">
-                                {provider.label} · {status.label}
-                              </p>
-                              <p className="leading-relaxed text-muted-foreground">{reasonHint}</p>
-                            </div>
-                          }
-                        />
+                        <span className="pointer-events-auto relative z-[1]">
+                          <HoverCard
+                            widthClassName="w-[260px] max-w-[90vw]"
+                            trigger={
+                              <span
+                                tabIndex={0}
+                                className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${badgeTone}`}
+                              >
+                                {status.label}
+                              </span>
+                            }
+                            content={
+                              <div className="space-y-1 text-[11px]">
+                                <p className="font-semibold text-foreground">
+                                  {provider.label} · {status.label}
+                                </p>
+                                <p className="leading-relaxed text-muted-foreground">{reasonHint}</p>
+                              </div>
+                            }
+                          />
+                        </span>
                       </div>
                       <p
                         className="t-caption mt-0.5 truncate pl-[22px]"
@@ -1785,16 +1790,16 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
                         {reasonHint}
                       </p>
                     </div>
-                    <div onClick={(e) => e.stopPropagation()}>
+                    <div className="relative z-[1]">
                       {showConfigure ? (
                         <Button
                           size="sm"
                           variant="surface"
                           onClick={() => {
-                          const config = document.getElementById("quota-config");
-                          config?.scrollIntoView({ behavior: "smooth", block: "start" });
-                          config?.querySelector<HTMLElement>("h2, button:not(:disabled), input:not(:disabled)")
-                            ?.focus({ preventScroll: true });
+                            const config = document.getElementById("quota-config");
+                            config?.scrollIntoView({ behavior: "smooth", block: "start" });
+                            config?.querySelector<HTMLElement>("h2, button:not(:disabled), input:not(:disabled)")
+                              ?.focus({ preventScroll: true });
                           }}
                         >
                           去配置
@@ -2331,8 +2336,13 @@ spellCheck={false}
                     tool,
                     accountKey: account.accountKey,
                   };
-                  const canonicalKey = canonicalCardVisibilityKey(identity);
-                  const keysToRemove = new Set(accountVisibilityKeys(identity));
+                  const ompSiblingIdentities = displayOmpAccounts.map((entry) => ({
+                    provider: entry.provider,
+                    tool:
+                      displayTools.find((t) => t.provider === entry.provider)?.tool ??
+                      entry.provider,
+                    accountKey: entry.accountKey,
+                  }));
                   const summaryText = ompReadingSummary(account.status, dateLabel(account.recordedAt));
                   return (
                     <div
@@ -2357,9 +2367,12 @@ spellCheck={false}
                         onCheckedChange={(checked) =>
                           void saveForTarget(
                             {
-                              hiddenQuotaCards: checked
-                                ? hiddenCards.filter((key) => !keysToRemove.has(key))
-                                : Array.from(new Set([...hiddenCards, canonicalKey])),
+                              hiddenQuotaCards: setQuotaCardVisible(
+                                hiddenCards,
+                                identity,
+                                ompSiblingIdentities,
+                                checked,
+                              ),
                             },
                             !isRemote,
                           )

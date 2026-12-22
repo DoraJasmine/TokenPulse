@@ -4,8 +4,10 @@ import {
   fetchVersionCheck,
   formatBytes,
   getAutoCheckUpdates,
+  getCachedUpdateJob,
   getCachedVersionCheck,
   setAutoCheckUpdates,
+  setCachedUpdateJob,
   startInAppUpdate,
   UPDATE_INFO_EVENT,
   type UpdateJobState,
@@ -23,7 +25,17 @@ function useUpdateController(initialInfo?: VersionCheckInfo | null) {
     () => initialInfo ?? getCachedVersionCheck(),
   );
   const [checking, setChecking] = useState(false);
-  const [job, setJob] = useState<UpdateJobState | null>(null);
+  const [job, setJobState] = useState<UpdateJobState | null>(() => getCachedUpdateJob());
+  const setJob = useCallback(
+    (next: UpdateJobState | null | ((prev: UpdateJobState | null) => UpdateJobState | null)) => {
+      setJobState((prev) => {
+        const resolved = typeof next === "function" ? next(prev) : next;
+        setCachedUpdateJob(resolved);
+        return resolved;
+      });
+    },
+    [],
+  );
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [cmdCopied, setCmdCopied] = useState(false);

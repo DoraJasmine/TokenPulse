@@ -568,6 +568,10 @@ export function useLiveEvents(): {
       next.addEventListener("hello", (event) => {
         setEventState("connected");
         applyRevision(event as MessageEvent<string>);
+        setHealth((prev) => {
+          if (prev.status !== "ready") refreshHealth();
+          return prev;
+        });
       });
       next.addEventListener("usage-updated", (event) => {
         requestActivity.noteUsageUpdate(Date.now());

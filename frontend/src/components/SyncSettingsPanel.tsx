@@ -169,8 +169,13 @@ function SyncCheckbox({
   label,
   checked,
   disabled,
-  onChange,
-}: ComponentPropsWithoutRef<"input"> & { label: string }) {
+  onCheckedChange,
+}: {
+  label: string;
+  checked?: boolean;
+  disabled?: boolean;
+  onCheckedChange?: (checked: boolean) => void;
+}) {
   return (
     <div className="flex items-center justify-between gap-3 py-0.5 text-xs">
       <span className="text-foreground/90">{label}</span>
@@ -179,9 +184,7 @@ function SyncCheckbox({
         disabled={disabled}
         aria-label={label}
         onCheckedChange={(next) => {
-          onChange?.({
-            target: { checked: next },
-          } as unknown as React.ChangeEvent<HTMLInputElement>);
+          onCheckedChange?.(next);
         }}
       />
     </div>
@@ -528,7 +531,7 @@ export function SyncSettingsPanel({
       {draft && saved && (
         <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); save(); }}>
           <fieldset disabled={locked} className="space-y-3">
-            <SyncCheckbox label="启用多设备同步" checked={draft.enabled} onChange={(e) => change({ enabled: e.target.checked })} />
+            <SyncCheckbox label="启用多设备同步" checked={draft.enabled} onCheckedChange={(checked) => change({ enabled: checked })} />
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="flex flex-col gap-1 text-xs">
                 <span>存储后端</span>
@@ -556,7 +559,7 @@ export function SyncSettingsPanel({
                 <SyncInput label="WebDAV 地址" placeholder="https://example.com/dav/" value={draft.webdav.url} onChange={(e) => change({ webdav: { ...draft.webdav, url: e.target.value } })} />
                 <SyncInput label="用户名" autoComplete="off" value={draft.webdav.username} onChange={(e) => change({ webdav: { ...draft.webdav, username: e.target.value } })} />
                 <SyncInput label="WebDAV 密码" type="password" placeholder={saved.webdav?.hasPassword ? "已设置，留空保留" : "未设置"} disabled={draft.webdav.clearPassword} value={draft.webdav.password} onChange={(e) => change({ webdav: { ...draft.webdav, password: e.target.value } })} />
-                {saved.webdav?.hasPassword && <SyncCheckbox label="保存时清除 WebDAV 密码" checked={draft.webdav.clearPassword} onChange={(e) => change({ webdav: { ...draft.webdav, password: "", clearPassword: e.target.checked } })} />}
+                {saved.webdav?.hasPassword && <SyncCheckbox label="保存时清除 WebDAV 密码" checked={draft.webdav.clearPassword} onCheckedChange={(checked) => change({ webdav: { ...draft.webdav, password: "", clearPassword: checked } })} />}
               </div>
             )}
             {draft.backend === "ssh" && (
@@ -694,10 +697,10 @@ export function SyncSettingsPanel({
                   />
                 </div>
                 {PRIVACY_SWITCHES.map(([key, label]) => (
-                  <SyncCheckbox key={key} label={label} checked={draft.privacy[key]} onChange={(e) => changePrivacy({ [key]: e.target.checked })} />
+                  <SyncCheckbox key={key} label={label} checked={draft.privacy[key]} onCheckedChange={(checked) => changePrivacy({ [key]: checked })} />
                 ))}
                 <SyncInput label="工作区加密口令" type="password" placeholder={saved.hasWorkspaceSecret ? "已设置，留空保留" : "未设置"} disabled={draft.clearWorkspaceSecret} value={draft.workspaceSecret} onChange={(e) => change({ workspaceSecret: e.target.value })} />
-                {saved.hasWorkspaceSecret && <SyncCheckbox label="保存时清除工作区口令" checked={draft.clearWorkspaceSecret} onChange={(e) => change({ workspaceSecret: "", clearWorkspaceSecret: e.target.checked })} />}
+                {saved.hasWorkspaceSecret && <SyncCheckbox label="保存时清除工作区口令" checked={draft.clearWorkspaceSecret} onCheckedChange={(checked) => change({ workspaceSecret: "", clearWorkspaceSecret: checked })} />}
               </div>
               <p className="t-caption">使用自动模式时，在各设备设置相同口令才能解密对端工作区。</p>
             </div>

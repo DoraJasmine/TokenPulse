@@ -711,7 +711,14 @@ export function PerformanceTrendChart({
                   fill="hsl(var(--muted-foreground))"
                   className="num"
                 >
-                  {granularity === "1h" && !labels[i]?.includes("-") ? `${i}时` : labels[i]}
+                  {(() => {
+                    const raw = labels[i] ?? "";
+                    if (granularity === "1h" && !raw.includes("-")) {
+                      const match = /^(\d{2}):00$/.exec(raw);
+                      if (match) return `${Number(match[1])}时`;
+                    }
+                    return raw;
+                  })()}
                 </text>
               ))}
             </svg>

@@ -1124,12 +1124,14 @@ export function RemoteNodePanel({
     setBusy(true);
     setNotice(null);
     try {
+      const preservedTarget = existingPeer?.sshTarget ?? existingPeer?.tunnel;
       const nextList = [
         ...status.peers.filter((p) => p.device !== device).map(serializePeerKeep),
         {
           device,
           baseUrl: normalizedUrl,
           token: token || undefined,
+          enabled: existingPeer ? existingPeer.enabled !== false : true,
           ...(isEditingTunnel && existingPeer?.tunnel
             ? {
                 sshTunnel: {
@@ -1138,6 +1140,17 @@ export function RemoteNodePanel({
                   user: existingPeer.tunnel.user,
                   identityFile: existingPeer.tunnel.identityFile,
                   remotePort: existingPeer.tunnel.remotePort,
+                },
+              }
+            : {}),
+          ...(preservedTarget
+            ? {
+                sshTarget: {
+                  host: preservedTarget.host,
+                  port: preservedTarget.port,
+                  user: preservedTarget.user,
+                  identityFile: preservedTarget.identityFile,
+                  remotePort: preservedTarget.remotePort,
                 },
               }
             : {}),

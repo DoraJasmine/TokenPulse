@@ -73,7 +73,10 @@ function SummaryStat({
     <div className="tp-summary-stat">
       <HoverCard
         trigger={
-          <div className="min-w-0 cursor-default">
+          <div
+            tabIndex={0}
+            className="min-w-0 cursor-default rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          >
             <dt className="t-caption">{label}</dt>
             <dd className="t-metric num mt-0.5 truncate text-foreground">
               {value}

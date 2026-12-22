@@ -142,7 +142,7 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
         style={{
           gridTemplateColumns: `26px repeat(${grid.cols}, minmax(0, 1fr))`,
         }}
-        role="grid"
+        role="group"
         aria-label={`近 ${grid.days} 天活动热力图`}
       >
         {grid.monthLabels.map((m) => (
