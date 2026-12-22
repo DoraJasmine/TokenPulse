@@ -111,11 +111,19 @@ export function CommandPalette({
         run: () => onNavigate("sessions"),
       },
       {
-        id: "nav-skills",
+        id: "nav-extensions-mcp",
         group: navGroup,
-        label: t("nav_extensions"),
+        label: `${t("nav_extensions")} · MCP`,
         hint: "/extensions",
-        keywords: "extensions skills local skills mcp 技能 本地",
+        keywords: "extensions mcp servers 拓展 扩展 服务器",
+        run: () => onNavigate("extensions", { extensionsSection: "mcp" }),
+      },
+      {
+        id: "nav-extensions-skills",
+        group: navGroup,
+        label: `${t("nav_extensions")} · Skills`,
+        hint: "/extensions?section=skills",
+        keywords: "extensions skills local skills 拓展 扩展 技能 本地",
         run: () => onNavigate("extensions", { extensionsSection: "skills" }),
       },
       {

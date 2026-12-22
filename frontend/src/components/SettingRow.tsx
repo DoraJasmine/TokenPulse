@@ -22,9 +22,9 @@ export function SettingRow({
 }: SettingRowProps) {
   return (
     <div
-      className={`flex flex-col gap-2.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-8 ${className}`}
+      className={`grid grid-cols-1 gap-2.5 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-x-6 ${className}`}
     >
-      <div className="min-w-0 max-w-[560px] space-y-0.5">
+      <div className="min-w-0 max-w-[52ch] space-y-0.5">
         {htmlFor ? (
           <label htmlFor={htmlFor} className="block text-[13px] font-medium leading-5 text-foreground">
             {title}
@@ -36,7 +36,7 @@ export function SettingRow({
           <p className="text-[12px] leading-[18px] text-muted-foreground">{description}</p>
         ) : null}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">{control}</div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-self-end">{control}</div>
     </div>
   );
 }

@@ -64,9 +64,7 @@ export function QuotaRemainingBar({
           className="tp-meter-luminous-fill"
           style={{
             transform: `scaleX(${Math.max(0, Math.min(1, remaining / 100))})`,
-            background: expired
-              ? semanticColor
-              : `linear-gradient(90deg, ${semanticColor}, color-mix(in srgb, ${semanticColor} 82%, hsl(var(--primary-foreground))))`,
+            backgroundColor: semanticColor,
           }}
         />
       </div>
@@ -74,7 +72,7 @@ export function QuotaRemainingBar({
         <span
           aria-hidden="true"
           title={`按时间均匀消耗，此刻应剩余 ${paceLeft.toFixed(1)}%`}
-          className="tp-meter-pace-diamond"
+          className="tp-meter-pace-tick"
           style={{ left: `${paceLeft}%` }}
         />
       ) : null}

@@ -19,6 +19,8 @@
   .t-label   { @apply text-xs font-medium text-foreground; }
   .t-strong  { @apply text-sm font-semibold text-foreground; }
   .t-metric  { font-size: 15px; line-height: 20px; font-weight: 600; letter-spacing: -0.01em; }
+  .t-detail-title { font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.015em; color: hsl(var(--foreground)); text-wrap: balance; }
+  .t-transcript { font-size: 13px; line-height: 22px; color: hsl(var(--foreground) / 0.92); }
   .t-display  { @apply text-[24px] leading-[1.15] font-semibold tracking-[-0.02em] text-foreground num; }
   /* 设置页字阶：分区标题 18px / 分组标题 13px 半黑 / 说明 12px 浅色（舒适行长） */
   .t-set-title { font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.012em; color: hsl(var(--foreground)); text-wrap: balance; }
@@ -243,14 +245,10 @@
   }
   .tp-meter-luminous {
     position: relative;
-    height: 6px;
+    height: 4px;
     width: 100%;
     border-radius: 9999px;
     background-color: hsl(var(--well-sub));
-    box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.16);
-  }
-  :root.light .tp-meter-luminous {
-    box-shadow: inset 0 1px 1.5px rgb(15 23 42 / 0.07);
   }
   .tp-meter-luminous-clip {
     position: absolute;
@@ -262,18 +260,16 @@
     height: 100%;
     border-radius: inherit;
     transform-origin: left center;
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.25);
-    transition: transform 240ms cubic-bezier(0.2, 0, 0, 1);
+    transition: transform 220ms cubic-bezier(0.2, 0, 0, 1);
   }
-  .tp-meter-pace-diamond {
+  .tp-meter-pace-tick {
     position: absolute;
     top: 50%;
-    width: 8px;
+    width: 1.5px;
     height: 8px;
-    transform: translate(-50%, -50%) rotate(45deg);
-    border-radius: 0.5px;
-    background-color: hsl(var(--well));
-    border: 1.5px solid hsl(var(--foreground) / 0.82);
+    transform: translate(-50%, -50%);
+    border-radius: 1px;
+    background-color: hsl(var(--foreground) / 0.72);
     pointer-events: none;
   }
   .tp-qnum {
@@ -1037,6 +1033,109 @@
   opacity: 0.72;
 }
 
+/* Quota account matrix: single L1 .tp-well with hairline-separated content-sized rows */
+.tp-account-matrix {
+  container: accounts / inline-size;
+  min-width: 0;
+}
+.tp-account-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px 16px;
+  padding: 15px 18px;
+  transition: background-color 120ms ease;
+}
+.tp-account-row[data-interactive="true"]:hover {
+  background-color: hsl(var(--foreground) / 0.028);
+}
+.tp-account-row[data-selected="true"] {
+  background-color: hsl(var(--accent) / 0.42);
+  box-shadow: inset 2px 0 0 hsl(var(--primary));
+}
+.tp-account-row:has(.tp-quota-card-trigger:focus-visible) {
+  box-shadow: inset 0 0 0 2px hsl(var(--primary) / 0.45);
+}
+.tp-account-metrics {
+  grid-column: 1 / -1;
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 14px 20px;
+}
+.tp-account-status {
+  justify-self: end;
+  display: grid;
+  grid-template-columns: auto 24px 20px;
+  align-items: center;
+  justify-content: end;
+  gap: 4px;
+}
+@container accounts (420px <= width < 720px) {
+  .tp-account-metrics[data-cols="2"],
+  .tp-account-metrics[data-cols="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container accounts (720px <= width < 1080px) {
+  .tp-account-row {
+    grid-template-columns: 188px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px 18px;
+  }
+  .tp-account-metrics {
+    grid-column: auto;
+  }
+  .tp-account-metrics[data-cols="2"],
+  .tp-account-metrics[data-cols="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container accounts (width >= 1080px) {
+  .tp-account-row {
+    grid-template-columns: 216px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px 24px;
+  }
+  .tp-account-metrics {
+    grid-column: auto;
+  }
+  .tp-account-metrics[data-cols="2"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tp-account-metrics[data-cols="4"] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .tp-account-metric-cell + .tp-account-metric-cell {
+    padding-left: 16px;
+    border-left: 1px solid hsl(var(--border) / 0.45);
+  }
+  .tp-account-family-divider {
+    padding-left: 16px;
+    border-left: 1px solid hsl(var(--border) / 0.65);
+  }
+}
+
+/* Session detail calm reading layout */
+.tp-session-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+  width: 100%;
+  max-width: 780px;
+  margin-inline: auto;
+}
+@media (min-width: 1080px) {
+  .tp-session-detail-grid[data-toc="true"] {
+    grid-template-columns: minmax(0, 760px) 224px;
+    column-gap: 32px;
+    max-width: 1016px;
+  }
+}
+
 /* Unit-based quota account grid: 2 / 4 / 6 / 8 units across strictly disjoint container widths */
 .tp-quota-workspace {
   display: grid;
@@ -1545,7 +1644,7 @@
   height: clamp(168px, 24cqi, 264px);
 }
 .tp-qtrend-empty {
-  min-height: 200px;
+  min-height: 96px;
 }
 @container qdetail (width < 520px) {
   .tp-qdetail-kpis {
@@ -1620,8 +1719,8 @@
 }
 
 /* ---------------------------------------------------------------------------
- * 设置页骨架：内容列固定舒适阅读宽度（≤ 880px）。页面自带分区导航时，
- * 宽屏下「导航 + 内容」作为一个整体居中（类似系统设置），窄屏下导航收为单行。
+ * 设置页骨架：像系统设置一样使用紧凑舒适的阅读列（≤ 720px），避免超宽拉伸沙漠。
+ * 页面自带分区导航时宽屏下「176px 导航 + 32px 间隙 + 720px 内容」整体居中。
  * 每个分组是一个 .tp-well，内部只用透明行与细分隔线。
  * ------------------------------------------------------------------------- */
 .tp-settings {
@@ -1632,7 +1731,7 @@
   flex-direction: column;
   gap: 16px;
   width: 100%;
-  max-width: 1000px;
+  max-width: 720px;
   margin-inline: auto;
 }
 .tp-settings-content {
@@ -1647,7 +1746,7 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px 24px;
-  padding: 4px 0;
+  padding: 2px 0 4px;
 }
 .tp-set-card-head {
   display: flex;
@@ -1655,18 +1754,18 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px 16px;
-  padding: 14px 16px 2px;
+  padding: 16px 18px 10px;
 }
 .tp-set-card-body {
   min-width: 0;
-  padding: 0 16px 4px;
+  padding: 0 18px 6px;
 }
 .tp-set-card-body[data-headless="true"] {
-  padding-top: 4px;
+  padding-top: 6px;
 }
 .tp-set-card-flush {
   min-width: 0;
-  margin-top: 12px;
+  margin-top: 10px;
   border-top: 1px solid hsl(var(--border) / 0.6);
   overflow: hidden;
   border-bottom-left-radius: var(--radius);
@@ -1711,12 +1810,12 @@
   outline: 2px solid hsl(var(--ring));
   outline-offset: -2px;
 }
-@container settings (min-width: 960px) {
+@container settings (min-width: 920px) {
   .tp-settings-frame[data-nav="true"] {
     display: grid;
-    grid-template-columns: 184px minmax(0, 1000px);
-    column-gap: 36px;
-    max-width: 1220px;
+    grid-template-columns: 176px minmax(0, 720px);
+    column-gap: 32px;
+    max-width: 928px;
     align-items: start;
   }
   .tp-settings-nav {
@@ -1731,7 +1830,7 @@
     overflow: visible;
   }
 }
-@container settings (width < 960px) {
+@container settings (width < 920px) {
   .tp-settings-nav {
     padding-bottom: 12px;
     border-bottom: 1px solid hsl(var(--border) / 0.6);

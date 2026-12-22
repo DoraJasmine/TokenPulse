@@ -290,6 +290,7 @@ export interface SessionListItem {
   unpricedRequests?: number;
   primaryModel: string | null;
   parentSessionId?: string | null;
+  parentTitle?: string | null;
   sessionOrigin?: string | null;
   threadSource?: string | null;
   subsessionCount?: number;

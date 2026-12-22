@@ -9,7 +9,7 @@
 | 用量 | `/usage` | `/` 打开用量页；时间和筛选参数见下文 |
 | 额度 | `/quota` | 查看可见设备的官方额度；「配置设备」选择的是配置目标 |
 | 会话 | `/sessions`、`/sessions/{tool}/{id}` | 详情的两个路径段分别编码；`scope` 区分会话来源，`peerDevice` 指定对端 |
-| 扩展中心（本地 Skills） | `/extensions` | 默认只读浏览本地 Skills；`/skills` 兼容指向 Skills，`/mcp`、`/tools` 保留旧路由解析 |
+| 拓展 | `/extensions`、`/extensions?section=skills` | 默认 MCP 服务器；`/mcp`、`/tools` 对应 MCP，`/skills` 对应 Skills |
 | 设置 | `/settings`、`/settings?section=…` | 默认 `general`；`/sync` 对应 `section=sync`；未知分区回到通用设置 |
 
 [服务端路由](../crates/dm-server/src/routes.rs)为这些入口返回 `index.html`，不是 HTTP 重定向。[路由解析与序列化](../frontend/src/lib/routing.ts)和 [App.tsx](../frontend/src/App.tsx) 决定选中的页面，并用 `history.replaceState` 规范化地址。增加入口时，还要覆盖直接访问、刷新、从兼容地址进入和复制链接后重新打开四条路径。
@@ -92,16 +92,17 @@
 
 [会话详情](../frontend/src/components/SessionDetailView.tsx)按需加载正文，支持加载更早消息、按用户提问跳转和对当前可见消息搜索。`GET /api/sessions` 有索引项，不保证 `GET /api/sessions/preview` 有可读正文。原生预览不可用且来源为本机时，服务端可尝试关联桌面宿主的只读预览。归档、恢复、永久删除和空工作区清理限可写的本机 Kimi Code 会话；清理操作提交 `force=false`。具体流程见[会话管理](./sessions.md)。
 
-### 扩展中心
+### 拓展（只读）
 
-[ExtensionsPage.tsx](../frontend/src/pages/ExtensionsPage.tsx) 按设备、工具和作用域展示 MCP 与 Skills。`GET /api/extensions` 返回本机清单及 `authorizedProjects`。先判定设备是否可写，再看条目权限；两类扩展的项目级规则不同。
+[ExtensionsPage.tsx](../frontend/src/pages/ExtensionsPage.tsx) 按设备、工具和作用域**只读展示** MCP 与 Skills，界面不提供启停开关、新增、编辑、导入、同步分发、删除或连通性探测操作，也不会修改本地工具配置或技能目录。`GET /api/extensions` 返回本机清单及 `authorizedProjects`。
 
-| 操作 | 适用范围与实现 |
+| 视图 | 说明与边界 |
 |---|---|
-| MCP 新增、编辑、切换、删除 | 本机可写全局配置，以及授权项目的 Claude Code `.mcp.json`、Cursor `.cursor/mcp.json`、Codex `.codex/config.toml`。项目操作传递 `scope=project` 和 `projectPath`；[mcp.rs](../crates/dm-server/src/extensions/mcp.rs) 解析目标文件并在修改既有配置前备份。 |
-| MCP 探测 | [health.rs](../crates/dm-server/src/extensions/health.rs) 读取本机配置进行 JSON-RPC 握手。HTTP/SSE 会访问配置的地址，stdio 会启动配置的命令，执行前应确认配置可信。 |
-| Skills 管理 | 支持新建、编辑、目录导入、跨工具复制分发与删除。本机项目级技能、符号链接发现的只读条目及对端条目不能直接改写；查看 [skills.rs](../crates/dm-server/src/extensions/skills.rs) 的发现与安全复制规则。 |
-| 同步清单 | 可对比脱敏 MCP 配置，在本机补齐密钥后导入；清单不等于对端完整配置或 Skill 目录备份。对端清单与 WSL 清单不是写入目标。 |
+| MCP 配置矩阵 | 跨工具只读展示全局与项目级 MCP 服务器分布、传输协议、命令/端点、环境变量/请求头键名（不含密钥明文）及启用状态；点击条目可打开只读详情面板。 |
+| Skills 矩阵与预览 | 跨 `.agents` 共享库、各工具目录、项目级目录以及插件/技能包/斜杠命令只读展示已发现技能；点击条目可在只读弹窗中查看或复制 `SKILL.md` 内容。 |
+| 同步清单 | 只读展示对端同步的 `.mcp-skills.json` 脱敏元数据，不提供写入或导入本机的按钮。 |
+
+（后端扩展管理接口仍保留于 [mcp.rs](../crates/dm-server/src/extensions/mcp.rs)、[skills.rs](../crates/dm-server/src/extensions/skills.rs) 与 [health.rs](../crates/dm-server/src/extensions/health.rs)，仅供兼容接口与既有服务端测试使用。）
 
 ## 5. 设置、桌面与 CLI
 

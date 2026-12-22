@@ -84,27 +84,27 @@ export function PlanTierBadge({
   responsiveCompact?: boolean;
 }) {
   if (!planType || !planType.trim()) return null;
-  const { label, toneClass } = resolvePlanBadgeStyle(tool, planType);
+  const { label } = resolvePlanBadgeStyle(tool, planType);
   const shortLabel = formatCompactPlanLabel(label);
 
   if (responsiveCompact && shortLabel !== label) {
     return (
       <span
-        title={`当前账户会员等级：${label}`}
-        className={`inline-flex h-4 shrink-0 items-center rounded-full border px-1.5 text-[10px] font-semibold leading-[14px] tracking-tight ${toneClass}`}
+        title={`套餐：${label}`}
+        className="inline-flex h-[18px] max-w-[140px] shrink-0 items-center truncate rounded bg-foreground/[0.06] px-1.5 text-[10.5px] font-medium leading-none text-muted-foreground"
       >
-        <span className="[@container_acard_(max-width:360px)]:hidden">{label}</span>
-        <span className="hidden [@container_acard_(max-width:360px)]:inline">{shortLabel}</span>
+        <span className="truncate [@container_acard_(max-width:480px)]:hidden">{label}</span>
+        <span className="hidden [@container_acard_(max-width:480px)]:inline">{shortLabel}</span>
       </span>
     );
   }
 
   return (
     <span
-      title={`当前账户会员等级：${label}`}
-      className={`inline-flex h-4 items-center rounded-full border px-1.5 text-[10px] font-semibold leading-[14px] tracking-tight ${
+      title={`套餐：${label}`}
+      className={`inline-flex h-[18px] items-center rounded bg-foreground/[0.06] px-1.5 text-[10.5px] font-medium leading-none text-muted-foreground ${
         compact ? "min-w-0 max-w-full truncate" : "shrink-0"
-      } ${toneClass}`}
+      }`}
     >
       <span className={compact ? "truncate" : undefined}>{compact ? shortLabel : label}</span>
     </span>

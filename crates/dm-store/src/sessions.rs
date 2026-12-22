@@ -138,6 +138,7 @@ pub struct SessionListItem {
     pub host_session_id: Option<String>,
     pub takeover_linked: bool,
     pub subsession_count: usize,
+    pub parent_title: Option<String>,
 }
 
 /// Paginated session index result.
@@ -471,6 +472,7 @@ impl Reader {
             host_links::enrich_native_items(&connection, &mut native, has_link_archived)?;
         }
         populate_subsession_counts(&connection, &mut items, filter, table, has_links)?;
+        populate_parent_titles(&connection, &mut items, table, has_links)?;
         Ok(SessionListPage {
             items,
             total,
@@ -549,6 +551,7 @@ fn query_native_session_page(
                 host_session_id: None,
                 takeover_linked: false,
                 subsession_count: 0,
+                parent_title: None,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -1130,6 +1133,159 @@ fn populate_subsession_counts(
             children.extend(extra.iter().cloned());
         }
         item.subsession_count = children.len();
+    }
+    Ok(())
+}
+
+type NativeTitleMap = HashMap<(String, Vec<u8>, String), String>;
+type LinkTitleMap = HashMap<(String, String), String>;
+
+fn collect_native_parent_titles(
+    connection: &rusqlite::Connection,
+    table: &str,
+    batch: &[String],
+    placeholders: &str,
+    native_titles: &mut NativeTitleMap,
+    link_titles: &mut LinkTitleMap,
+) -> Result<()> {
+    let native_sql = format!(
+        "SELECT s.tool, s.scope, s.session_id, s.title
+         FROM {table} s
+         WHERE s.session_id IN ({placeholders})
+           AND s.title IS NOT NULL
+           AND TRIM(s.title) != ''"
+    );
+    let mut stmt = connection.prepare_cached(&native_sql)?;
+    let rows = stmt.query_map(params_from_iter(batch.iter().map(String::as_str)), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (tool_id, scope, sid, title) = row?;
+        let trimmed = title.trim();
+        if !trimmed.is_empty() {
+            if !host_links::is_wsl_unc_scope(&scope) {
+                link_titles
+                    .entry((tool_id.clone(), sid.clone()))
+                    .or_insert_with(|| trimmed.to_owned());
+            }
+            native_titles.insert((tool_id, scope, sid), trimmed.to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn collect_link_parent_titles(
+    connection: &rusqlite::Connection,
+    batch: &[String],
+    placeholders: &str,
+    link_titles: &mut LinkTitleMap,
+) -> Result<()> {
+    let link_sql = format!(
+        "SELECT l.tool, l.acp_session_id, l.host_session_id, l.title
+         FROM session_links l
+         WHERE (l.acp_session_id IN ({placeholders}) OR l.host_session_id IN ({placeholders}))
+           AND l.title IS NOT NULL
+           AND TRIM(l.title) != ''"
+    );
+    let doubled = batch.iter().chain(batch.iter()).map(String::as_str);
+    let mut lstmt = connection.prepare_cached(&link_sql)?;
+    let lrows = lstmt.query_map(params_from_iter(doubled), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in lrows {
+        let (tool_id, acp_id, host_id, title) = row?;
+        let trimmed = title.trim();
+        if !trimmed.is_empty() {
+            link_titles
+                .entry((tool_id.clone(), acp_id))
+                .or_insert_with(|| trimmed.to_owned());
+            link_titles
+                .entry((tool_id, host_id))
+                .or_insert_with(|| trimmed.to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn populate_parent_titles(
+    connection: &rusqlite::Connection,
+    items: &mut [SessionListItem],
+    table: &str,
+    has_links: bool,
+) -> Result<()> {
+    let parent_ids: Vec<String> = items
+        .iter()
+        .filter_map(|item| {
+            let pid = item.session.relation.parent_session_id.as_deref()?.trim();
+            if pid.is_empty() || pid == item.session.key.id {
+                return None;
+            }
+            Some(pid.to_owned())
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if parent_ids.is_empty() {
+        return Ok(());
+    }
+
+    let mut native_titles: NativeTitleMap = HashMap::new();
+    let mut link_titles: LinkTitleMap = HashMap::new();
+    for batch in parent_ids.chunks(SESSION_BATCH) {
+        let placeholders = vec!["?"; batch.len()].join(",");
+        collect_native_parent_titles(
+            connection,
+            table,
+            batch,
+            &placeholders,
+            &mut native_titles,
+            &mut link_titles,
+        )?;
+        if has_links {
+            collect_link_parent_titles(connection, batch, &placeholders, &mut link_titles)?;
+        }
+    }
+
+    for item in items {
+        let Some(pid) = item
+            .session
+            .relation
+            .parent_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && *id != item.session.key.id)
+        else {
+            continue;
+        };
+        let tool_id = item.tool.id().to_owned();
+        item.parent_title = if item.host_only {
+            link_titles.get(&(tool_id, pid.to_owned())).cloned()
+        } else {
+            native_titles
+                .get(&(
+                    tool_id.clone(),
+                    item.session.key.scope.clone(),
+                    pid.to_owned(),
+                ))
+                .cloned()
+                .or_else(|| {
+                    if has_links && !host_links::is_wsl_unc_scope(&item.session.key.scope) {
+                        link_titles.get(&(tool_id, pid.to_owned())).cloned()
+                    } else {
+                        None
+                    }
+                })
+        };
     }
     Ok(())
 }

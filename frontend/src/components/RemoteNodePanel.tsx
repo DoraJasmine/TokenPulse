@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson } from "../lib/api";
+import { Button } from "./Button";
 import { SingleSelect } from "./FilterDropdown";
+import { SegmentedTabs } from "./SegmentedControl";
 import { Switch } from "./Switch";
 import {
   IconCheck,
@@ -1499,8 +1501,8 @@ export function RemoteNodePanel({
           <div>
             <div className="flex items-center gap-2">
               <h2 className="t-set-group">远程设备</h2>
-              <span className="num rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
-                已配置 {peers.length} 台 · 已启用 {enabledPeers.length} 台 · 在线 {onlineCount} 台
+              <span className="t-caption num">
+                已配置 {peers.length} · 已启用 {enabledPeers.length} · 在线 {onlineCount}
               </span>
             </div>
             <p className="t-set-desc mt-0.5">
@@ -2884,28 +2886,16 @@ aria-label="远程节点访问令牌（Token）"
             </p>
             {!readOnly ? (
               <div className="mt-3 flex flex-wrap justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openAddComposer("ssh")}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
-                >
+                <Button variant="primary" size="lg" onClick={() => openAddComposer("ssh")}>
                   <IconPlus size={13} />
-                  <span>SSH 一键部署并连接</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openAddComposer("pair")}
-                  className="tp-tool-btn tp-tool-btn-surface h-8 px-3 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                >
+                  <span>SSH 部署并连接</span>
+                </Button>
+                <Button variant="surface" size="lg" onClick={() => openAddComposer("pair")}>
                   粘贴配对码
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openAddComposer("manual")}
-                  className="tp-tool-btn tp-tool-btn-surface h-8 px-3 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                >
+                </Button>
+                <Button variant="surface" size="lg" onClick={() => openAddComposer("manual")}>
                   手动填写
-                </button>
+                </Button>
               </div>
             ) : null}
           </div>
@@ -2933,23 +2923,21 @@ aria-label="远程节点访问令牌（Token）"
       ) : null}
 
       {/* Card 2: Expose THIS machine as a read-only node */}
-      <section className="tp-well p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
+      <section className="tp-well p-4 sm:px-[18px]">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 max-w-[52ch]">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="t-set-group">共享本机给其他设备</h2>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                  status?.running
-                    ? "bg-success/15 text-success"
-                    : "bg-secondary text-muted-foreground"
-                }`}
-              >
-                {status?.running ? `运行中 · ${status.listenAddr}` : "已关闭"}
+              <h2 className="t-set-group">本机只读服务</h2>
+              <span className="num inline-flex items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground">
+                <span
+                  aria-hidden="true"
+                  className={`tp-dot ${status?.running ? "tp-dot-success" : "tp-dot-muted"}`}
+                />
+                <span>{status?.running ? `运行中 · ${status.listenAddr}` : "已关闭"}</span>
               </span>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              仅当你希望<strong>其他设备</strong>来查看<strong>这台电脑</strong>的实时额度与只读会话时才需要开启；如果只是本机去连接 WSL 或服务器，保持关闭即可。
+              仅在需要其他设备只读查看本机实时额度与会话时开启；本机仅连接 WSL 或服务器时保持关闭即可。
             </p>
           </div>
           <Switch
@@ -2976,46 +2964,34 @@ aria-label="远程节点访问令牌（Token）"
         ) : null}
 
         {shareEnabled || status?.running ? (
-          <div className="mt-4 space-y-4 border-t border-border/60 pt-4">
-            <div className="space-y-2">
-              <span className="block text-xs font-medium text-foreground">监听范围</span>
-              <div className="flex flex-wrap gap-2">
-                {(
-                  [
-                    { id: "loopback", label: "仅本机 / WSL 转发 (127.0.0.1)", host: "127.0.0.1" },
-                    { id: "lan", label: "局域网 / Tailscale (0.0.0.0)", host: "0.0.0.0" },
-                    { id: "custom", label: "自定义监听 IP", host: bindHost },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-aria-pressed={listenMode === opt.id}
-                    type="button"
-                    disabled={readOnly || busy}
-                    onClick={() => {
-                      setListenMode(opt.id);
-                      if (opt.id !== "custom") setBindHost(opt.host);
-                    }}
-                    className={`h-8 rounded-md border px-3 text-xs font-medium transition-colors ${
-                      listenMode === opt.id
-                        ? "border-primary bg-primary/10 text-primary"
-                        : "border-border/80 bg-background text-muted-foreground hover:bg-secondary hover:text-foreground"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+          <div className="mt-4 space-y-4 border-t border-border/50 pt-4">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-x-6">
+              <span className="text-[13px] font-medium text-foreground">监听范围</span>
+              <SegmentedTabs<ListenMode>
+                ariaLabel="监听范围"
+                value={listenMode}
+                onChange={(next) => {
+                  if (readOnly || busy) return;
+                  setListenMode(next);
+                  if (next === "loopback") setBindHost("127.0.0.1");
+                  else if (next === "lan") setBindHost("0.0.0.0");
+                }}
+                options={[
+                  { value: "loopback", label: "本机 / WSL" },
+                  { value: "lan", label: "局域网 / Tailscale" },
+                  { value: "custom", label: "自定义 IP" },
+                ]}
+              />
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {listenMode === "custom" ? (
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] font-medium text-muted-foreground">监听地址</span>
+                <label className="flex flex-col gap-1 sm:col-span-2">
+                  <span className="text-[11.5px] font-medium text-muted-foreground">监听地址</span>
                   <input
                     type="text"
-spellCheck={false}
-autoComplete="off"
+                    spellCheck={false}
+                    autoComplete="off"
                     disabled={readOnly || busy}
                     value={bindHost}
                     onChange={(e) => setBindHost(e.target.value)}
@@ -3025,74 +3001,71 @@ autoComplete="off"
                 </label>
               ) : null}
               <label className="flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-muted-foreground">监听端口（推荐 3849）</span>
+                <span className="text-[11.5px] font-medium text-muted-foreground">监听端口（推荐 3849）</span>
                 <input
                   type="number"
-spellCheck={false}
-autoComplete="off"
+                  spellCheck={false}
+                  autoComplete="off"
                   min={0}
                   max={65535}
                   disabled={readOnly || busy}
-id="remote-listen-port"
+                  id="remote-listen-port"
                   value={portInput}
                   onChange={(e) => setPortInput(e.target.value)}
-                  className={`${inputClass} font-mono`}
+                  className={`${inputClass} num font-mono`}
                 />
               </label>
-              <label className={`flex flex-col gap-1 ${listenMode === "custom" ? "" : "sm:col-span-2"}`}>
-                <span className="text-[11px] font-medium text-muted-foreground">
-                  外部访问地址（可选，写入配对码供其他设备直连）
+              <label className="flex flex-col gap-1">
+                <span className="text-[11.5px] font-medium text-muted-foreground">
+                  外部访问地址（可选，写入配对码）
                 </span>
                 <input
                   type="text"
-spellCheck={false}
-autoComplete="off"
+                  spellCheck={false}
+                  autoComplete="off"
                   disabled={readOnly || busy}
                   value={advertiseUrl}
                   onChange={(e) => setAdvertiseUrl(e.target.value)}
-                  placeholder="例如：http://100.x.y.z:3849（留空默认使用本机监听地址）"
+                  placeholder="http://100.x.y.z:3849"
                   className={`${inputClass} font-mono`}
                 />
               </label>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <Button
+                variant="primary"
+                size="lg"
                 disabled={readOnly || busy}
                 onClick={() => void handleSaveNode(true)}
-                className="h-8 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
               >
-                ① 保存并启动本机服务
-              </button>
-              <button
-                type="button"
+                保存并启动
+              </Button>
+              <Button
+                variant="surface"
+                size="lg"
                 disabled={readOnly || busy}
                 onClick={() => void handleRotateToken()}
-                className="tp-tool-btn tp-tool-btn-surface h-8 px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
               >
-                {status?.hasToken ? "② 轮换配对令牌（吊销旧令牌）" : "② 生成配对令牌"}
-              </button>
+                {status?.hasToken ? "轮换配对令牌" : "生成配对令牌"}
+              </Button>
             </div>
 
             {revealedToken ? (
-              <div className="space-y-2 border-t border-border/60 pt-3">
+              <div className="space-y-2 border-t border-border/50 pt-3">
                 <div aria-live="polite" className="text-xs font-medium text-warning">
-                  ③ 配对凭证已生成（仅本次显示，刷新页面后隐藏）
+                  配对凭证 · 仅本次可见
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <code className="min-w-0 flex-1 break-all font-mono text-[11px] text-foreground">
                     {revealedToken}
                   </code>
-                  <button
-                    type="button"
-                    onClick={handleCopyPairCode}
-                    className="h-8 shrink-0 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
-                  >
-                    {tokenCopied === "pair" ? "✓ 已复制配对码" : "一键复制配对码"}
-                  </button>
-                  <button
-                    type="button"
+                  <Button variant="primary" size="lg" onClick={handleCopyPairCode}>
+                    {tokenCopied === "pair" ? "已复制配对码" : "复制配对码"}
+                  </Button>
+                  <Button
+                    variant="surface"
+                    size="lg"
                     onClick={async () => {
                       try {
                         await navigator.clipboard.writeText(revealedToken);
@@ -3102,27 +3075,23 @@ autoComplete="off"
                         setNotice({ kind: "error", text: "复制令牌失败，请手动选中复制" });
                       }
                     }}
-                    className="tp-tool-btn tp-tool-btn-surface h-8 shrink-0 px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   >
-                    {tokenCopied === "token" ? "✓ 已复制" : "仅复制令牌"}
-                  </button>
+                    {tokenCopied === "token" ? "已复制" : "仅复制令牌"}
+                  </Button>
                 </div>
-                <button type="button" className="text-xs text-primary" onClick={() => setRevealedToken(null)}>
-                  隐藏并清除令牌
+                <button
+                  type="button"
+                  className="rounded text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                  onClick={() => setRevealedToken(null)}
+                >
+                  隐藏并清除
                 </button>
-                <p className="text-[11px] text-muted-foreground">
-                  推荐点击「一键复制配对码」，直接粘贴到另一台设备的「添加远程设备 → 粘贴配对码」中即可完成配对。
-                </p>
               </div>
             ) : status?.hasToken ? (
-              <p className="text-[11px] text-muted-foreground">
-                本机已配置访问令牌（出于安全不回显明文）；如需将本机配对到新设备，点击「轮换配对令牌」即可生成新的配对码。
+              <p className="text-[11.5px] text-muted-foreground">
+                已配置访问令牌（出于安全不回显明文）；配对新设备时点击「轮换配对令牌」生成新的配对码。
               </p>
             ) : null}
-
-            <div className="border-t border-border/60 pt-3 text-[11px] text-muted-foreground">
-              安全保障：独立监听端口、常量时间令牌校验、严格只读 GET 白名单（仅开放会话预览、实时额度与脱敏扩展清单，无任何远程写接口）。
-            </div>
           </div>
         ) : null}
       </section>

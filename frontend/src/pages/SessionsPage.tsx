@@ -783,29 +783,11 @@ export function SessionsPage({
       );
   }, [items, sortBy, order, hierarchyFilter]);
 
-  // First parent with sub-sessions auto-expands so sub-agents are immediately visible.
-  const firstParentWithSubsKey = useMemo(() => {
-    const entries =
-      viewMode === "project"
-        ? projectGroups.flatMap((g) => g.entries)
-        : timeEntries;
-    const hit = entries.find(
-      (e) => e.children.length > 0 || (e.row.subsessionCount ?? 0) > 0,
-    );
-    return hit ? sessionRowKey(hit.row) : null;
-  }, [viewMode, projectGroups, timeEntries]);
-
-  // Resolve currently selected session for the right Quick-Preview panel.
+  // Resolve currently selected session for the right Quick-Preview panel (default: none selected).
   const selectedSession = useMemo<SessionListItem | null>(() => {
-    if (selectedRowKey) {
-      const exact = allKnownItems.find((row) => sessionRowKey(row) === selectedRowKey);
-      if (exact) return exact;
-    }
-    if (viewMode === "project") {
-      return projectGroups[0]?.entries[0]?.row ?? null;
-    }
-    return timeEntries[0]?.row ?? null;
-  }, [selectedRowKey, allKnownItems, viewMode, projectGroups, timeEntries]);
+    if (!selectedRowKey) return null;
+    return allKnownItems.find((row) => sessionRowKey(row) === selectedRowKey) ?? null;
+  }, [selectedRowKey, allKnownItems]);
 
   // Children of the selected session (for the right Quick-Preview panel).
   const selectedChildren = useMemo(() => {
@@ -841,7 +823,7 @@ export function SessionsPage({
     childCacheVersion,
   ]);
 
-  // Keep expanded parent branches hydrated on initial auto-expand and after live revision invalidation.
+  // Keep expanded parent branches hydrated after live revision invalidation.
   useEffect(() => {
     const entries =
       viewMode === "project"
@@ -851,11 +833,7 @@ export function SessionsPage({
       const rowKey = sessionRowKey(entry.row);
       const expected = entry.row.subsessionCount ?? 0;
       if (expected <= entry.children.length) continue;
-      const open =
-        rowKey in toggledParents
-          ? Boolean(toggledParents[rowKey])
-          : rowKey === firstParentWithSubsKey;
-      if (!open) continue;
+      if (!toggledParents[rowKey]) continue;
       const pKey = `${entry.row.peerDevice ?? "local"}:${entry.row.sessionId}`;
       if (!fetchedChildrenMap[pKey] && !loadingChildrenMap[pKey] && !childrenErrorMap[pKey]) {
         loadMissingChildren(entry.row);
@@ -866,7 +844,6 @@ export function SessionsPage({
     projectGroups,
     timeEntries,
     toggledParents,
-    firstParentWithSubsKey,
     fetchedChildrenMap,
     loadingChildrenMap,
     childrenErrorMap,
@@ -965,10 +942,7 @@ export function SessionsPage({
   const isParentExpanded = (rowKey: string, hasChildren: boolean, hasInlineChildren: boolean) => {
     if (!hasChildren) return false;
     if (rowKey in toggledParents) return Boolean(toggledParents[rowKey]);
-    return (
-      rowKey === firstParentWithSubsKey ||
-      (hasInlineChildren && (statusFilter === "archived" || debouncedSearch.trim().length > 0))
-    );
+    return hasInlineChildren && (statusFilter === "archived" || debouncedSearch.trim().length > 0);
   };
 
   const toggleParent = (row: SessionListItem, rowKey: string, currentlyExpanded: boolean) => {
@@ -1252,11 +1226,38 @@ export function SessionsPage({
                 ) : (
                   <span>· 宿主会话</span>
                 )}
-                {row.parentSessionId && !hideWorkspace ? (
-                  <span className="font-mono text-[10.5px] opacity-80">
-                    · 父 {shortSessionId(row.parentSessionId)}
-                  </span>
-                ) : null}
+                {row.parentSessionId ? (() => {
+                  const parentLookup = bySessionId.get(
+                    `${row.peerDevice ?? "local"}:${row.parentSessionId}`,
+                  );
+                  const parentName =
+                    row.parentTitle || parentLookup?.title || shortSessionId(row.parentSessionId);
+                  const parentShort = shortSessionId(row.parentSessionId);
+                  return (
+                    <button
+                      type="button"
+                      title={`点击定位父会话：${parentName} (${parentShort})`}
+                      onClick={() => {
+                        if (parentLookup) {
+                          handleSelectRow(parentLookup);
+                        } else {
+                          onOpenDetail({
+                            tool: row.tool,
+                            sessionId: row.parentSessionId!,
+                            peerDevice: row.peerDevice || undefined,
+                          });
+                        }
+                      }}
+                      className="pointer-events-auto relative z-[1] inline-flex max-w-[260px] items-center gap-1 rounded px-1.5 py-[1px] text-[10.5px] font-medium text-primary/90 transition-colors hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                    >
+                      <span className="shrink-0 opacity-75">↳ 所属</span>
+                      <span className="truncate">{parentName}</span>
+                      {parentName !== parentShort ? (
+                        <span className="shrink-0 font-mono text-[10px] opacity-70">{parentShort}</span>
+                      ) : null}
+                    </button>
+                  );
+                })() : null}
                 {hasSubs ? (
                   <button
                     type="button"
@@ -1617,14 +1618,11 @@ export function SessionsPage({
           role="status"
           aria-busy="true"
           aria-label="正在加载会话历史"
-          className="grid grid-cols-1 items-start gap-[18px] xl:grid-cols-[minmax(0,1.5fr)_396px]"
+          className="tp-well space-y-2 p-4"
         >
-          <div className="tp-well space-y-2 p-4">
-            {Array.from({ length: 7 }).map((_, i) => (
-              <div key={i} className="skeleton h-12 w-full rounded-lg" />
-            ))}
-          </div>
-          <div className="skeleton h-[380px] w-full rounded-[var(--radius)]" />
+          {Array.from({ length: 7 }).map((_, i) => (
+            <div key={i} className="skeleton h-12 w-full rounded-lg" />
+          ))}
         </div>
       ) : null}
 
@@ -1660,9 +1658,13 @@ export function SessionsPage({
         </section>
       ) : null}
 
-      {/* Direction A Main Two-Column Workspace */}
+      {/* Direction A Main Workspace (full width until a row is clicked) */}
       {!loading && hasVisibleList ? (
-        <div className="grid grid-cols-1 items-start gap-[18px] xl:grid-cols-[minmax(0,1.5fr)_396px]">
+        <div
+          className={`grid grid-cols-1 items-start gap-[18px] ${
+            selectedSession ? "xl:grid-cols-[minmax(0,1.5fr)_396px]" : ""
+          }`}
+        >
           {/* Left: Airy Linear-Grade List + Sub-Session Tree */}
           <div className="flex min-w-0 flex-col gap-3.5">
             {viewMode === "project" ? (
@@ -1731,7 +1733,13 @@ export function SessionsPage({
                               }
                               className="num rounded text-[11.5px] font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                             >
-                              展开更多（剩余 {fmtInt(remainingEntries)} 个主会话）
+                              展开更多（剩余 {fmtInt(remainingEntries)}{" "}
+                              {hierarchyFilter === "sub-only"
+                                ? "个子代理会话"
+                                : hierarchyFilter === "with-subs"
+                                  ? "个含子会话"
+                                  : "个主会话"}
+                              ）
                             </button>
                           </div>
                         ) : null}
@@ -1819,12 +1827,22 @@ export function SessionsPage({
                     </span>
                   ) : null}
                 </span>
-                <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                  {shortSessionId(selectedSession.sessionId)} ·{" "}
-                  {selectedSession.peerDevice ||
-                    selectedSession.deviceLabel ||
-                    (selectedSession.isLocal === false ? "WSL" : "本机")}
-                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {shortSessionId(selectedSession.sessionId)} ·{" "}
+                    {selectedSession.peerDevice ||
+                      selectedSession.deviceLabel ||
+                      (selectedSession.isLocal === false ? "WSL" : "本机")}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="关闭速览面板"
+                    onClick={() => setSelectedRowKey(null)}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                  >
+                    <IconClose size={12} />
+                  </button>
+                </div>
               </div>
 
               {/* Parent Session Jump Banner (when inspecting a sub-session/sub-agent) */}
@@ -1847,7 +1865,13 @@ export function SessionsPage({
                   <span className="flex min-w-0 items-center gap-1.5">
                     <IconGitBranch size={11} className="shrink-0" />
                     <span className="truncate font-medium">
-                      父会话：{selectedParent?.title || shortSessionId(selectedSession.parentSessionId)}
+                      所属主会话：
+                      {selectedSession.parentTitle ||
+                        selectedParent?.title ||
+                        shortSessionId(selectedSession.parentSessionId)}
+                    </span>
+                    <span className="shrink-0 font-mono text-[10px] opacity-75">
+                      {shortSessionId(selectedSession.parentSessionId)}
                     </span>
                   </span>
                   <span className="shrink-0 font-mono text-[10px] opacity-85">跳转 →</span>

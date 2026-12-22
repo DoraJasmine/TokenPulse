@@ -41,12 +41,14 @@ export function QuotaDetails({
   initialWindowKind,
   onWindowChange,
   onClose,
+  embedded = false,
 }: {
   data: QuotaSnapshot;
   provider: ProviderQuota;
   initialWindowKind?: string | null;
   onWindowChange?: (windowKind: string | null) => void;
   onClose: () => void;
+  embedded?: boolean;
 }) {
   useEffect(() => trackQuotaSamplesMount(), []);
 
@@ -108,7 +110,11 @@ export function QuotaDetails({
   return (
     <section
       id="quota-account-details"
-      className="tp-well tp-qdetail p-4"
+      className={
+        embedded
+          ? "tp-qdetail border-t border-border/50 px-5 py-4"
+          : "tp-well tp-qdetail p-4"
+      }
       aria-label={`${provider.label}额度变化趋势`}
     >
       {/* One toolbar row: identity on the left, every view control + collapse on the right. */}

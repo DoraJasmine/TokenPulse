@@ -2677,12 +2677,10 @@ fn list_sessions_reports_subsession_counts_and_filters_by_parent_session_id() ->
     )?;
     assert_eq!(children.total, 2);
     assert_eq!(children.items.len(), 2);
-    assert!(
-        children
-            .items
-            .iter()
-            .all(|c| c.session.relation.parent_session_id.as_deref() == Some("parent-1"))
-    );
+    assert!(children.items.iter().all(|c| {
+        c.session.relation.parent_session_id.as_deref() == Some("parent-1")
+            && c.parent_title.as_deref() == Some("Main task")
+    }));
     Ok(())
 }
 

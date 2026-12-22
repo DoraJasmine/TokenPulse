@@ -577,6 +577,7 @@ fn host_only_row_to_item(
             host_session_id: Some(host_session_id),
             takeover_linked,
             subsession_count: 0,
+            parent_title: None,
         }),
     )))
 }

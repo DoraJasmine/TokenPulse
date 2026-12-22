@@ -32,8 +32,8 @@ export function QuotaTrend({
 
   if (points.length === 0) {
     return (
-      <div className="tp-qtrend-empty grid place-items-center px-6 text-center text-xs text-muted-foreground">
-        所选 {rangeText(hours)} 内暂无额度采样点。后台每分钟自动采样，也可点击页面右上角「刷新额度」立即记录一点。
+      <div className="tp-qtrend-empty grid min-h-[96px] place-items-center px-6 py-4 text-center text-xs text-muted-foreground">
+        该 {rangeText(hours)} 内暂无采样点；上方数值来自最近一次采集，不按 0 绘制。
       </div>
     );
   }

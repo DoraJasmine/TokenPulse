@@ -1533,16 +1533,15 @@ export function SettingsPage({
                 onOutdatedCountChange={setOutdatedRemoteCount}
               />
 
-              {/* Direction A: Quiet inline security boundary strip */}
+              {/* Quiet inline security boundary strip */}
               <div
                 aria-label="本机安全边界"
-                className="flex flex-wrap items-center justify-between gap-2 px-1 pt-1 text-[11px] text-muted-foreground"
+                className="flex flex-wrap items-center justify-between gap-2 px-1 pt-0.5 text-[11px] text-muted-foreground"
               >
-                <span className="inline-flex items-center gap-1.5 text-success">
-                  <IconShieldCheck size={13} className="shrink-0" />
+                <span className="inline-flex items-center gap-1.5">
+                  <IconShieldCheck size={13} className="shrink-0 text-success" />
                   <span>仅 127.0.0.1 回环监听 · 写接口同源校验 · 密钥永不回显 · 会话脱敏不落库</span>
                 </span>
-                <span>{SECURITY_ITEMS.length} 项本地安全策略强制生效</span>
               </div>
             </>
           ) : null}

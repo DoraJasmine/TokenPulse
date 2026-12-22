@@ -124,7 +124,7 @@ fi
 | `POST /api/sessions/kimi/delete` | `{workspaceId?, sessionId, status?, confirm:true}` → `{ok, workspaceId, sessionId, deleted:true}`；`status` 仅为查找顺序提示 |
 | `POST /api/sessions/kimi/delete-workspace` | `{workspaceId, force?, confirm:true}` → `{ok, workspaceId, deleted:true}`；`force` 不能跳过两侧的会话目录检查，仅影响活动目录的其他残留项 |
 
-`items[]` 包含标识 `tool, toolLabel, sessionId, sessionScope, kimiWorkspaceId`，来源和展示字段 `isLocal, device, deviceLabel, workspaceKey, workspaceName, title, createdAt, updatedAt, archived`，计量 `requests, totalTokens, inputOther, output, inputCacheRead, inputCacheCreation, cacheHitRate, costCny, unpricedRequests, primaryModel`，关系 `parentSessionId, sessionOrigin, threadSource, subsessionCount, hostLinked, hostOnly, hostSessionId, takeoverLinked`。不含正文或 `lastPrompt`。
+`items[]` 包含标识 `tool, toolLabel, sessionId, sessionScope, kimiWorkspaceId`，来源和展示字段 `isLocal, device, deviceLabel, workspaceKey, workspaceName, title, createdAt, updatedAt, archived`，计量 `requests, totalTokens, inputOther, output, inputCacheRead, inputCacheCreation, cacheHitRate, costCny, unpricedRequests, primaryModel`，关系 `parentSessionId, parentTitle, sessionOrigin, threadSource, subsessionCount, hostLinked, hostOnly, hostSessionId, takeoverLinked`。不含正文或 `lastPrompt`。
 
 列表或预览校验错误为 `400 invalid_tool`、`missing_session_id`、`invalid_session_scope`，读取失败为 `500 usage_unavailable`。正常空态看 `available`、`reason` 及 `messageCount`。文件操作另有 `400 confirmation_required`、`invalid_workspace`、`invalid_session`、`path_escape`、`symlink_rejected`，`404 not_found`，`409 exists`、`not_empty`，`500 io_error`。仅将明确选中的本机 Kimi 行提交给写接口；操作结果与索引刷新分开确认。
 

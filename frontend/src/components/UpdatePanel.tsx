@@ -270,27 +270,23 @@ export function UpdatePanel({
   const currentVer = info?.currentVersion || getDesktopVersion();
 
   return (
-    <div className={compact ? "space-y-3.5" : "space-y-4 p-4"}>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3.5">
+    <div className={compact ? "space-y-3" : "space-y-4 p-4"}>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-2">
-            <h2 className="text-[13px] font-semibold text-foreground">软件更新</h2>
-            {!compact ? (
-              <span className="num rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-                当前 v{currentVer}
-              </span>
-            ) : null}
+            <span className="num font-mono text-[11.5px] font-medium text-foreground">
+              当前版本 v{currentVer}
+            </span>
           </div>
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
+          <p className="text-[11.5px] leading-relaxed text-muted-foreground">
             自动检测 GitHub Releases，SHA-256 校验保护，支持软件内一键升级
           </p>
         </div>
-        <button
-          type="button"
+        <Button
+          variant="primary"
+          size="lg"
           disabled={checking || isUpdating}
           onClick={() => void checkNow()}
-          data-variant="primary"
-          className="tp-tool-btn inline-flex h-8 shrink-0 items-center gap-1.5 px-3.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-45"
         >
           {checking ? (
             <IconRefresh size={13} className="icon-spin" />
@@ -298,7 +294,7 @@ export function UpdatePanel({
             <IconDownload size={13} />
           )}
           <span>{checking ? "检查中…" : "检查更新"}</span>
-        </button>
+        </Button>
       </div>
 
       <div className="flex items-center justify-between gap-4">
