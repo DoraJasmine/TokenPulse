@@ -376,6 +376,7 @@ pub struct Reader {
     has_time_index: bool,
     has_credits: bool,
     has_device: bool,
+    has_session_identity: bool,
     has_rollups: bool,
     has_rollup_speed: bool,
     has_rollup_ttft: bool,
@@ -888,6 +889,7 @@ impl Reader {
                 )?,
             has_credits: names.contains("credits"),
             has_device: names.contains("device"),
+            has_session_identity: names.contains("session_id") && names.contains("session_scope"),
             has_rollups,
             has_rollup_speed: has_rollups && has_rollup_speed(connection)?,
             has_rollup_ttft: has_rollups
@@ -1002,7 +1004,8 @@ impl Reader {
         pricer: &mut Pricer<'_>,
         target: &mut UsageTarget<'_>,
     ) -> Result<()> {
-        let (day_clause, day_values) = filter.sql_without_time("model_resolved");
+        let (day_clause, day_values) =
+            filter.sql_without_time("model_resolved", self.has_device, self.has_session_identity);
         let speed_cols = if self.has_rollup_speed {
             "speed_output, speed_duration_ms"
         } else {
@@ -1084,7 +1087,8 @@ impl Reader {
         pricer: &mut Pricer<'_>,
         target: &mut UsageTarget<'_>,
     ) -> Result<()> {
-        let (mut clause, mut values) = filter.sql("model_resolved");
+        let (mut clause, mut values) =
+            filter.sql("model_resolved", self.has_device, self.has_session_identity);
         if let Some(days) = only_days {
             let placeholders = vec!["?"; days.len()].join(",");
             let _ = write!(clause, " AND day IN ({placeholders})");
@@ -1148,11 +1152,17 @@ impl Reader {
             return Ok(BTreeMap::new());
         }
         let connection = self.connection()?;
-        let (clause, values) = filter.sql("model_resolved");
+        let (clause, values) =
+            filter.sql("model_resolved", self.has_device, self.has_session_identity);
+        let session_expr = if self.has_session_identity {
+            "COALESCE(NULLIF(session_id, ''), NULLIF(session, ''))"
+        } else {
+            "NULLIF(session, '')"
+        };
         let mut stmt = connection.prepare_cached(&format!(
-            "SELECT tool, COUNT(DISTINCT COALESCE(NULLIF(session_id, ''), NULLIF(session, '')))
+            "SELECT tool, COUNT(DISTINCT {session_expr})
              FROM usage_records {clause}
-               AND COALESCE(NULLIF(session_id, ''), NULLIF(session, '')) IS NOT NULL
+               AND {session_expr} IS NOT NULL
              GROUP BY tool"
         ))?;
         let mut rows = stmt.query(params_from_iter(values))?;
@@ -1230,7 +1240,8 @@ impl Reader {
             return Ok(Vec::new());
         }
         let connection = self.connection()?;
-        let (clause, values) = filter.sql("model_resolved");
+        let (clause, values) =
+            filter.sql("model_resolved", self.has_device, self.has_session_identity);
         let credits = if self.has_credits { "credits" } else { "0.0" };
         let timing = if self.has_timing {
             "latency_ms, first_token_ms, duration_ms, est_req"
@@ -1296,7 +1307,8 @@ impl Reader {
             return Ok(Vec::new());
         }
         let connection = self.connection()?;
-        let (mut clause, mut values) = filter.sql("model_resolved");
+        let (mut clause, mut values) =
+            filter.sql("model_resolved", self.has_device, self.has_session_identity);
         if let Some(day) = min_day {
             if clause.is_empty() {
                 clause.push_str(" WHERE day >= ?");
@@ -1367,7 +1379,8 @@ impl Reader {
             return Ok(());
         }
         let connection = self.connection()?;
-        let (clause, values) = filter.sql("model_resolved");
+        let (clause, values) =
+            filter.sql("model_resolved", self.has_device, self.has_session_identity);
         let credits = if self.has_credits { "credits" } else { "0.0" };
         // Pricing only needs the resolved model, timing and token fields. Borrow
         // the day directly from SQLite rather than allocating it per request.
@@ -1439,7 +1452,8 @@ impl Reader {
     ) -> Result<Page> {
         let mut connection = self.connection()?;
         let snapshot = connection.transaction()?;
-        let (mut clause, mut values) = filter.sql("model_resolved");
+        let (mut clause, mut values) =
+            filter.sql("model_resolved", self.has_device, self.has_session_identity);
         let count_clause_len = clause.len();
         let count_params_len = values.len();
         let offset = match position {
@@ -1528,6 +1542,11 @@ impl Reader {
         if filter.empty {
             return Ok(Vec::new());
         }
+        if !filter.local_device.is_empty()
+            && !filter.local_device.iter().any(|device| device == "local")
+        {
+            return Ok(Vec::new());
+        }
         let connection = self.connection()?;
         if !connection.table_exists(None, "event_counts")? {
             return Ok(Vec::new());
@@ -1538,6 +1557,12 @@ impl Reader {
             let placeholders = vec!["?"; filter.tool.len()].join(",");
             clauses.push(format!("tool IN ({placeholders})"));
             values.extend(filter.tool.iter().cloned().map(Value::from));
+        }
+        for (device, tool) in &filter.excluded_device_tools {
+            if device == "local" {
+                clauses.push("tool != ?".to_owned());
+                values.push(Value::from(tool.clone()));
+            }
         }
         if let Some(start) = &filter.start {
             clauses.push("day >= ?".to_owned());
@@ -1852,26 +1877,54 @@ impl Filter {
             && self.end.is_none()
     }
 
-    fn sql_without_time(&self, resolved_column: &str) -> (String, Vec<Value>) {
+    fn sql_without_time(
+        &self,
+        resolved_column: &str,
+        has_device: bool,
+        has_session_identity: bool,
+    ) -> (String, Vec<Value>) {
         let (mut clause, mut values) = self.sql_common(resolved_column);
-        if !self.local_device.is_empty() {
-            let placeholders = vec!["?"; self.local_device.len()].join(",");
-            let _ = write!(clause, " AND COALESCE(device, 'local') IN ({placeholders})");
-            values.extend(self.local_device.iter().cloned().map(Value::from));
-        }
-        for (device, tool) in &self.excluded_device_tools {
-            clause.push_str(" AND NOT (COALESCE(device, 'local') = ? AND tool = ?)");
-            values.push(Value::from(device.clone()));
-            values.push(Value::from(tool.clone()));
+        if has_device {
+            if !self.local_device.is_empty() {
+                let placeholders = vec!["?"; self.local_device.len()].join(",");
+                let _ = write!(clause, " AND COALESCE(device, 'local') IN ({placeholders})");
+                values.extend(self.local_device.iter().cloned().map(Value::from));
+            }
+            for (device, tool) in &self.excluded_device_tools {
+                clause.push_str(" AND NOT (COALESCE(device, 'local') = ? AND tool = ?)");
+                values.push(Value::from(device.clone()));
+                values.push(Value::from(tool.clone()));
+            }
+        } else {
+            if !self.local_device.is_empty()
+                && !self.local_device.iter().any(|device| device == "local")
+            {
+                clause.push_str(" AND 0");
+            }
+            for (device, tool) in &self.excluded_device_tools {
+                if device == "local" {
+                    clause.push_str(" AND tool != ?");
+                    values.push(Value::from(tool.clone()));
+                }
+            }
         }
         if let Some(session) = &self.session {
-            clause.push_str(" AND (session_id = ? OR session = ?)");
-            values.push(Value::from(session.clone()));
-            values.push(Value::from(session.clone()));
+            if has_session_identity {
+                clause.push_str(" AND (session_id = ? OR session = ?)");
+                values.push(Value::from(session.clone()));
+                values.push(Value::from(session.clone()));
+            } else {
+                clause.push_str(" AND session = ?");
+                values.push(Value::from(session.clone()));
+            }
         }
         if let Some(scope) = &self.session_scope {
-            clause.push_str(" AND session_scope = ?");
-            values.push(Value::from(scope.clone()));
+            if has_session_identity {
+                clause.push_str(" AND session_scope = ?");
+                values.push(Value::from(scope.clone()));
+            } else {
+                clause.push_str(" AND 0");
+            }
         }
         (clause, values)
     }
@@ -1930,8 +1983,14 @@ impl Filter {
         (clause, values)
     }
 
-    fn sql(&self, resolved_column: &str) -> (String, Vec<Value>) {
-        let (mut clause, mut values) = self.sql_without_time(resolved_column);
+    fn sql(
+        &self,
+        resolved_column: &str,
+        has_device: bool,
+        has_session_identity: bool,
+    ) -> (String, Vec<Value>) {
+        let (mut clause, mut values) =
+            self.sql_without_time(resolved_column, has_device, has_session_identity);
         for (predicate, value) in [
             (" AND time >= ?", self.from.map(Value::from)),
             (" AND time < ?", self.to.map(Value::from)),

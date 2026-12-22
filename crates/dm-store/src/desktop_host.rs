@@ -332,12 +332,6 @@ fn ingest_session_json_item<S: std::hash::BuildHasher>(
     let Some(host_session_id) = non_empty_str(item.get("id")) else {
         return;
     };
-    let Some(agent_id) = non_empty_str(item.get("agentId")) else {
-        return;
-    };
-    let Some(tool) = map_agent_id_to_tool(&agent_id) else {
-        return;
-    };
     let title = non_empty_str(item.get("title")).filter(|t| is_meaningful_title(t));
     let project_path = non_empty_str(item.get("projectPath"));
     let parent_host_session_id = non_empty_str(item.get("parentId"));
@@ -358,6 +352,13 @@ fn ingest_session_json_item<S: std::hash::BuildHasher>(
         archived,
     };
     host_meta.insert(host_session_id.clone(), meta);
+
+    let Some(agent_id) = non_empty_str(item.get("agentId")) else {
+        return;
+    };
+    let Some(tool) = map_agent_id_to_tool(&agent_id) else {
+        return;
+    };
 
     let Some(raw_acp_id) = non_empty_str(item.get("acpSessionId")) else {
         return;
@@ -425,6 +426,13 @@ fn ingest_threads_table<S: std::hash::BuildHasher>(
             let parsed = session_json
                 .as_deref()
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+            let meta = merge_thread_meta(
+                host_meta.get(&host_session_id).cloned().unwrap_or_default(),
+                parsed.as_ref(),
+                updated_col,
+            );
+            host_meta.insert(host_session_id.clone(), meta.clone());
+
             let agent_id = agent_col.filter(|s| !s.trim().is_empty()).or_else(|| {
                 parsed
                     .as_ref()
@@ -442,12 +450,6 @@ fn ingest_threads_table<S: std::hash::BuildHasher>(
                 continue;
             };
             let acp_session_id = resolve_native_session_id(tool, &acp_raw, omp_handles);
-            let meta = merge_thread_meta(
-                host_meta.get(&host_session_id).cloned().unwrap_or_default(),
-                parsed.as_ref(),
-                updated_col,
-            );
-            host_meta.insert(host_session_id.clone(), meta.clone());
 
             let key = (
                 host_session_id.clone(),
@@ -458,6 +460,30 @@ fn ingest_threads_table<S: std::hash::BuildHasher>(
                 .entry(key)
                 .and_modify(|existing| {
                     existing.archived |= meta.archived;
+                    if existing.parent_host_session_id.is_none() {
+                        existing
+                            .parent_host_session_id
+                            .clone_from(&meta.parent_host_session_id);
+                    }
+                    if existing.title.is_none() {
+                        existing.title.clone_from(&meta.title);
+                    }
+                    if existing.project_path.is_none() {
+                        existing.project_path.clone_from(&meta.project_path);
+                    }
+                    if existing.origin.is_none() {
+                        existing.origin.clone_from(&meta.origin);
+                    }
+                    if existing.model.is_none() {
+                        existing.model.clone_from(&meta.model);
+                    }
+                    if existing.created_at.is_none() {
+                        existing.created_at = meta.created_at;
+                    }
+                    existing.updated_at = match (existing.updated_at, meta.updated_at) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    };
                 })
                 .or_insert(HostSessionLink {
                     host_instance_id: host_instance_id.to_owned(),
@@ -505,10 +531,14 @@ fn merge_thread_meta(
         created_at: existing
             .created_at
             .or_else(|| parsed.and_then(|v| parse_timestamp_ms(v.get("createdAt")))),
-        updated_at: existing
-            .updated_at
-            .or(updated_col)
-            .or_else(|| parsed.and_then(|v| parse_timestamp_ms(v.get("updatedAt")))),
+        updated_at: [
+            existing.updated_at,
+            updated_col,
+            parsed.and_then(|v| parse_timestamp_ms(v.get("updatedAt"))),
+        ]
+        .into_iter()
+        .flatten()
+        .max(),
         archived: existing.archived || parsed.is_some_and(parse_host_archived),
     }
 }
@@ -638,7 +668,8 @@ pub fn read_thread_preview(
         "SELECT pos, kind, json
          FROM entries
          WHERE session_id = ?1
-         ORDER BY pos ASC",
+           AND kind IN ('user', 'agent', 'tool', 'subagent', 'takeover', 'session_message')
+         ORDER BY pos DESC",
     )?;
     let rows = stmt.query_map([&thread_session_id], |row| {
         Ok((
@@ -672,7 +703,7 @@ pub fn read_thread_preview(
         }
         if let Some((role, time, text)) = map_host_entry(&kind, &value) {
             all_messages.push(HostPreviewEntry {
-                index: all_messages.len(),
+                index: 0,
                 role,
                 time,
                 text,
@@ -682,6 +713,11 @@ pub fn read_thread_preview(
 
     if all_messages.is_empty() {
         return Ok(None);
+    }
+
+    all_messages.reverse();
+    for (idx, msg) in all_messages.iter_mut().enumerate() {
+        msg.index = idx;
     }
 
     let limit = limit.clamp(1, 300);

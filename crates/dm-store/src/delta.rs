@@ -1,6 +1,6 @@
 //! Per-file incremental delta ingestion, conflict arbitration, and local rollup refresh.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -186,7 +186,12 @@ impl Writer {
 
         for action in &delta.actions {
             match action {
-                FileAction::TouchStamp(cp) => upsert_source_file(&tx, tool, cp).map(|_| ())?,
+                FileAction::TouchStamp(cp) => {
+                    let file_id = upsert_source_file(&tx, tool, cp)?;
+                    if delta.order_by_mtime {
+                        recheck_mtime_conflicts(&tx, delta.tool, file_id, cp, &mut tracker)?;
+                    }
+                }
                 FileAction::Remove { path } => {
                     remove_source_file(&tx, delta.tool, path, &mut tracker)?;
                 }
@@ -466,6 +471,7 @@ fn apply_replace(
             tracker.dirty_sessions.insert((row.get(0)?, row.get(1)?));
         }
     }
+    let mut conflicted_keys = HashSet::<Vec<u8>>::new();
     {
         let mut stmt = tx.prepare_cached(
             "SELECT c2.record_key, c2.source_file_id
@@ -477,7 +483,10 @@ fn apply_replace(
         )?;
         let mut rows = stmt.query(params![tool, file_id])?;
         while let Some(row) = rows.next()? {
-            tracker.orphan_candidates.push((row.get(0)?, row.get(1)?));
+            let record_key: Vec<u8> = row.get(0)?;
+            let other_id: i64 = row.get(1)?;
+            conflicted_keys.insert(record_key.clone());
+            tracker.orphan_candidates.push((record_key, other_id));
         }
     }
 
@@ -494,19 +503,33 @@ fn apply_replace(
     if contrib.is_account_cache {
         write_contribution(tx, file_id, delta, contrib, false, pricer, tracker)
     } else {
-        write_replace_contribution(tx, file_id, delta, contrib, &mut prev_rows, pricer, tracker)
+        write_replace_contribution(
+            tx,
+            file_id,
+            delta,
+            contrib,
+            &mut prev_rows,
+            &conflicted_keys,
+            pricer,
+            tracker,
+        )
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_replace_contribution(
     tx: &Transaction<'_>,
     file_id: i64,
     delta: &SourceDelta,
     contrib: &FileContribution,
     prev_rows: &mut HashMap<Vec<u8>, (i64, String, String)>,
+    conflicted_keys: &HashSet<Vec<u8>>,
     pricer: &mut Pricer<'_>,
     tracker: &mut DeltaTracker,
 ) -> Result<()> {
+    let tool = delta.tool.id();
+    let incoming_priority = i64::try_from(contrib.checkpoint.priority).unwrap_or(i64::MAX);
+    let mut restored_conflicts = false;
     for (offset, row) in contrib.rows.iter().enumerate() {
         let row_seq = i64::try_from(offset).unwrap_or(i64::MAX);
         if let Some((existing_id, old_device, old_day)) = prev_rows.remove(&row.key) {
@@ -522,6 +545,23 @@ fn write_replace_contribution(
                 pricer,
                 tracker,
             )?;
+            if conflicted_keys.contains(&row.key) {
+                tx.prepare_cached(
+                    "INSERT INTO record_conflicts (tool, record_key, source_file_id, priority, mtime_ns)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(tool, record_key, source_file_id) DO UPDATE SET
+                       priority = excluded.priority,
+                       mtime_ns = excluded.mtime_ns",
+                )?
+                .execute(params![
+                    tool,
+                    row.key,
+                    file_id,
+                    incoming_priority,
+                    contrib.checkpoint.mtime_ns,
+                ])?;
+                restored_conflicts = true;
+            }
         } else {
             upsert_usage_row(
                 tx,
@@ -534,6 +574,9 @@ fn write_replace_contribution(
                 tracker,
             )?;
         }
+    }
+    if restored_conflicts && delta.order_by_mtime {
+        recheck_mtime_conflicts(tx, delta.tool, file_id, &contrib.checkpoint, tracker)?;
     }
     if !prev_rows.is_empty() {
         let mut delete = tx.prepare_cached("DELETE FROM usage_records WHERE id = ?")?;
@@ -685,10 +728,11 @@ fn recheck_mtime_conflicts(
            ON c2.tool = c1.tool AND c2.record_key = c1.record_key
           AND c2.source_file_id != c1.source_file_id
          JOIN source_files s2 ON s2.file_id = c2.source_file_id
-         WHERE c1.tool = ?1 AND c1.source_file_id = ?2",
+         WHERE c1.tool = ?1 AND c1.source_file_id = ?2
+         ORDER BY c2.priority, c2.mtime_ns, s2.path",
     )?;
     let mut rows = stmt.query(params![tool, file_id])?;
-    let mut relinquished = Vec::<(Vec<u8>, i64)>::new();
+    let mut relinquished = BTreeMap::<Vec<u8>, Vec<i64>>::new();
     while let Some(row) = rows.next()? {
         let record_key: Vec<u8> = row.get(0)?;
         let other_id: i64 = row.get(1)?;
@@ -698,7 +742,7 @@ fn recheck_mtime_conflicts(
         if (other_priority, other_mtime, other_path.as_slice())
             < (priority, cp.mtime_ns, cp.path.as_slice())
         {
-            relinquished.push((record_key, other_id));
+            relinquished.entry(record_key).or_default().push(other_id);
         }
     }
     drop(rows);
@@ -711,7 +755,7 @@ fn recheck_mtime_conflicts(
          WHERE tool = ?1 AND record_key = ?2 AND source_file_id = ?3",
     )?;
     let mut delete_row = tx.prepare_cached("DELETE FROM usage_records WHERE id = ?")?;
-    for (record_key, other_id) in relinquished {
+    for (record_key, other_ids) in relinquished {
         if let Some((id, device, day)) = select_row
             .query_row(params![tool, record_key, file_id], |r| {
                 Ok((
@@ -728,7 +772,11 @@ fn recheck_mtime_conflicts(
             if tool_enum == Tool::Cursor {
                 tracker.cursor_days.insert(day);
             }
-            tracker.orphan_candidates.push((record_key, other_id));
+            for other_id in other_ids {
+                tracker
+                    .orphan_candidates
+                    .push((record_key.clone(), other_id));
+            }
         }
     }
     Ok(())
@@ -787,10 +835,11 @@ fn write_sidecars(
              SET latency_ms = ?1, latency_approx = ?2, first_token_ms = ?3, ttft_approx = ?4
              WHERE tool = ?5 AND source_file_id = ?6 AND record_key = ?7
                AND (latency_ms, latency_approx, first_token_ms, ttft_approx)
-                   IS NOT (?1, ?2, ?3, ?4)",
+                   IS NOT (?1, ?2, ?3, ?4)
+             RETURNING COALESCE(device, 'local'), day",
         )?;
         for patch in &contrib.timing_patches {
-            tracker.changed |= patch_stmt.execute(params![
+            let mut rows = patch_stmt.query(params![
                 patch.latency_ms,
                 patch.latency_approx,
                 patch.first_token_ms,
@@ -798,7 +847,13 @@ fn write_sidecars(
                 tool,
                 file_id,
                 patch.record_key,
-            ])? != 0;
+            ])?;
+            while let Some(row) = rows.next()? {
+                let device: String = row.get(0)?;
+                let day: String = row.get(1)?;
+                tracker.changed = true;
+                tracker.dirty_days.insert((device, day));
+            }
         }
     }
 
@@ -1071,33 +1126,43 @@ fn resolve_usage_conflict(
     tracker: &mut DeltaTracker,
 ) -> Result<()> {
     if existing_file_id == Some(file_id) {
+        if delta.tool == Tool::ClaudeCode {
+            // Claude Code streamed multi-block messages can emit an early partial block
+            // in one scan and the final `stop_reason` block with full output_tokens and
+            // timing in a later append scan; upgrade the owned row in place.
+            update_owned_row_if_changed(
+                tx,
+                delta.tool,
+                existing_id,
+                file_id,
+                row,
+                row_seq,
+                &old_device,
+                &old_day,
+                pricer,
+                tracker,
+            )?;
+        }
         return Ok(());
     }
     let tool = delta.tool.id();
-    let rec = &row.record;
     let incoming_priority = i64::try_from(checkpoint.priority).unwrap_or(i64::MAX);
 
     let Some(other_file_id) = existing_file_id else {
-        update_usage_row_by_id(
+        return claim_row_and_mark_dirty(
             tx,
-            &UPDATE_SQL,
             existing_id,
             file_id,
+            delta.tool,
             row,
             row_seq,
             device,
             extra_json,
+            old_device,
+            old_day,
             pricer,
-        )?;
-        tracker.changed = true;
-        tracker.dirty_days.insert((old_device, old_day));
-        tracker
-            .dirty_days
-            .insert((device.to_owned(), rec.day.clone()));
-        if delta.tool == Tool::Cursor {
-            tracker.cursor_days.insert(rec.day.clone());
-        }
-        return Ok(());
+            tracker,
+        );
     };
 
     let other_meta: Option<(i64, i64, Vec<u8>)> = tx
@@ -1140,26 +1205,61 @@ fn resolve_usage_conflict(
         (incoming_priority, checkpoint.path.as_slice()) < (other_priority, other_path.as_slice())
     };
     if incoming_wins {
-        update_usage_row_by_id(
+        claim_row_and_mark_dirty(
             tx,
-            &UPDATE_SQL,
             existing_id,
             file_id,
+            delta.tool,
             row,
             row_seq,
             device,
             extra_json,
+            old_device,
+            old_day,
             pricer,
+            tracker,
         )?;
-        tracker.changed = true;
-        tracker.dirty_days.insert((old_device, old_day.clone()));
-        tracker
-            .dirty_days
-            .insert((device.to_owned(), rec.day.clone()));
-        if delta.tool == Tool::Cursor {
-            tracker.cursor_days.insert(old_day);
-            tracker.cursor_days.insert(rec.day.clone());
-        }
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal conflict-winner helper mirroring update_usage_row_by_id"
+)]
+fn claim_row_and_mark_dirty(
+    tx: &Transaction<'_>,
+    existing_id: i64,
+    file_id: i64,
+    tool: Tool,
+    row: &UsageRow,
+    row_seq: i64,
+    device: &str,
+    extra_json: Option<&str>,
+    old_device: String,
+    old_day: String,
+    pricer: &mut Pricer<'_>,
+    tracker: &mut DeltaTracker,
+) -> Result<()> {
+    update_usage_row_by_id(
+        tx,
+        &UPDATE_SQL,
+        existing_id,
+        file_id,
+        row,
+        row_seq,
+        device,
+        extra_json,
+        pricer,
+    )?;
+    tracker.changed = true;
+    tracker.dirty_days.insert((old_device, old_day.clone()));
+    tracker
+        .dirty_days
+        .insert((device.to_owned(), row.record.day.clone()));
+    if tool == Tool::Cursor {
+        tracker.cursor_days.insert(old_day);
+        tracker.cursor_days.insert(row.record.day.clone());
     }
     Ok(())
 }
@@ -1481,11 +1581,18 @@ fn reconcile_one_cursor_day(
             NULL, NULL, NULL, NULL, NULL, 0, 0.0, 0, 1, 0, NULL, NULL, ?12, 0, NULL)",
     )?;
 
+    let mut seen_keys = HashSet::<Vec<u8>>::new();
+    let mut remaining_measured = measured;
     for cell in cells {
-        let deducted = measured
-            .get(&cell.model.to_lowercase())
-            .copied()
-            .unwrap_or(0);
+        if !seen_keys.insert(cell.record_key.clone()) {
+            continue;
+        }
+        let model_key = cell.model.to_lowercase();
+        let available = remaining_measured.get(&model_key).copied().unwrap_or(0);
+        let deducted = available.min(cell.raw_total.max(0));
+        if let Some(rem) = remaining_measured.get_mut(&model_key) {
+            *rem = rem.saturating_sub(deducted);
+        }
         let residual = cell.raw_total - deducted;
         if residual <= 0 {
             continue;

@@ -6,6 +6,13 @@ use rusqlite::{Transaction, params};
 const REASON_SUMMARY_MIRROR: &str = "summary_mirror";
 
 pub(super) type MirrorMap = BTreeMap<(Vec<u8>, String), Vec<u8>>;
+pub(super) type ScopeSet = BTreeSet<(Vec<u8>, String)>;
+
+#[derive(Default)]
+pub(super) struct RefreshOutcome {
+    pub(super) mirrors: MirrorMap,
+    pub(super) prior_canonicals: ScopeSet,
+}
 
 #[derive(Default)]
 struct SiblingScopes {
@@ -32,29 +39,46 @@ impl ScopeFacts {
 /// backfill missing title/workspace metadata onto the surviving canonical row.
 pub(super) fn refresh_antigravity(
     tx: &Transaction<'_>,
-    dirty_sessions: &BTreeSet<(Vec<u8>, String)>,
-) -> rusqlite::Result<MirrorMap> {
+    dirty_sessions: &ScopeSet,
+) -> rusqlite::Result<RefreshOutcome> {
     let session_ids: BTreeSet<&str> = dirty_sessions.iter().map(|(_, id)| id.as_str()).collect();
     refresh_antigravity_ids(tx, session_ids)
 }
 
 /// Backfill Antigravity summary-mirror aliases across all existing rows in an upgraded ledger.
-pub(super) fn backfill_antigravity(
-    tx: &Transaction<'_>,
-) -> rusqlite::Result<BTreeSet<(Vec<u8>, String)>> {
+pub(super) fn backfill_antigravity(tx: &Transaction<'_>) -> rusqlite::Result<ScopeSet> {
     let mut stmt =
         tx.prepare("SELECT DISTINCT session_id FROM session_observations WHERE tool = ?1")?;
     let ids: Vec<String> = stmt
         .query_map([Tool::Antigravity.id()], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let mirrors = refresh_antigravity_ids(tx, ids.iter().map(String::as_str))?;
-    Ok(mirrors.into_keys().collect())
+    let outcome = refresh_antigravity_ids(tx, ids.iter().map(String::as_str))?;
+    let mut affected: ScopeSet = outcome.mirrors.into_keys().collect();
+    affected.extend(outcome.prior_canonicals);
+    Ok(affected)
+}
+
+fn collect_prior_canonicals(
+    tx: &Transaction<'_>,
+    tool: &str,
+    session_id: &str,
+    out: &mut ScopeSet,
+) -> rusqlite::Result<()> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT canonical_scope FROM session_aliases WHERE tool = ?1 AND session_id = ?2",
+    )?;
+    let mut rows = stmt.query(params![tool, session_id])?;
+    while let Some(row) = rows.next()? {
+        let canonical: Vec<u8> = row.get(0)?;
+        out.insert((canonical, session_id.to_owned()));
+    }
+    Ok(())
 }
 
 fn refresh_antigravity_ids<'a>(
     tx: &Transaction<'_>,
     session_ids: impl IntoIterator<Item = &'a str>,
-) -> rusqlite::Result<MirrorMap> {
+) -> rusqlite::Result<RefreshOutcome> {
     let tool = Tool::Antigravity.id();
     let mut delete_alias =
         tx.prepare_cached("DELETE FROM session_aliases WHERE tool = ?1 AND session_id = ?2")?;
@@ -75,7 +99,9 @@ fn refresh_antigravity_ids<'a>(
     )?;
 
     let mut mirrors = BTreeMap::new();
+    let mut prior_canonicals = BTreeSet::new();
     for session_id in session_ids {
+        collect_prior_canonicals(tx, tool, session_id, &mut prior_canonicals)?;
         delete_alias.execute(params![tool, session_id])?;
 
         let mut by_scope: BTreeMap<Vec<u8>, ScopeFacts> = BTreeMap::new();
@@ -156,7 +182,10 @@ fn refresh_antigravity_ids<'a>(
             }
         }
     }
-    Ok(mirrors)
+    Ok(RefreshOutcome {
+        mirrors,
+        prior_canonicals,
+    })
 }
 
 fn normalize_workspace_key(raw: &str) -> Option<String> {

@@ -348,8 +348,7 @@ pub(super) fn load_host_only_items(
                 l.title, l.project_path, l.origin, l.model,
                 l.created_at, l.updated_at, l.takeover_linked, {archived_expr}
          FROM session_links l
-         WHERE l.native_scope IS NULL
-           AND NOT EXISTS (
+         WHERE NOT EXISTS (
                SELECT 1 FROM {table} v
                WHERE v.tool = l.tool
                  AND v.session_id = l.acp_session_id
@@ -505,7 +504,7 @@ pub(super) fn resolve_preview_target(
     let picked = if let Some(req_scope) = scope {
         rows.iter()
             .find(|r| r.native_scope.as_deref() == Some(req_scope))
-            .or_else(|| rows.first())
+            .or_else(|| rows.iter().find(|r| r.native_scope.is_none()))
     } else {
         rows.first()
     };

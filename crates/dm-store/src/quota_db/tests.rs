@@ -506,6 +506,31 @@ fn observations_skip_unchanged_writes_and_suppress_on_historical_delete() -> Res
     assert!(store.remove_historical_account("kimi", "kimi:old")?);
     let rows = store.query_observations()?;
     assert!(rows[0].suppressed);
+
+    // Repeating the same unavailable observation with a distinct hash must neither loop-write
+    // nor clear the `suppressed` flag for the deleted historical account.
+    let repeat_fail = ObservationRecord {
+        content_hash: Some("hash-2".into()),
+        suppressed: false,
+        ..fail_obs.clone()
+    };
+    assert!(store.upsert_observation(&repeat_fail)?);
+    assert!(!store.upsert_observation(&repeat_fail)?);
+    let rows = store.query_observations()?;
+    assert!(rows[0].suppressed);
+
+    // A different account arriving on the same lane clears suppression.
+    let new_account = ObservationRecord {
+        current_account_key: Some("kimi:new".into()),
+        last_attempt_status: ObservationStatus::Ok,
+        last_attempt_error: None,
+        content_hash: Some("hash-3".into()),
+        suppressed: false,
+        ..ok_obs
+    };
+    assert!(store.upsert_observation(&new_account)?);
+    let rows = store.query_observations()?;
+    assert!(!rows[0].suppressed);
     Ok(())
 }
 

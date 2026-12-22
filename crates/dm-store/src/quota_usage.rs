@@ -43,7 +43,8 @@ impl Reader {
             return Ok(());
         }
         let connection = self.connection()?;
-        let (clause, values) = filter.sql("model_resolved");
+        let (clause, values) =
+            filter.sql("model_resolved", self.has_device, self.has_session_identity);
         let credits = if self.has_credits { "credits" } else { "0.0" };
         let device = if self.has_device { "device" } else { "NULL" };
         let mut statement = connection.prepare_cached(&format!(

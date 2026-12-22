@@ -2490,3 +2490,175 @@ fn desktop_host_links_takeover_wal_preview_and_strict_metering_isolation() -> Re
 
     Ok(())
 }
+
+#[test]
+fn timing_patch_refreshes_daily_rollup_ttft_and_speed() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let mut rec = request(1_000, 100);
+    rec.tool = Tool::ClaudeCode;
+    rec.tokens.output = 400;
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::ClaudeCode,
+        parser_version: 10,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: false,
+        reset: true,
+        actions: vec![dm_core::FileAction::Replace(dm_core::FileContribution {
+            checkpoint: file_cp(b"s.jsonl", 0, 100, 1),
+            rows: vec![usage_row(b"msg-1", rec)],
+            events: Vec::new(),
+            observations: Vec::new(),
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    })?;
+    let before = reader.usage(&Filter::default(), &PriceSettings::default())?;
+    assert_eq!(before.totals.ttft_count, 0);
+    assert_eq!(before.totals.speed_duration_ms, 0);
+
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::ClaudeCode,
+        parser_version: 10,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: false,
+        reset: false,
+        actions: vec![dm_core::FileAction::Append(dm_core::FileContribution {
+            checkpoint: file_cp(b"s.jsonl", 0, 200, 1),
+            rows: Vec::new(),
+            events: Vec::new(),
+            observations: Vec::new(),
+            timing_patches: vec![dm_core::TimingPatch {
+                record_key: b"msg-1".to_vec(),
+                latency_ms: Some(1_000),
+                latency_approx: true,
+                first_token_ms: Some(200),
+                ttft_approx: true,
+            }],
+            is_account_cache: false,
+        })],
+    })?;
+    let after = reader.usage(&Filter::default(), &PriceSettings::default())?;
+    assert_eq!(after.totals.ttft_count, 1);
+    assert_eq!(after.totals.ttft_sum_ms, 200);
+    assert_eq!(after.totals.speed_output, 400);
+    assert_eq!(after.totals.speed_duration_ms, 800);
+    Ok(())
+}
+
+#[test]
+fn replace_retains_record_conflicts_so_later_removal_rescans_runner_up() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, _reader) = Writer::open(temp.path())?;
+    let mut rec = request(1_000, 100);
+    rec.tool = Tool::Codex;
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::Codex,
+        parser_version: 10,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: false,
+        reset: true,
+        actions: vec![
+            dm_core::FileAction::Replace(dm_core::FileContribution {
+                checkpoint: file_cp(b"a.jsonl", 0, 100, 1),
+                rows: vec![usage_row(b"shared-key", rec.clone())],
+                events: Vec::new(),
+                observations: Vec::new(),
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+            dm_core::FileAction::Replace(dm_core::FileContribution {
+                checkpoint: file_cp(b"b.jsonl", 1, 200, 1),
+                rows: vec![usage_row(b"shared-key", rec.clone())],
+                events: Vec::new(),
+                observations: Vec::new(),
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+        ],
+    })?;
+
+    // Winner a.jsonl is rewritten while keeping shared-key.
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::Codex,
+        parser_version: 10,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: false,
+        reset: false,
+        actions: vec![dm_core::FileAction::Replace(dm_core::FileContribution {
+            checkpoint: file_cp(b"a.jsonl", 0, 300, 1),
+            rows: vec![usage_row(b"shared-key", rec)],
+            events: Vec::new(),
+            observations: Vec::new(),
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    })?;
+
+    // Later removing a.jsonl must still return runner-up b.jsonl for rescan.
+    let outcome = writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::Codex,
+        parser_version: 10,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: false,
+        reset: false,
+        actions: vec![dm_core::FileAction::Remove {
+            path: b"a.jsonl".to_vec(),
+        }],
+    })?;
+    assert_eq!(
+        outcome.rescan_paths,
+        vec![std::path::PathBuf::from("b.jsonl")]
+    );
+    Ok(())
+}
+
+#[test]
+fn claude_same_file_append_upgrades_partial_stream_row() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let mut partial = request(1_000, 100);
+    partial.tool = Tool::ClaudeCode;
+    partial.tokens.output = 5;
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::ClaudeCode,
+        parser_version: 10,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: false,
+        reset: true,
+        actions: vec![dm_core::FileAction::Replace(dm_core::FileContribution {
+            checkpoint: file_cp(b"c.jsonl", 0, 100, 1),
+            rows: vec![usage_row(b"msg-stream", partial.clone())],
+            events: Vec::new(),
+            observations: Vec::new(),
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    })?;
+
+    let mut complete = partial;
+    complete.tokens.output = 500;
+    complete.metadata.latency_ms = Some(1_000);
+    complete.metadata.first_token_ms = Some(200);
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::ClaudeCode,
+        parser_version: 10,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: false,
+        reset: false,
+        actions: vec![dm_core::FileAction::Append(dm_core::FileContribution {
+            checkpoint: file_cp(b"c.jsonl", 0, 200, 1),
+            rows: vec![usage_row(b"msg-stream", complete)],
+            events: Vec::new(),
+            observations: Vec::new(),
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    })?;
+    let usage = reader.usage(&Filter::default(), &PriceSettings::default())?;
+    assert_eq!(usage.totals.tokens.output, 500);
+    assert_eq!(usage.totals.ttft_sum_ms, 200);
+    assert_eq!(usage.totals.speed_output, 500);
+    assert_eq!(usage.totals.speed_duration_ms, 800);
+    Ok(())
+}

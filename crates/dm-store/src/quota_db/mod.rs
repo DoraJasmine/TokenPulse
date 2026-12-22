@@ -93,9 +93,7 @@ CREATE TABLE IF NOT EXISTS quota_aliases (
     provider TEXT NOT NULL,
     alias_key TEXT NOT NULL,
     canonical_key TEXT NOT NULL,
-    PRIMARY KEY (provider, alias_key),
-    FOREIGN KEY (provider, canonical_key)
-        REFERENCES quota_accounts(provider, canonical_key) ON DELETE CASCADE
+    PRIMARY KEY (provider, alias_key)
 );
 CREATE INDEX IF NOT EXISTS idx_quota_aliases_canonical
     ON quota_aliases(provider, canonical_key);
@@ -326,6 +324,11 @@ impl QuotaStore {
         {
             return Ok(false);
         }
+        let had_aliases: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM quota_aliases WHERE provider = ?1 AND canonical_key = ?2)",
+            params![provider, canonical_key],
+            |row| row.get(0),
+        )?;
         transaction.execute(
             "DELETE FROM quota_accounts WHERE provider = ?1 AND canonical_key = ?2",
             params![provider, canonical_key],
@@ -335,6 +338,16 @@ impl QuotaStore {
              WHERE provider = ?1 AND current_account_key = ?2",
             params![provider, canonical_key],
         )?;
+        if had_aliases {
+            let still_has_aliases: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM quota_aliases WHERE provider = ?1 AND canonical_key = ?2)",
+                params![provider, canonical_key],
+                |row| row.get(0),
+            )?;
+            if !still_has_aliases {
+                bump_data_revision(&transaction)?;
+            }
+        }
         transaction.commit()?;
         Ok(true)
     }
@@ -348,11 +361,11 @@ impl QuotaStore {
     pub fn upsert_observation(&self, record: &ObservationRecord) -> Result<bool> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if observation_unchanged(&transaction, record)? {
-            return Ok(false);
-        }
         let keep_previous_success = record.last_attempt_status != ObservationStatus::Ok
             && record.last_success_json.is_none();
+        if observation_unchanged(&transaction, record, keep_previous_success)? {
+            return Ok(false);
+        }
         if keep_previous_success {
             transaction.execute(
                 "INSERT INTO quota_observations (
@@ -365,7 +378,14 @@ impl QuotaStore {
                     last_attempt_status = excluded.last_attempt_status,
                     last_attempt_error = excluded.last_attempt_error,
                     last_attempt_at_ms = excluded.last_attempt_at_ms,
-                    suppressed = excluded.suppressed",
+                    content_hash = excluded.content_hash,
+                    suppressed = CASE
+                        WHEN excluded.suppressed = 1 THEN 1
+                        WHEN quota_observations.suppressed = 1
+                         AND COALESCE(excluded.current_account_key, quota_observations.current_account_key)
+                             IS quota_observations.current_account_key THEN 1
+                        ELSE 0
+                    END",
                 params![
                     record.provider,
                     record.device_id,
@@ -394,7 +414,12 @@ impl QuotaStore {
                     last_attempt_error = excluded.last_attempt_error,
                     last_attempt_at_ms = excluded.last_attempt_at_ms,
                     content_hash = COALESCE(excluded.content_hash, quota_observations.content_hash),
-                    suppressed = excluded.suppressed",
+                    suppressed = CASE
+                        WHEN excluded.suppressed = 1 THEN 1
+                        WHEN quota_observations.suppressed = 1
+                         AND excluded.current_account_key IS quota_observations.current_account_key THEN 1
+                        ELSE 0
+                    END",
                 params![
                     record.provider,
                     record.device_id,
@@ -751,7 +776,11 @@ impl QuotaStore {
             return Ok(false);
         }
         for account in &batch.accounts {
-            let keep_active = account_has_lane(&transaction, account)?;
+            let has_batch_lane = batch.lanes.iter().any(|lane| {
+                lane.lane.provider == account.provider
+                    && lane.canonical_key.as_deref() == Some(account.canonical_key.as_str())
+            });
+            let keep_active = has_batch_lane || account_has_lane(&transaction, account)?;
             upsert_snapshot(&transaction, account, keep_active)?;
         }
         for lane in &batch.lanes {
@@ -854,9 +883,17 @@ fn migrate_v1_to_v2(transaction: &Transaction<'_>) -> Result<()> {
          SELECT
             l.provider,
             l.device_id,
-            CASE WHEN l.lane_id IN ('codex-wham', 'codex-rollout', 'kimi-oauth', 'ide-hub', 'cli-hub', 'agy-cli', 'omp-history', 'zcode-log', 'deepseek-api-key')
-                 THEN l.lane_id
-                 ELSE 'legacy-unknown'
+            CASE l.lane_id
+                WHEN 'codex-wham' THEN 'wham'
+                WHEN 'codex-rollout' THEN 'rollout'
+                WHEN 'kimi-oauth' THEN 'oauth-login'
+                WHEN 'ide-hub' THEN 'hub-rpc'
+                WHEN 'cli-hub' THEN 'cli-hub-rpc'
+                WHEN 'agy-cli' THEN 'agy-cli'
+                WHEN 'omp-history' THEN 'omp-history'
+                WHEN 'zcode-log' THEN 'zcode-log'
+                WHEN 'deepseek-api-key' THEN 'api-key'
+                ELSE 'legacy-unknown'
             END,
             l.lane_id,
             l.canonical_key,
@@ -881,6 +918,7 @@ fn migrate_v1_to_v2(transaction: &Transaction<'_>) -> Result<()> {
 fn observation_unchanged(
     transaction: &Transaction<'_>,
     record: &ObservationRecord,
+    keep_previous_success: bool,
 ) -> Result<bool> {
     struct ExistingObservation {
         account_key: Option<String>,
@@ -888,6 +926,9 @@ fn observation_unchanged(
         error: Option<String>,
         hash: Option<String>,
         suppressed: bool,
+    }
+    if record.last_attempt_status == ObservationStatus::Ok && record.content_hash.is_none() {
+        return Ok(false);
     }
     let existing = transaction
         .query_row(
@@ -914,11 +955,21 @@ fn observation_unchanged(
         )
         .optional()?;
     Ok(existing.is_some_and(|prev| {
-        prev.account_key == record.current_account_key
+        let effective_account = if keep_previous_success {
+            record
+                .current_account_key
+                .as_ref()
+                .or(prev.account_key.as_ref())
+        } else {
+            record.current_account_key.as_ref()
+        };
+        let effective_suppressed = record.suppressed
+            || (prev.suppressed && prev.account_key.as_ref() == effective_account);
+        prev.account_key.as_ref() == effective_account
             && prev.status == record.last_attempt_status
             && prev.error == record.last_attempt_error
             && prev.hash == record.content_hash
-            && prev.suppressed == record.suppressed
+            && prev.suppressed == effective_suppressed
     }))
 }
 
@@ -1059,9 +1110,9 @@ fn upsert_snapshot(
             END,
             snapshot_json = CASE
                 WHEN excluded.snapshot_json IS NOT NULL
-                    AND (excluded.last_fresh_at IS NULL
-                        OR quota_accounts.last_fresh_at IS NULL
-                        OR excluded.last_fresh_at >= quota_accounts.last_fresh_at)
+                    AND (quota_accounts.last_fresh_at IS NULL
+                        OR (excluded.last_fresh_at IS NOT NULL
+                            AND excluded.last_fresh_at >= quota_accounts.last_fresh_at))
                     THEN excluded.snapshot_json
                 ELSE quota_accounts.snapshot_json
             END",
@@ -1164,19 +1215,6 @@ fn apply_valid(transaction: &Transaction<'_>, valid: &ValidProbe) -> Result<()> 
 
 fn apply_unavailable(transaction: &Transaction<'_>, unavailable: &UnavailableProbe) -> Result<()> {
     let current_key = lane_account(transaction, &unavailable.lane)?;
-    if let Some(canonical_key) = current_key {
-        transaction.execute(
-            "UPDATE quota_accounts SET
-                probe_health = 'stale', unavailable_reason = ?3, unavailable_message = ?4
-             WHERE provider = ?1 AND canonical_key = ?2",
-            params![
-                unavailable.lane.provider,
-                canonical_key,
-                unavailable.reason,
-                unavailable.message,
-            ],
-        )?;
-    }
     upsert_lane(
         transaction,
         &unavailable.lane,
@@ -1185,6 +1223,23 @@ fn apply_unavailable(transaction: &Transaction<'_>, unavailable: &UnavailablePro
         unavailable.message.as_deref(),
         unavailable.observed_at_ms,
     )?;
+    if let Some(canonical_key) = current_key {
+        transaction.execute(
+            "UPDATE quota_accounts SET
+                probe_health = 'stale', unavailable_reason = ?3, unavailable_message = ?4
+             WHERE provider = ?1 AND canonical_key = ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM quota_lanes
+                   WHERE provider = ?1 AND canonical_key = ?2 AND last_error_reason IS NULL
+               )",
+            params![
+                unavailable.lane.provider,
+                canonical_key,
+                unavailable.reason,
+                unavailable.message,
+            ],
+        )?;
+    }
     Ok(())
 }
 

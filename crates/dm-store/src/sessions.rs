@@ -182,13 +182,17 @@ pub(super) fn merge_dirty(
     if dirty_sessions.is_empty() {
         return Ok(());
     }
-    let mirrors = if tool == Tool::Antigravity.id() {
+    let aliases::RefreshOutcome {
+        mirrors,
+        prior_canonicals,
+    } = if tool == Tool::Antigravity.id() {
         aliases::refresh_antigravity(tx, dirty_sessions)?
     } else {
-        BTreeMap::new()
+        aliases::RefreshOutcome::default()
     };
-    let mut affected: BTreeSet<(Vec<u8>, String)> = dirty_sessions.clone();
-    affected.extend(mirrors.keys().cloned());
+    dirty_sessions.extend(prior_canonicals);
+    dirty_sessions.extend(mirrors.keys().cloned());
+    let affected = dirty_sessions.clone();
     let mut select = tx.prepare_cached(
         "SELECT workspace_key, workspace_name, title, created_at, updated_at, archived, from_state,
                 parent_session_id,session_origin,thread_source
@@ -656,16 +660,16 @@ pub(super) fn build_session_where(
         clauses.push("s.workspace_key = ?".to_owned());
         bound.push(Value::Text(workspace.to_owned()));
     }
+    let not_wsl_scope = r"instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\'), '\\wsl.localhost\') != 1 AND instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\'), '\\wsl$\') != 1";
     if let Some(archived) = filter.archived {
         if has_link_archived {
+            let link_archived = format!(
+                "COALESCE((SELECT l.archived FROM session_links l WHERE {not_wsl_scope} AND l.tool = s.tool AND l.acp_session_id = s.session_id AND (l.native_scope IS NULL OR l.native_scope = s.scope) ORDER BY l.native_scope IS NULL, l.updated_at DESC LIMIT 1), 0)"
+            );
             if archived {
-                clauses.push(
-                    "(s.archived = 1 OR EXISTS (SELECT 1 FROM session_links l WHERE l.tool = s.tool AND l.acp_session_id = s.session_id AND (l.native_scope IS NULL OR l.native_scope = s.scope) AND l.archived = 1))".to_owned(),
-                );
+                clauses.push(format!("(s.archived = 1 OR {link_archived} = 1)"));
             } else {
-                clauses.push(
-                    "(s.archived = 0 AND NOT EXISTS (SELECT 1 FROM session_links l WHERE l.tool = s.tool AND l.acp_session_id = s.session_id AND (l.native_scope IS NULL OR l.native_scope = s.scope) AND l.archived = 1))".to_owned(),
-                );
+                clauses.push(format!("(s.archived = 0 AND {link_archived} = 0)"));
             }
         } else {
             clauses.push("s.archived = ?".to_owned());
@@ -679,9 +683,9 @@ pub(super) fn build_session_where(
     {
         let pattern = format!("%{}%", search.to_lowercase());
         if has_links {
-            clauses.push(
-                "(LOWER(COALESCE(s.title,'')) LIKE ? OR LOWER(s.session_id) LIKE ? OR LOWER(s.workspace_name) LIKE ? OR LOWER(s.workspace_key) LIKE ? OR EXISTS (SELECT 1 FROM session_links l WHERE l.tool = s.tool AND l.acp_session_id = s.session_id AND (l.native_scope IS NULL OR l.native_scope = s.scope) AND (LOWER(COALESCE(l.title,'')) LIKE ? OR LOWER(COALESCE(l.project_path,'')) LIKE ?)))".to_owned(),
-            );
+            clauses.push(format!(
+                "(LOWER(COALESCE(s.title,'')) LIKE ? OR LOWER(s.session_id) LIKE ? OR LOWER(s.workspace_name) LIKE ? OR LOWER(s.workspace_key) LIKE ? OR ({not_wsl_scope} AND EXISTS (SELECT 1 FROM session_links l WHERE l.tool = s.tool AND l.acp_session_id = s.session_id AND (l.native_scope IS NULL OR l.native_scope = s.scope) AND (LOWER(COALESCE(l.title,'')) LIKE ? OR LOWER(COALESCE(l.project_path,'')) LIKE ?))))"
+            ));
             for _ in 0..6 {
                 bound.push(Value::Text(pattern.clone()));
             }
