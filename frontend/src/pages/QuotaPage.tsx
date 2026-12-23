@@ -441,6 +441,19 @@ function BalanceTile({
   const valueText = fmtBalance(currency, total);
 
   if (sole && (balance.toppedUp != null || balance.granted != null)) {
+    const topped = balance.toppedUp != null ? Math.max(0, balance.toppedUp) : null;
+    const granted = balance.granted != null ? Math.max(0, balance.granted) : null;
+    const hasSplit = topped != null && granted != null && topped + granted > 0;
+    const totalRef = hasSplit ? Math.max(total, topped + granted) : 0;
+    const toppedPct = hasSplit && totalRef > 0 ? Math.min(100, (topped / totalRef) * 100) : 0;
+    const grantedPct = hasSplit && totalRef > 0 ? Math.min(100 - toppedPct, (granted / totalRef) * 100) : 0;
+    const otherPct = hasSplit ? Math.max(0, 100 - toppedPct - grantedPct) : 0;
+    const splitLabel = hasSplit
+      ? `余额构成：充值 ${Math.round(toppedPct)}%，赠送 ${Math.round(grantedPct)}%${
+          otherPct >= 1 ? `，其他 ${Math.round(otherPct)}%` : ""
+        }`
+      : undefined;
+
     return (
       <div
         className="tp-quota-windows"
@@ -451,70 +464,91 @@ function BalanceTile({
           <div className="truncate text-[11px] font-medium leading-4 tracking-[0.01em] text-muted-foreground">
             可用余额
           </div>
-          <HoverCard
-            className="relative z-[1] mb-1.5 mt-0.5 inline-flex min-w-0"
-            widthClassName="w-[244px] max-w-[90vw]"
-            openDelayMs={180}
-            trigger={
-              <span
-                tabIndex={0}
-                className="inline-flex cursor-default items-baseline gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-              >
+          <div className="mb-1.5 mt-0.5 flex h-5 items-baseline justify-between gap-2">
+            <HoverCard
+              className="relative z-[1] inline-flex min-w-0"
+              widthClassName="w-[244px] max-w-[90vw]"
+              openDelayMs={180}
+              trigger={
                 <span
-                  className={`num t-quota-value inline-flex items-baseline ${empty ? "text-destructive" : "text-foreground"}`}
+                  tabIndex={0}
+                  className="inline-flex cursor-default items-baseline gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                 >
-                  {valueText}
+                  <span
+                    className={`num t-quota-value inline-flex items-baseline ${empty ? "text-destructive" : "text-foreground"}`}
+                  >
+                    {valueText}
+                  </span>
                 </span>
-              </span>
-            }
-            content={
-              <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
-                <dt className="text-muted-foreground">币种</dt>
-                <dd className="text-right font-medium text-foreground">{currency}</dd>
-                <dt className="text-muted-foreground">可用余额</dt>
-                <dd className="text-right text-foreground">{valueText}</dd>
-                {balance.toppedUp != null ? (
-                  <>
-                    <dt className="text-muted-foreground">充值余额</dt>
-                    <dd className="text-right text-foreground">
-                      {fmtBalance(currency, balance.toppedUp)}
-                    </dd>
-                  </>
-                ) : null}
-                {balance.granted != null ? (
-                  <>
-                    <dt className="text-muted-foreground">赠送余额</dt>
-                    <dd className="text-right text-foreground">
-                      {fmtBalance(currency, balance.granted)}
-                    </dd>
-                  </>
-                ) : null}
-              </dl>
-            }
-          />
-          <div className="flex min-w-0 items-center gap-1 whitespace-nowrap text-[11px] leading-4 text-muted-foreground">
+              }
+              content={
+                <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
+                  <dt className="text-muted-foreground">币种</dt>
+                  <dd className="text-right font-medium text-foreground">{currency}</dd>
+                  <dt className="text-muted-foreground">可用余额</dt>
+                  <dd className="text-right text-foreground">{valueText}</dd>
+                  {balance.toppedUp != null ? (
+                    <>
+                      <dt className="text-muted-foreground">充值余额</dt>
+                      <dd className="text-right text-foreground">
+                        {fmtBalance(currency, balance.toppedUp)}
+                      </dd>
+                    </>
+                  ) : null}
+                  {balance.granted != null ? (
+                    <>
+                      <dt className="text-muted-foreground">赠送余额</dt>
+                      <dd className="text-right text-foreground">
+                        {fmtBalance(currency, balance.granted)}
+                      </dd>
+                    </>
+                  ) : null}
+                </dl>
+              }
+            />
+          </div>
+          {/* Match QuotaWindowCore's 4px meter slot so balance cards keep the exact 70px rhythm. */}
+          <div aria-hidden="true" className="h-1 w-full" />
+          <div className="mt-1.5 flex min-w-0 items-center gap-1 whitespace-nowrap text-[11px] leading-4 text-muted-foreground">
             <IconCoins size={11} className="shrink-0" />
             <span className="truncate">{empty ? "余额已用尽" : "实时账本接口"}</span>
           </div>
         </div>
-        <div className="tp-quota-window flex flex-col justify-center gap-1.5">
-          <div className="text-[11px] font-medium leading-4 tracking-[0.01em] text-muted-foreground">
+        <div className="tp-quota-window">
+          <div className="truncate text-[11px] font-medium leading-4 tracking-[0.01em] text-muted-foreground">
             余额构成
           </div>
-          {balance.toppedUp != null ? (
-            <div className="num flex items-baseline justify-between gap-2 text-[12px] leading-4">
-              <span className="text-muted-foreground">充值余额</span>
-              <span className="font-semibold text-foreground">
-                {fmtBalance(currency, balance.toppedUp)}
-              </span>
+          <div className="num mb-1.5 mt-0.5 flex h-5 items-baseline justify-between gap-2 text-[12px] leading-5">
+            <span className="text-[11px] text-muted-foreground">充值余额</span>
+            <span className="font-semibold text-foreground">
+              {balance.toppedUp != null ? fmtBalance(currency, balance.toppedUp) : "—"}
+            </span>
+          </div>
+          {hasSplit ? (
+            <div
+              aria-label={splitLabel}
+              title={splitLabel}
+              className="tp-well-sub flex h-1 w-full overflow-hidden rounded-full"
+            >
+              {toppedPct > 0 ? (
+                <span className="h-full bg-primary/65" style={{ width: `${toppedPct}%` }} />
+              ) : null}
+              {grantedPct > 0 ? (
+                <span className="h-full bg-foreground/30" style={{ width: `${grantedPct}%` }} />
+              ) : null}
+              {otherPct > 0 ? (
+                <span className="h-full bg-muted-foreground/25" style={{ width: `${otherPct}%` }} />
+              ) : null}
             </div>
-          ) : null}
-          {balance.granted != null ? (
-            <div className="num flex items-baseline justify-between gap-2 text-[11.5px] leading-4">
-              <span className="text-muted-foreground">赠送余额</span>
-              <span className="text-foreground/80">{fmtBalance(currency, balance.granted)}</span>
-            </div>
-          ) : null}
+          ) : (
+            <div aria-hidden="true" className="h-1 w-full" />
+          )}
+          <div className="num mt-1.5 flex items-baseline justify-between gap-2 whitespace-nowrap text-[11px] leading-4 text-muted-foreground">
+            <span>赠送余额</span>
+            <span className="text-foreground/80">
+              {balance.granted != null ? fmtBalance(currency, balance.granted) : "—"}
+            </span>
+          </div>
         </div>
       </div>
     );
@@ -943,7 +977,7 @@ function ProviderHeading({
           <ProviderMark tool={provider.tool} size={20} />
         </span>
         <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex min-h-[18px] items-center justify-between gap-2">
+          <div className="flex min-h-6 items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
               <h3 className="truncate text-[13px] font-semibold leading-[18px] tracking-[-0.01em] text-foreground">
                 {provider.label}

@@ -3,6 +3,8 @@ import test from "node:test";
 import type { SessionListItem } from "../types.ts";
 import {
   buildThreadedSessionEntries,
+  childGroupLabel,
+  groupOrphanThreadedEntries,
   isSubSessionRow,
   sessionOriginMeta,
   shortSessionId,
@@ -53,23 +55,43 @@ test("sessionOriginMeta classifies subagent, guardian, fork, routine, and parent
   );
   assert.deepEqual(
     sessionOriginMeta({ parentSessionId: "parent-1" }),
-    { label: "子会话", tone: "primary", isSub: true },
+    { label: "子会话", tone: "soft", isSub: true },
   );
   assert.equal(isSubSessionRow({ sessionOrigin: "routine" }), false);
   assert.equal(isSubSessionRow({ sessionOrigin: "subagent" }), true);
 });
 
-test("buildThreadedSessionEntries nests children and grandchildren while isolating peers", () => {
-  const parent = makeSession({ sessionId: "p-1", title: "Root" });
+test("buildThreadedSessionEntries preserves recursive depth, cross-tool host links, and peer isolation", () => {
+  const parent = makeSession({
+    tool: "antigravity",
+    sessionId: "p-1",
+    hostLinked: true,
+    title: "Root",
+  });
   const child = makeSession({
+    tool: "antigravity",
     sessionId: "c-1",
     parentSessionId: "p-1",
-    sessionOrigin: "subagent",
-    title: "Worker 1",
+    parentTool: "antigravity",
+    hostLinked: true,
+    sessionOrigin: "subsession",
+    title: "Design Child",
+  });
+  const crossToolChild = makeSession({
+    tool: "omp",
+    sessionId: "c-omp",
+    parentSessionId: "p-1",
+    parentTool: "antigravity",
+    hostLinked: true,
+    sessionOrigin: "subsession",
+    title: "OMP Review",
   });
   const grandchild = makeSession({
+    tool: "antigravity",
     sessionId: "gc-1",
     parentSessionId: "c-1",
+    parentTool: "antigravity",
+    hostLinked: true,
     sessionOrigin: "subagent",
     title: "Nested helper",
   });
@@ -80,6 +102,7 @@ test("buildThreadedSessionEntries nests children and grandchildren while isolati
     title: "Orphan subagent",
   });
   const peerChild = makeSession({
+    tool: "antigravity",
     sessionId: "c-peer",
     peerDevice: "wsl",
     parentSessionId: "p-1",
@@ -87,13 +110,68 @@ test("buildThreadedSessionEntries nests children and grandchildren while isolati
     title: "Different device child",
   });
 
-  const tree = buildThreadedSessionEntries([parent, child, grandchild, orphan, peerChild]);
+  const tree = buildThreadedSessionEntries([
+    parent,
+    child,
+    crossToolChild,
+    grandchild,
+    orphan,
+    peerChild,
+  ]);
   assert.equal(tree.length, 3);
   assert.equal(tree[0]!.row.sessionId, "p-1");
   assert.deepEqual(
     tree[0]!.children.map((c) => c.sessionId),
-    ["c-1", "gc-1"],
+    ["c-1", "c-omp"],
+  );
+  assert.deepEqual(
+    tree[0]!.childNodes[0]!.children.map((c) => c.sessionId),
+    ["gc-1"],
+  );
+  assert.equal(childGroupLabel(tree[0]!.children, 2), "2 子会话");
+  assert.equal(
+    childGroupLabel(
+      [
+        child,
+        makeSession({ sessionId: "sa-1", parentSessionId: "p-1", sessionOrigin: "subagent" }),
+      ],
+      2,
+    ),
+    "1 子会话 · 1 子代理",
   );
   assert.equal(tree[1]!.row.sessionId, "orph-1");
   assert.equal(tree[2]!.row.sessionId, "c-peer");
+});
+
+test("groupOrphanThreadedEntries groups sibling orphans sharing a missing parent while leaving singletons flat", () => {
+  const s1 = makeSession({
+    tool: "antigravity",
+    sessionId: "c-1",
+    parentSessionId: "missing-root",
+    parentTool: "antigravity",
+    parentTitle: "Host Parent",
+    sessionOrigin: "subsession",
+  });
+  const s2 = makeSession({
+    tool: "omp",
+    sessionId: "c-2",
+    parentSessionId: "missing-root",
+    parentTool: "antigravity",
+    sessionOrigin: "subagent",
+  });
+  const single = makeSession({
+    sessionId: "solo",
+    parentSessionId: "other-missing",
+    sessionOrigin: "subagent",
+  });
+
+  const grouped = groupOrphanThreadedEntries(buildThreadedSessionEntries([s1, s2, single]));
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0]!.kind, "orphan-group");
+  if (grouped[0]!.kind === "orphan-group") {
+    assert.equal(grouped[0]!.parentTool, "antigravity");
+    assert.equal(grouped[0]!.parentTitle, "Host Parent");
+    assert.equal(grouped[0]!.entries.length, 2);
+  }
+  assert.equal(grouped[1]!.kind, "thread");
 });

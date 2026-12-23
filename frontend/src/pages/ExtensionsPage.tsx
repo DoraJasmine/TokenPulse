@@ -1,11 +1,10 @@
-﻿import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+﻿import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ExtensionDeviceOption,
   ExtensionsInventory,
   McpServerEntry,
   SkillDetail,
   SkillEntry,
-  ToolExtensionCapabilities,
 } from "../types";
 import {
   fetchExtensions,
@@ -31,6 +30,7 @@ import {
   IconMonitor,
   IconRefresh,
   IconSearch,
+  IconTerminal,
 } from "../components/Icons";
 
 interface PeerManifestMcp {
@@ -68,17 +68,17 @@ type ExtTab = "mcp" | "skills";
 type McpScopeFilter = "all" | "global" | "project";
 type SkillScopeFilter = "all" | "global" | "project" | "plugin";
 
-const SKILL_APPS: { id: string; label: string }[] = [
-  { id: "shared", label: "Shared" },
-  { id: "claude-code", label: "Claude" },
-  { id: "codex", label: "Codex" },
-  { id: "gemini", label: "Gemini" },
-  { id: "kimi-code", label: "Kimi" },
-  { id: "dsh", label: "dsh" },
-  { id: "omp", label: "OMP" },
-  { id: "zcode", label: "ZCode" },
-  { id: "antigravity", label: "Agy" },
-  { id: "cursor", label: "Cursor" },
+const TOOL_ORDER: readonly string[] = [
+  "shared",
+  "claude-code",
+  "codex",
+  "gemini",
+  "kimi-code",
+  "dsh",
+  "omp",
+  "zcode",
+  "antigravity",
+  "cursor",
 ];
 
 const SHORT_TOOL_LABEL: Record<string, string> = {
@@ -94,6 +94,8 @@ const SHORT_TOOL_LABEL: Record<string, string> = {
   shared: "Shared",
 };
 
+const MAX_INLINE_CHIPS = 6;
+
 interface ExtensionsPageProps {
   /** Retained for caller compatibility; this view is strictly read-only. */
   readOnly?: boolean;
@@ -101,7 +103,7 @@ interface ExtensionsPageProps {
   onSectionChange?: (section: ExtTab) => void;
 }
 
-interface McpMatrixRow {
+interface McpInventoryRow {
   key: string;
   name: string;
   scope: "global" | "project";
@@ -113,7 +115,7 @@ interface McpMatrixRow {
   byTool: Record<string, McpServerEntry>;
 }
 
-interface SkillMatrixRow {
+interface SkillInventoryRow {
   key: string;
   dirName: string;
   name: string;
@@ -127,11 +129,10 @@ interface SkillMatrixRow {
 
 interface SkillViewerState {
   title: string;
-  dirName: string;
-  toolLabel: string;
-  deviceLabel: string;
-  path: string;
+  entries: SkillEntry[];
+  activeTool: string;
   content: string;
+  path: string;
   loading: boolean;
   error: string | null;
 }
@@ -152,10 +153,6 @@ const BUILTIN_AGENT_SKILL_NAMES = new Set([
   "ctx-upgrade",
 ]);
 
-/**
- * Fallback filter for built-in / plugin-bundled agent skills (mirrors backend `skills.rs`)
- * so un-upgraded remote peers also hide diagnostic/system stubs immediately.
- */
 function isBuiltinAgentSkill(sk: SkillEntry): boolean {
   if (sk.scope === "project" || sk.tool === "shared") return false;
   const dirKey = (sk.dirName ?? "").trim().toLowerCase();
@@ -178,7 +175,6 @@ function isBuiltinAgentSkill(sk: SkillEntry): boolean {
   );
 }
 
-// Module-level store so switching back to Extensions renders instantaneously without spinners.
 const extensionsPageStore: {
   availableDevices: ExtensionDeviceOption[];
   peerManifests: SavedPeerManifests | null;
@@ -227,6 +223,17 @@ function projectBaseName(p: string): string {
   return parts[parts.length - 1] || cleaned;
 }
 
+function sortToolEntries<T extends { tool: string }>(entries: T[]): T[] {
+  return [...entries].sort((a, b) => {
+    const ia = TOOL_ORDER.indexOf(a.tool);
+    const ib = TOOL_ORDER.indexOf(b.tool);
+    if (ia !== -1 || ib !== -1) {
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    }
+    return a.tool.localeCompare(b.tool);
+  });
+}
+
 function filterGroups<T, G extends { items: T[] }>(groups: G[], matches: (item: T) => boolean) {
   return groups
     .map((group) => ({ ...group, items: group.items.filter(matches) }))
@@ -248,84 +255,71 @@ function useGroupExpansion(query: string) {
   return { isOpen, toggle };
 }
 
-function ExtensionMatrix({ children }: { children: ReactNode }) {
+function DevicePill({ isLocal, label }: { isLocal: boolean; label: string }) {
   return (
-    <div className="max-w-full overflow-x-auto border-t border-border/60">
-      <table className="w-full border-separate border-spacing-0 text-xs">{children}</table>
-    </div>
-  );
-}
-
-function AppMatrixHeaderCell({
-  id,
-  label,
-  count,
-  present = true,
-  title,
-}: {
-  id: string;
-  label: string;
-  count: number;
-  present?: boolean;
-  title?: string;
-}) {
-  return (
-    <th
-      scope="col"
-      className="min-w-[3.25rem] border-b border-border px-1 py-2 text-center text-xs font-medium text-muted-foreground"
-      title={title || label}
-    >
-      <div className="inline-flex flex-col items-center justify-center gap-1">
-        <span className={`inline-flex items-center justify-center ${!present ? "opacity-45" : ""}`}>
-          <ProviderMark tool={id} label={label} size={15} />
-        </span>
-        <span className="t-micro whitespace-nowrap leading-none">
-          {SHORT_TOOL_LABEL[id] ?? label}
-        </span>
-        <span className="num t-caption font-medium leading-none">{count}</span>
-      </div>
-    </th>
-  );
-}
-
-function MatrixPresenceCell({
-  state,
-  label,
-  title,
-}: {
-  state: "enabled" | "disabled" | "absent";
-  label: string;
-  title: string;
-}) {
-  if (state === "enabled") {
-    return (
-      <span
-        className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-success/[0.12] text-success"
-        role="img"
-        aria-label={label}
-        title={title}
-      >
-        <IconCheck size={12} />
-      </span>
-    );
-  }
-  if (state === "disabled") {
-    return (
-      <span
-        className="inline-flex h-5 w-5 items-center justify-center"
-        role="img"
-        aria-label={label}
-        title={title}
-      >
-        <span className="h-2 w-2 rounded-full border border-muted-foreground/60" />
-      </span>
-    );
-  }
-  return (
-    <span className="text-muted-foreground/30" aria-label={label} title={title}>
-      —
+    <span className="tp-device-chip" data-local={isLocal ? "true" : "false"}>
+      {isLocal ? <IconMonitor size={10} /> : <IconTerminal size={10} />}
+      <span>{label}</span>
     </span>
   );
+}
+
+function ToolChipStrip({
+  items,
+  ariaLabel,
+}: {
+  items: { tool: string; label: string; disabled?: boolean }[];
+  ariaLabel: string;
+}) {
+  const shown = items.slice(0, MAX_INLINE_CHIPS);
+  const overflow = items.length - shown.length;
+  return (
+    <span
+      className="flex flex-wrap items-center gap-1.5 sm:justify-end"
+      aria-label={ariaLabel}
+    >
+      {shown.map((item) => (
+        <span
+          key={item.tool}
+          className={`inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md border border-border/70 bg-secondary/45 px-1.5 text-[11px] font-medium leading-none ${
+            item.disabled ? "text-muted-foreground opacity-65" : "text-foreground/85"
+          }`}
+        >
+          <ProviderMark tool={item.tool} label={item.label} size={12} />
+          <span>
+            {SHORT_TOOL_LABEL[item.tool] ?? item.label}
+            {item.disabled ? " · 停用" : ""}
+          </span>
+        </span>
+      ))}
+      {overflow > 0 ? (
+        <span className="num inline-flex h-[22px] shrink-0 items-center rounded-md bg-secondary/70 px-1.5 text-[10.5px] font-medium text-muted-foreground">
+          +{overflow}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+function mcpEndpointSummary(byTool: Record<string, McpServerEntry>, fallback: McpServerEntry): {
+  text: string;
+  diverged: boolean;
+} {
+  const entries = Object.values(byTool);
+  const signatures = new Set(
+    entries.map((srv) => `${srv.transport}|${srv.target}|${srv.args.join(" ")}`),
+  );
+  if (signatures.size > 1) {
+    return {
+      text: `${signatures.size} 种配置差异 · 点击查看各工具详情`,
+      diverged: true,
+    };
+  }
+  const sample = entries[0] ?? fallback;
+  return {
+    text: sample.args.length > 0 ? `${sample.target} ${sample.args.join(" ")}` : sample.target,
+    diverged: false,
+  };
 }
 
 export function ExtensionsPage({
@@ -351,7 +345,7 @@ export function ExtensionsPage({
   const [syncingPeers, setSyncingPeers] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
-  const [mcpDetail, setMcpDetail] = useState<McpMatrixRow | null>(null);
+  const [mcpDetail, setMcpDetail] = useState<McpInventoryRow | null>(null);
   const [skillViewer, setSkillViewer] = useState<SkillViewerState | null>(null);
   const [copiedSkill, setCopiedSkill] = useState(false);
 
@@ -520,27 +514,11 @@ export function ExtensionsPage({
           if (signal.aborted) return;
           const mergedMcp: McpServerEntry[] = [];
           const mergedSkills: SkillEntry[] = [];
-          let mergedTools: ToolExtensionCapabilities[] = [];
           const mergedProjects = new Set<string>();
 
           for (const dev of effectiveTargets) {
             const inv = resolvedMap.get(dev.id);
             if (!inv) continue;
-            if (inv.tools && inv.tools.length > 0) {
-              if (mergedTools.length === 0) {
-                mergedTools = inv.tools.map((t) => ({ ...t }));
-              } else {
-                const byId = new Map(mergedTools.map((t) => [t.id, t]));
-                for (const t of inv.tools) {
-                  const prev = byId.get(t.id);
-                  if (prev) prev.installed = prev.installed || t.installed;
-                  else {
-                    mergedTools.push({ ...t });
-                    byId.set(t.id, t);
-                  }
-                }
-              }
-            }
             for (const p of inv.authorizedProjects ?? []) mergedProjects.add(p);
             for (const srv of inv.mcpServers ?? []) {
               mergedMcp.push({
@@ -566,7 +544,7 @@ export function ExtensionsPage({
             const nextInv: ExtensionsInventory = {
               mcpServers: mergedMcp,
               skills: mergedSkills,
-              tools: mergedTools,
+              tools: [],
               authorizedProjects: [...mergedProjects],
             };
             extensionsPageStore.devicesKey = activeKey;
@@ -669,23 +647,14 @@ export function ExtensionsPage({
     [availableDevices],
   );
 
-  const toolCaps: ToolExtensionCapabilities[] = useMemo(() => data?.tools ?? [], [data]);
-  const mcpTools = useMemo(() => toolCaps.filter((c) => c.mcpWritable), [toolCaps]);
-  const installedToolSet = useMemo(() => {
-    const set = new Set<string>(["shared"]);
-    for (const c of toolCaps) {
-      if (c.installed) set.add(c.id);
-    }
-    return set;
-  }, [toolCaps]);
-
   const q = search.trim().toLowerCase();
   const mcpProjects = useGroupExpansion(q);
   const skillProjects = useGroupExpansion(q);
   const skillBundles = useGroupExpansion(q);
+  const showDeviceBadge = availableDevices.length > 1 || selectedDevices.length > 0;
 
   const mcpInventory = useMemo(() => {
-    const globalMap = new Map<string, McpMatrixRow>();
+    const globalMap = new Map<string, McpInventoryRow>();
     const projectMap = new Map<
       string,
       {
@@ -694,7 +663,7 @@ export function ExtensionsPage({
         device: string;
         deviceLabel: string;
         isLocal: boolean;
-        rows: Map<string, McpMatrixRow>;
+        rows: Map<string, McpInventoryRow>;
       }
     >();
 
@@ -736,6 +705,7 @@ export function ExtensionsPage({
         }
         row.byTool[srv.tool] = srv;
       } else {
+        // Keep different devices (e.g. local vs wsl codegraph) as distinct adjacent rows.
         const rowId = `${devId}:${srv.name}`;
         let row = globalMap.get(rowId);
         if (!row) {
@@ -756,7 +726,7 @@ export function ExtensionsPage({
       }
     }
 
-    const sortRows = (a: McpMatrixRow, b: McpMatrixRow) =>
+    const sortRows = (a: McpInventoryRow, b: McpInventoryRow) =>
       a.name.localeCompare(b.name) ||
       Number(b.isLocal) - Number(a.isLocal) ||
       a.deviceLabel.localeCompare(b.deviceLabel);
@@ -782,7 +752,7 @@ export function ExtensionsPage({
   }, [data]);
 
   const { globalMcpRows, projectMcpGroups, totalProjectMcp } = useMemo(() => {
-    const matches = (row: McpMatrixRow) =>
+    const matches = (row: McpInventoryRow) =>
       row.name.toLowerCase().includes(q) ||
       row.deviceLabel.toLowerCase().includes(q) ||
       Object.values(row.byTool).some(
@@ -801,7 +771,7 @@ export function ExtensionsPage({
   }, [mcpInventory, q]);
 
   const skillInventory = useMemo(() => {
-    const globalMap = new Map<string, SkillMatrixRow>();
+    const globalMap = new Map<string, SkillInventoryRow>();
     const projectMap = new Map<
       string,
       {
@@ -810,7 +780,7 @@ export function ExtensionsPage({
         device: string;
         deviceLabel: string;
         isLocal: boolean;
-        rows: Map<string, SkillMatrixRow>;
+        rows: Map<string, SkillInventoryRow>;
       }
     >();
     const bundleMap = new Map<
@@ -920,7 +890,7 @@ export function ExtensionsPage({
       row.byTool[sk.tool] = sk;
     }
 
-    const sortSkillRows = (a: SkillMatrixRow, b: SkillMatrixRow) =>
+    const sortSkillRows = (a: SkillInventoryRow, b: SkillInventoryRow) =>
       a.name.localeCompare(b.name) ||
       Number(b.isLocal) - Number(a.isLocal) ||
       a.deviceLabel.localeCompare(b.deviceLabel);
@@ -976,7 +946,7 @@ export function ExtensionsPage({
       sk.projectPath?.toLowerCase().includes(q) ||
       sk.toolLabel.toLowerCase().includes(q) ||
       (sk.deviceLabel || "本机").toLowerCase().includes(q);
-    const matchesRow = (row: SkillMatrixRow) => Object.values(row.byTool).some(matchesSkill);
+    const matchesRow = (row: SkillInventoryRow) => Object.values(row.byTool).some(matchesSkill);
     const { rows, projGroups, bGroups } = skillInventory;
     const projectSkillGroups = q ? filterGroups(projGroups, matchesRow) : projGroups;
     const pluginSkillGroups = q ? filterGroups(bGroups, matchesSkill) : bGroups;
@@ -989,42 +959,40 @@ export function ExtensionsPage({
     };
   }, [skillInventory, q]);
 
-  const openSkillViewer = async (sk: SkillEntry) => {
+  const loadSkillSource = async (entries: SkillEntry[], sk: SkillEntry) => {
     const seq = ++skillSeq.current;
     const dirName = sk.dirName ?? sk.name;
     const isRemote = Boolean(sk.device && sk.device !== "local");
-    const baseState: SkillViewerState = {
+    setCopiedSkill(false);
+    const nextBase: SkillViewerState = {
       title: sk.name,
-      dirName,
-      toolLabel: sk.toolLabel,
-      deviceLabel: sk.deviceLabel || "本机",
-      path: sk.path ?? "",
+      entries,
+      activeTool: sk.tool,
       content: "",
+      path: sk.path ?? "",
       loading: !isRemote,
       error: null,
     };
-    setCopiedSkill(false);
     if (isRemote) {
       setSkillViewer({
-        ...baseState,
+        ...nextBase,
         content: sk.description || "（远端只读视图仅展示摘要元数据）",
       });
       return;
     }
-    setSkillViewer(baseState);
+    setSkillViewer(nextBase);
     try {
       const detail: SkillDetail = await fetchSkillContent(sk.tool, dirName, sk.path);
       if (seq !== skillSeq.current) return;
       setSkillViewer({
-        ...baseState,
-        dirName: detail.dirName,
+        ...nextBase,
         content: detail.content,
         loading: false,
       });
     } catch (err: unknown) {
       if (seq !== skillSeq.current) return;
       setSkillViewer({
-        ...baseState,
+        ...nextBase,
         content: sk.description ?? "",
         loading: false,
         error: `读取 SKILL.md 失败：${err instanceof Error ? err.message : "未知错误"}`,
@@ -1032,418 +1000,238 @@ export function ExtensionsPage({
     }
   };
 
-  const renderMcpMatrix = (rows: McpMatrixRow[], emptyText: string) => {
-    const colCounts: Record<string, number> = {};
-    for (const c of mcpTools) colCounts[c.id] = 0;
-    for (const row of rows) {
-      for (const c of mcpTools) {
-        const entry = row.byTool[c.id];
-        if (entry && !entry.disabled) colCounts[c.id] += 1;
-      }
-    }
-
-    return (
-      <ExtensionMatrix>
-        <thead>
-          <tr className="bg-[hsl(var(--table-head))]">
-            <th
-              scope="col"
-              className="sticky left-0 z-[2] min-w-[11rem] border-b border-border bg-[hsl(var(--table-head))] px-3 py-2 text-left text-xs font-medium text-muted-foreground"
-            >
-              MCP 服务器
-            </th>
-            {mcpTools.map((c) => (
-              <AppMatrixHeaderCell
-                key={c.id}
-                id={c.id}
-                label={c.label}
-                count={colCounts[c.id] ?? 0}
-                present={c.installed}
-                title={c.mcpConfigPath || c.label}
-              />
-            ))}
-            <th
-              scope="col"
-              className="min-w-[4rem] border-b border-border px-3 py-2 text-right text-xs font-medium text-muted-foreground"
-            >
-              详情
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length === 0 ? (
-            <tr>
-              <td
-                colSpan={2 + mcpTools.length}
-                className="px-4 py-8 text-center text-xs text-muted-foreground"
-              >
-                {emptyText}
-              </td>
-            </tr>
-          ) : (
-            rows.map((row) => {
-              const enabledAny = mcpTools.some(
-                (c) => row.byTool[c.id] && !row.byTool[c.id].disabled,
-              );
-              const dotColor = enabledAny ? "bg-success" : "bg-muted-foreground/45";
-              const summaryLine =
-                row.sample.args.length > 0
-                  ? `${row.sample.target} ${row.sample.args.join(" ")}`
-                  : row.sample.target;
-              const enabledToolLabels = mcpTools
-                .filter((c) => row.byTool[c.id] && !row.byTool[c.id].disabled)
-                .map((c) => c.label);
-              const envKeys = [
-                ...new Set(Object.values(row.byTool).flatMap((e) => e.envKeys ?? [])),
-              ];
-              const headerKeys = [
-                ...new Set(Object.values(row.byTool).flatMap((e) => e.headerKeys ?? [])),
-              ];
-
-              const mcpHoverContent = (
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
-                      <span className="break-words text-xs font-semibold text-foreground">
-                        {row.name}
-                      </span>
-                    </div>
-                    <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                        row.isLocal
-                          ? "bg-secondary text-muted-foreground"
-                          : "bg-primary/15 text-primary"
-                      }`}
-                    >
-                      {row.deviceLabel}
-                    </span>
-                  </div>
-                  <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
-                    <dt className="text-muted-foreground">作用域</dt>
-                    <dd className="text-foreground">
-                      {row.scope === "project" ? "项目级" : "全局"}（只读）
-                    </dd>
-                    {row.projectPath || row.sample.sourceFile ? (
-                      <>
-                        <dt className="text-muted-foreground">
-                          {row.projectPath ? "项目路径" : "配置文件"}
-                        </dt>
-                        <dd className="break-all font-mono text-[10px] text-foreground">
-                          {row.projectPath || row.sample.sourceFile}
-                        </dd>
-                      </>
-                    ) : null}
-                    <dt className="text-muted-foreground">传输方式</dt>
-                    <dd className="font-mono uppercase text-foreground">
-                      {row.sample.transport}
-                    </dd>
-                    {summaryLine ? (
-                      <>
-                        <dt className="text-muted-foreground">命令 / 端点</dt>
-                        <dd className="break-all font-mono text-[10px] text-foreground">
-                          {summaryLine}
-                        </dd>
-                      </>
-                    ) : null}
-                    {envKeys.length > 0 ? (
-                      <>
-                        <dt className="text-muted-foreground">环境变量键</dt>
-                        <dd className="break-all font-mono text-[10px] text-foreground">
-                          {envKeys.join(", ")}
-                        </dd>
-                      </>
-                    ) : null}
-                    {headerKeys.length > 0 ? (
-                      <>
-                        <dt className="text-muted-foreground">请求头键</dt>
-                        <dd className="break-all font-mono text-[10px] text-foreground">
-                          {headerKeys.join(", ")}
-                        </dd>
-                      </>
-                    ) : null}
-                    <dt className="text-muted-foreground">已启用工具</dt>
-                    <dd className="text-foreground">
-                      {enabledToolLabels.length > 0 ? enabledToolLabels.join(" · ") : "未启用"}
-                    </dd>
-                  </dl>
-                </div>
-              );
-
-              return (
-                <tr key={row.key} className="group transition-colors hover:bg-secondary/35">
-                  <th
-                    scope="row"
-                    className="sticky left-0 z-[1] max-w-[18rem] border-b border-border/60 bg-[hsl(var(--well))] px-3 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)] transition-colors group-hover:bg-[hsl(var(--well-strong))]"
-                  >
-                    <HoverCard
-                      widthClassName="w-[380px] max-w-[92vw]"
-                      content={mcpHoverContent}
-                      trigger={
-                        <button
-                          type="button"
-                          onClick={() => setMcpDetail(row)}
-                          className="block w-full rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                        >
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
-                            <span className="truncate text-sm font-medium text-foreground">
-                              {row.name}
-                            </span>
-                            {availableDevices.length > 1 || selectedDevices.length > 0 ? (
-                              <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                  row.isLocal
-                                    ? "bg-secondary/80 text-muted-foreground"
-                                    : "bg-primary/15 text-primary"
-                                }`}
-                              >
-                                {row.deviceLabel}
-                              </span>
-                            ) : null}
-                            <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                              {row.sample.transport}
-                            </span>
-                            {!enabledAny ? (
-                              <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                已停用
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="mt-1 truncate pl-4 font-mono text-[11px] text-muted-foreground">
-                            {summaryLine}
-                          </div>
-                        </button>
-                      }
-                    />
-                  </th>
-
-                  {mcpTools.map((c) => {
-                    const entry = row.byTool[c.id];
-                    const state = !entry ? "absent" : entry.disabled ? "disabled" : "enabled";
-                    const title = !entry
-                      ? `${c.label} 未配置`
-                      : entry.disabled
-                        ? `${c.label} 已配置（已停用）`
-                        : `${c.label} 已启用`;
-                    return (
-                      <td
-                        key={c.id}
-                        className="border-b border-border/60 px-2 py-2.5 text-center align-middle"
-                      >
-                        <MatrixPresenceCell
-                          state={state}
-                          label={`${row.name}：${title}`}
-                          title={title}
-                        />
-                      </td>
-                    );
-                  })}
-
-                  <td className="border-b border-border/60 px-3 py-2.5 text-right align-middle">
-                    <button
-                      type="button"
-                      onClick={() => setMcpDetail(row)}
-                      aria-label={`查看 ${row.name} 配置详情`}
-                      title="只读查看配置详情"
-                      className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                    >
-                      <span>查看</span>
-                      <IconChevronRight size={12} />
-                    </button>
-                  </td>
-                </tr>
-              );
-            })
-          )}
-        </tbody>
-      </ExtensionMatrix>
-    );
+  const openSkillViewer = (entries: SkillEntry[]) => {
+    const sorted = sortToolEntries(entries);
+    if (sorted.length === 0) return;
+    void loadSkillSource(sorted, sorted[0]!);
   };
 
-  const renderSkillsMatrix = (rows: SkillMatrixRow[]) => {
-    const colCounts: Record<string, number> = {};
-    for (const a of SKILL_APPS) colCounts[a.id] = 0;
-    for (const row of rows) {
-      for (const a of SKILL_APPS) {
-        if (row.byTool[a.id]) colCounts[a.id] += 1;
-      }
+  const renderMcpList = (rows: McpInventoryRow[], emptyText: string) => {
+    if (rows.length === 0) {
+      return (
+        <div className="border-t border-border/60 px-4 py-8 text-center text-xs text-muted-foreground">
+          {emptyText}
+        </div>
+      );
     }
 
     return (
-      <ExtensionMatrix>
-        <thead>
-          <tr className="bg-[hsl(var(--table-head))]">
-            <th
-              scope="col"
-              className="sticky left-0 z-[2] min-w-[11rem] border-b border-border bg-[hsl(var(--table-head))] px-3 py-2 text-left text-xs font-medium text-muted-foreground"
-            >
-              Skill 技能
-            </th>
-            {SKILL_APPS.map((a) => (
-              <AppMatrixHeaderCell
-                key={a.id}
-                id={a.id}
-                label={a.label}
-                count={colCounts[a.id] ?? 0}
-                present={installedToolSet.has(a.id)}
-              />
-            ))}
-            <th
-              scope="col"
-              className="min-w-[4rem] border-b border-border px-3 py-2 text-right text-xs font-medium text-muted-foreground"
-            >
-              详情
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length === 0 ? (
-            <tr>
-              <td
-                colSpan={2 + SKILL_APPS.length}
-                className="px-4 py-8 text-center text-xs text-muted-foreground"
-              >
-                未发现匹配的本地 Skill 技能目录
-              </td>
-            </tr>
-          ) : (
-            rows.map((row) => {
-              const hasShared = Boolean(row.byTool["shared"]);
-              const enabledSkillTools = SKILL_APPS.filter((a) => Boolean(row.byTool[a.id])).map(
-                (a) => a.label,
-              );
-              const skillHoverContent = (
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="break-words text-xs font-semibold text-foreground">
-                      {row.name}
-                    </span>
-                    <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                        row.isLocal
-                          ? "bg-secondary text-muted-foreground"
-                          : "bg-primary/15 text-primary"
-                      }`}
-                    >
-                      {row.deviceLabel}
-                    </span>
-                  </div>
-                  {row.description ? (
-                    <p className="text-[11px] leading-relaxed text-muted-foreground">
-                      {row.description}
-                    </p>
-                  ) : null}
-                  <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
-                    <dt className="text-muted-foreground">目录名</dt>
+      <div role="list" className="divide-y divide-border/55 border-t border-border/60">
+        {rows.map((row) => {
+          const toolEntries = sortToolEntries(Object.values(row.byTool));
+          const enabledAny = toolEntries.some((srv) => !srv.disabled);
+          const dotColor = enabledAny ? "bg-success" : "bg-muted-foreground/45";
+          const summary = mcpEndpointSummary(row.byTool, row.sample);
+          const envKeys = [...new Set(toolEntries.flatMap((e) => e.envKeys ?? []))];
+          const headerKeys = [...new Set(toolEntries.flatMap((e) => e.headerKeys ?? []))];
+          const chipItems = toolEntries.map((srv) => ({
+            tool: srv.tool,
+            label: srv.toolLabel,
+            disabled: srv.disabled,
+          }));
+          const enabledSummary = toolEntries
+            .map((srv) => `${SHORT_TOOL_LABEL[srv.tool] ?? srv.toolLabel}${srv.disabled ? "（已停用）" : ""}`)
+            .join(" · ");
+
+          const hoverContent = (
+            <div className="space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
+                  <span className="break-words text-xs font-semibold text-foreground">
+                    {row.name}
+                  </span>
+                </div>
+                <DevicePill isLocal={row.isLocal} label={row.deviceLabel} />
+              </div>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
+                <dt className="text-muted-foreground">作用域</dt>
+                <dd className="text-foreground">
+                  {row.scope === "project" ? "项目级" : "全局"}（只读）
+                </dd>
+                <dt className="text-muted-foreground">传输方式</dt>
+                <dd className="font-mono uppercase text-foreground">{row.sample.transport}</dd>
+                <dt className="text-muted-foreground">命令 / 端点</dt>
+                <dd className="break-all font-mono text-[10px] text-foreground">{summary.text}</dd>
+                {envKeys.length > 0 ? (
+                  <>
+                    <dt className="text-muted-foreground">环境变量键</dt>
                     <dd className="break-all font-mono text-[10px] text-foreground">
-                      {row.dirName}
+                      {envKeys.join(", ")}
                     </dd>
-                    {row.sample.path ? (
-                      <>
-                        <dt className="text-muted-foreground">路径</dt>
-                        <dd className="break-all font-mono text-[10px] text-foreground">
-                          {row.sample.path}
-                        </dd>
-                      </>
-                    ) : null}
-                    <dt className="text-muted-foreground">已发现工具</dt>
-                    <dd className="text-foreground">
-                      {enabledSkillTools.length > 0 ? enabledSkillTools.join(" · ") : "无"}
+                  </>
+                ) : null}
+                {headerKeys.length > 0 ? (
+                  <>
+                    <dt className="text-muted-foreground">请求头键</dt>
+                    <dd className="break-all font-mono text-[10px] text-foreground">
+                      {headerKeys.join(", ")}
                     </dd>
-                    <dt className="text-muted-foreground">模式</dt>
-                    <dd className="text-foreground">只读</dd>
-                  </dl>
-                </div>
-              );
-              return (
-                <tr key={row.key} className="group transition-colors hover:bg-secondary/35">
-                  <th
-                    scope="row"
-                    className="sticky left-0 z-[1] max-w-[18rem] border-b border-border/60 bg-[hsl(var(--well))] px-3 py-2.5 text-left font-normal shadow-[1px_0_0_0_hsl(var(--border)/0.6)] transition-colors group-hover:bg-[hsl(var(--well-strong))]"
+                  </>
+                ) : null}
+                <dt className="text-muted-foreground">配置工具</dt>
+                <dd className="text-foreground">{enabledSummary}</dd>
+              </dl>
+            </div>
+          );
+
+          return (
+            <div key={row.key} role="listitem">
+              <HoverCard
+                className="block w-full"
+                widthClassName="w-[380px] max-w-[92vw]"
+                content={hoverContent}
+                trigger={
+                  <button
+                    type="button"
+                    onClick={() => setMcpDetail(row)}
+                    className="grid w-full grid-cols-1 gap-2 px-4 py-3 text-left transition-colors hover:bg-secondary/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 sm:grid-cols-[minmax(0,1fr)_auto_18px] sm:items-center sm:gap-4"
                   >
-                    <HoverCard
-                      widthClassName="w-[380px] max-w-[92vw]"
-                      content={skillHoverContent}
-                      trigger={
-                        <button
-                          type="button"
-                          onClick={() => void openSkillViewer(row.sample)}
-                          className="block w-full rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                        >
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="truncate text-sm font-medium text-foreground">
-                              {row.name}
-                            </span>
-                            {availableDevices.length > 1 ? (
-                              <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                  row.isLocal
-                                    ? "bg-secondary/80 text-muted-foreground"
-                                    : "bg-primary/15 text-primary"
-                                }`}
-                              >
-                                {row.deviceLabel}
-                              </span>
-                            ) : null}
-                            {hasShared ? (
-                              <span className="rounded border border-border/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                .agents 共享
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="mt-1 truncate text-xs text-muted-foreground">
-                            {row.description || row.dirName}
-                          </div>
-                        </button>
-                      }
-                    />
-                  </th>
-
-                  {SKILL_APPS.map((a) => {
-                    const entry = row.byTool[a.id];
-                    const title = entry ? `已安装在 ${a.label}` : `${a.label} 未安装`;
-                    return (
-                      <td
-                        key={a.id}
-                        className="border-b border-border/60 px-2 py-2.5 text-center align-middle"
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
+                        <span className="truncate text-[13px] font-medium text-foreground">
+                          {row.name}
+                        </span>
+                        {showDeviceBadge ? (
+                          <DevicePill isLocal={row.isLocal} label={row.deviceLabel} />
+                        ) : null}
+                        <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                          {row.sample.transport}
+                        </span>
+                        {!enabledAny ? (
+                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                            已停用
+                          </span>
+                        ) : null}
+                      </div>
+                      <div
+                        className={`mt-1 truncate pl-4 font-mono text-[11px] ${
+                          summary.diverged ? "text-warning" : "text-muted-foreground"
+                        }`}
                       >
-                        <MatrixPresenceCell
-                          state={entry ? "enabled" : "absent"}
-                          label={`${row.dirName}：${title}`}
-                          title={title}
-                        />
-                      </td>
-                    );
-                  })}
+                        {summary.text}
+                      </div>
+                    </div>
 
-                  <td className="border-b border-border/60 px-3 py-2.5 text-right align-middle">
-                    <button
-                      type="button"
-                      onClick={() => void openSkillViewer(row.sample)}
-                      aria-label={`查看 ${row.name} 内容`}
-                      title="只读查看 SKILL.md"
-                      className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                    >
-                      <span>查看</span>
-                      <IconChevronRight size={12} />
-                    </button>
-                  </td>
-                </tr>
-              );
-            })
-          )}
-        </tbody>
-      </ExtensionMatrix>
+                    <ToolChipStrip
+                      items={chipItems}
+                      ariaLabel={`${row.name} 已配置工具：${enabledSummary}`}
+                    />
+
+                    <IconChevronRight
+                      size={14}
+                      className="hidden shrink-0 text-muted-foreground/70 sm:block"
+                    />
+                  </button>
+                }
+              />
+            </div>
+          );
+        })}
+      </div>
     );
   };
 
-  const detailEnvKeys = mcpDetail
-    ? [...new Set(Object.values(mcpDetail.byTool).flatMap((e) => e.envKeys ?? []))]
-    : [];
-  const detailHeaderKeys = mcpDetail
-    ? [...new Set(Object.values(mcpDetail.byTool).flatMap((e) => e.headerKeys ?? []))]
-    : [];
+  const renderSkillsList = (rows: SkillInventoryRow[]) => {
+    if (rows.length === 0) {
+      return (
+        <div className="border-t border-border/60 px-4 py-8 text-center text-xs text-muted-foreground">
+          未发现匹配的本地 Skill 技能目录
+        </div>
+      );
+    }
+
+    return (
+      <div role="list" className="divide-y divide-border/55 border-t border-border/60">
+        {rows.map((row) => {
+          const toolEntries = sortToolEntries(Object.values(row.byTool));
+          const hasShared = Boolean(row.byTool["shared"]);
+          const chipItems = toolEntries.map((sk) => ({
+            tool: sk.tool,
+            label: sk.toolLabel,
+          }));
+          const toolSummary = toolEntries
+            .map((sk) => SHORT_TOOL_LABEL[sk.tool] ?? sk.toolLabel)
+            .join(" · ");
+
+          const hoverContent = (
+            <div className="space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="break-words text-xs font-semibold text-foreground">
+                  {row.name}
+                </span>
+                <DevicePill isLocal={row.isLocal} label={row.deviceLabel} />
+              </div>
+              {row.description ? (
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {row.description}
+                </p>
+              ) : null}
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
+                <dt className="text-muted-foreground">目录名</dt>
+                <dd className="break-all font-mono text-[10px] text-foreground">{row.dirName}</dd>
+                <dt className="text-muted-foreground">已发现工具</dt>
+                <dd className="text-foreground">{toolSummary}</dd>
+                <dt className="text-muted-foreground">模式</dt>
+                <dd className="text-foreground">只读</dd>
+              </dl>
+            </div>
+          );
+
+          return (
+            <div key={row.key} role="listitem">
+              <HoverCard
+                className="block w-full"
+                widthClassName="w-[380px] max-w-[92vw]"
+                content={hoverContent}
+                trigger={
+                  <button
+                    type="button"
+                    onClick={() => openSkillViewer(toolEntries)}
+                    className="grid w-full grid-cols-1 gap-2 px-4 py-3 text-left transition-colors hover:bg-secondary/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 sm:grid-cols-[minmax(0,1fr)_auto_18px] sm:items-center sm:gap-4"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-[13px] font-medium text-foreground">
+                          {row.name}
+                        </span>
+                        {showDeviceBadge ? (
+                          <DevicePill isLocal={row.isLocal} label={row.deviceLabel} />
+                        ) : null}
+                        {hasShared ? (
+                          <span className="rounded border border-border/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                            .agents 共享
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="mt-1 truncate text-xs text-muted-foreground">
+                        {row.description || row.dirName}
+                      </div>
+                    </div>
+
+                    <ToolChipStrip
+                      items={chipItems}
+                      ariaLabel={`${row.name} 已发现工具：${toolSummary}`}
+                    />
+
+                    <IconChevronRight
+                      size={14}
+                      className="hidden shrink-0 text-muted-foreground/70 sm:block"
+                    />
+                  </button>
+                }
+              />
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const detailEntries = mcpDetail ? sortToolEntries(Object.values(mcpDetail.byTool)) : [];
+  const detailEnvKeys = [...new Set(detailEntries.flatMap((e) => e.envKeys ?? []))];
+  const detailHeaderKeys = [...new Set(detailEntries.flatMap((e) => e.headerKeys ?? []))];
 
   return (
     <div className="flex flex-col gap-4 pb-6">
@@ -1571,7 +1359,7 @@ export function ExtensionsPage({
               )}
             </div>
 
-            <span className="t-caption">只读模式 · 点击条目查看详情，不修改本地配置与目录</span>
+            <span className="t-caption">仅展示已配置/已安装的工具 · 点击条目只读查看详情</span>
           </div>
 
           {deviceWarnings.length > 0 ? (
@@ -1597,10 +1385,10 @@ export function ExtensionsPage({
         ) : tab === "mcp" ? (
           <div className="flex flex-col gap-4">
             {mcpScope === "all" || mcpScope === "global" ? (
-              <div className="tp-well min-w-0 overflow-hidden">
+              <section className="tp-well min-w-0 overflow-hidden">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                   <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-medium text-foreground">全局 MCP 配置</h2>
+                    <h2 className="text-sm font-medium text-foreground">全局 MCP</h2>
                     <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                       Global
                     </span>
@@ -1609,16 +1397,16 @@ export function ExtensionsPage({
                     </span>
                   </div>
                 </div>
-                {renderMcpMatrix(globalMcpRows, "暂无全局 MCP 服务器配置")}
-              </div>
+                {renderMcpList(globalMcpRows, "暂无全局 MCP 服务器配置")}
+              </section>
             ) : null}
 
             {mcpScope === "all" || mcpScope === "project" ? (
-              <div className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
+              <section className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4">
                   <div className="flex items-center gap-2">
                     <IconFolder size={15} className="text-muted-foreground" />
-                    <h2 className="text-sm font-medium text-foreground">项目级 MCP 配置</h2>
+                    <h2 className="text-sm font-medium text-foreground">项目级 MCP</h2>
                     <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                       Project
                     </span>
@@ -1659,16 +1447,8 @@ export function ExtensionsPage({
                             <span className="truncate text-sm font-medium text-foreground">
                               {group.projectName}
                             </span>
-                            {availableDevices.length > 1 ? (
-                              <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                  group.isLocal
-                                    ? "bg-secondary/80 text-muted-foreground"
-                                    : "bg-primary/15 text-primary"
-                                }`}
-                              >
-                                {group.deviceLabel}
-                              </span>
+                            {showDeviceBadge ? (
+                              <DevicePill isLocal={group.isLocal} label={group.deviceLabel} />
                             ) : null}
                             <span
                               className="hidden truncate font-mono text-xs text-muted-foreground sm:inline"
@@ -1680,22 +1460,22 @@ export function ExtensionsPage({
                               {group.items.length}
                             </span>
                           </button>
-                          {isOpen ? renderMcpMatrix(group.items, "此项目暂无 MCP 配置") : null}
+                          {isOpen ? renderMcpList(group.items, "此项目暂无 MCP 配置") : null}
                         </div>
                       );
                     })}
                   </div>
                 )}
-              </div>
+              </section>
             ) : null}
           </div>
         ) : (
           <div className="flex flex-col gap-4">
             {skillScope === "all" || skillScope === "global" ? (
-              <div className="tp-well min-w-0 overflow-hidden">
+              <section className="tp-well min-w-0 overflow-hidden">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                   <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-medium text-foreground">全局 Skills 矩阵</h2>
+                    <h2 className="text-sm font-medium text-foreground">全局 Skills</h2>
                     <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                       Global
                     </span>
@@ -1704,17 +1484,17 @@ export function ExtensionsPage({
                     </span>
                   </div>
                 </div>
-                {renderSkillsMatrix(globalSkillRows)}
-              </div>
+                {renderSkillsList(globalSkillRows)}
+              </section>
             ) : null}
 
             {skillScope === "project" ||
             (skillScope === "all" && projectSkillGroups.length > 0) ? (
-              <div className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
+              <section className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4">
                   <div className="flex items-center gap-2">
                     <IconFolder size={15} className="text-muted-foreground" />
-                    <h2 className="text-sm font-medium text-foreground">项目级 Skills 配置</h2>
+                    <h2 className="text-sm font-medium text-foreground">项目级 Skills</h2>
                     <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                       Project
                     </span>
@@ -1755,16 +1535,8 @@ export function ExtensionsPage({
                             <span className="truncate text-sm font-medium text-foreground">
                               {group.projectName}
                             </span>
-                            {availableDevices.length > 1 ? (
-                              <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                  group.isLocal
-                                    ? "bg-secondary/80 text-muted-foreground"
-                                    : "bg-primary/15 text-primary"
-                                }`}
-                              >
-                                {group.deviceLabel}
-                              </span>
+                            {showDeviceBadge ? (
+                              <DevicePill isLocal={group.isLocal} label={group.deviceLabel} />
                             ) : null}
                             <span
                               className="hidden truncate font-mono text-xs text-muted-foreground sm:inline"
@@ -1776,21 +1548,21 @@ export function ExtensionsPage({
                               {group.items.length}
                             </span>
                           </button>
-                          {isOpen ? renderSkillsMatrix(group.items) : null}
+                          {isOpen ? renderSkillsList(group.items) : null}
                         </div>
                       );
                     })}
                   </div>
                 )}
-              </div>
+              </section>
             ) : null}
 
             {skillScope === "plugin" || (skillScope === "all" && totalPluginSkills > 0) ? (
-              <div className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
+              <section className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
                 <div className="flex items-center justify-between px-4">
                   <div>
                     <h2 className="text-sm font-medium text-foreground">
-                      插件、技能包与斜杠命令（按来源分组）
+                      插件、技能包与斜杠命令
                     </h2>
                     <p className="t-caption mt-0.5">
                       已自动过滤 Agent 内置与禁用插件；同属一个插件或技能目录的子技能已按包折叠归组
@@ -1840,16 +1612,8 @@ export function ExtensionsPage({
                             <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
                               {kindBadge}
                             </span>
-                            {availableDevices.length > 1 ? (
-                              <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                  grp.isLocal
-                                    ? "bg-secondary/80 text-muted-foreground"
-                                    : "bg-primary/15 text-primary"
-                                }`}
-                              >
-                                {grp.deviceLabel}
-                              </span>
+                            {showDeviceBadge ? (
+                              <DevicePill isLocal={grp.isLocal} label={grp.deviceLabel} />
                             ) : null}
                             <span className="num ml-auto shrink-0 rounded bg-secondary px-1.5 py-0.5 t-caption">
                               {grp.items.length} 项
@@ -1858,74 +1622,34 @@ export function ExtensionsPage({
 
                           {isOpen ? (
                             <div className="divide-y divide-border/60 border-t border-border/60">
-                              {grp.items.map((sk) => {
-                                const skDevLabel = sk.deviceLabel || "本机";
-                                return (
-                                  <HoverCard
-                                    key={`${sk.device ?? "local"}:${sk.tool}:${sk.dirName ?? sk.name}:${sk.path}`}
-                                    widthClassName="w-[380px] max-w-[92vw]"
-                                    content={
-                                      <div className="space-y-2">
-                                        <div className="flex items-start justify-between gap-2">
-                                          <span className="break-words text-xs font-semibold text-foreground">
-                                            {sk.name}
-                                          </span>
-                                          <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                            {grp.groupName}
-                                          </span>
-                                        </div>
-                                        {sk.description ? (
-                                          <p className="text-[11px] leading-relaxed text-muted-foreground">
-                                            {sk.description}
-                                          </p>
-                                        ) : null}
-                                        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
-                                          <dt className="text-muted-foreground">设备</dt>
-                                          <dd className="text-foreground">{skDevLabel}</dd>
-                                          <dt className="text-muted-foreground">来源分组</dt>
-                                          <dd className="text-foreground">
-                                            {grp.groupName}（{kindBadge} · 只读）
-                                          </dd>
-                                          {sk.path ? (
-                                            <>
-                                              <dt className="text-muted-foreground">路径</dt>
-                                              <dd className="break-all font-mono text-[10px] text-foreground">
-                                                {sk.path}
-                                              </dd>
-                                            </>
-                                          ) : null}
-                                        </dl>
-                                      </div>
-                                    }
-                                    trigger={
-                                      <button
-                                        type="button"
-                                        onClick={() => void openSkillViewer(sk)}
-                                        className="flex w-full items-center justify-between gap-3 py-2.5 pl-9 pr-3.5 text-left text-xs transition-colors hover:bg-secondary/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
-                                      >
-                                        <div className="min-w-0 flex-1">
-                                          <div className="flex flex-wrap items-center gap-2">
-                                            <span className="truncate text-sm font-medium text-foreground">
-                                              {sk.name}
-                                            </span>
-                                            <span className="rounded bg-secondary/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                                              {sk.dirName}
-                                            </span>
-                                          </div>
-                                          {sk.description ? (
-                                            <p className="mt-0.5 truncate text-muted-foreground">
-                                              {sk.description}
-                                            </p>
-                                          ) : null}
-                                        </div>
-                                        <span className="hidden max-w-[220px] shrink-0 truncate font-mono text-[10px] text-muted-foreground sm:inline">
-                                          {sk.path}
-                                        </span>
-                                      </button>
-                                    }
+                              {grp.items.map((sk) => (
+                                <button
+                                  key={`${sk.device ?? "local"}:${sk.tool}:${sk.dirName ?? sk.name}:${sk.path}`}
+                                  type="button"
+                                  onClick={() => openSkillViewer([sk])}
+                                  className="grid w-full grid-cols-[minmax(0,1fr)_18px] items-center gap-3 py-2.5 pl-9 pr-4 text-left text-xs transition-colors hover:bg-secondary/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="truncate text-[13px] font-medium text-foreground">
+                                        {sk.name}
+                                      </span>
+                                      <span className="rounded bg-secondary/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                                        {sk.dirName}
+                                      </span>
+                                    </div>
+                                    {sk.description ? (
+                                      <p className="mt-0.5 truncate text-muted-foreground">
+                                        {sk.description}
+                                      </p>
+                                    ) : null}
+                                  </div>
+                                  <IconChevronRight
+                                    size={14}
+                                    className="shrink-0 text-muted-foreground/70"
                                   />
-                                );
-                              })}
+                                </button>
+                              ))}
                             </div>
                           ) : null}
                         </div>
@@ -1933,7 +1657,7 @@ export function ExtensionsPage({
                     })}
                   </div>
                 )}
-              </div>
+              </section>
             ) : null}
           </div>
         )}
@@ -2006,13 +1730,14 @@ export function ExtensionsPage({
         >
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <h2
                   id="mcp-detail-title"
                   className="break-all text-sm font-semibold text-foreground"
                 >
                   {mcpDetail.name}
                 </h2>
+                <DevicePill isLocal={mcpDetail.isLocal} label={mcpDetail.deviceLabel} />
                 <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
                   {mcpDetail.sample.transport}
                 </span>
@@ -2032,8 +1757,6 @@ export function ExtensionsPage({
             </div>
 
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 border-y border-border/60 py-3 text-xs">
-              <dt className="text-muted-foreground">设备</dt>
-              <dd className="text-foreground">{mcpDetail.deviceLabel}</dd>
               <dt className="text-muted-foreground">作用域</dt>
               <dd className="text-foreground">
                 {mcpDetail.scope === "project" ? "项目级" : "全局"}
@@ -2043,20 +1766,6 @@ export function ExtensionsPage({
                   <dt className="text-muted-foreground">项目路径</dt>
                   <dd className="break-all font-mono text-[11px] text-foreground">
                     {mcpDetail.projectPath}
-                  </dd>
-                </>
-              ) : null}
-              <dt className="text-muted-foreground">
-                {mcpDetail.sample.transport === "stdio" ? "启动命令" : "服务端 URL"}
-              </dt>
-              <dd className="break-all font-mono text-[11px] text-foreground">
-                {mcpDetail.sample.target}
-              </dd>
-              {mcpDetail.sample.args.length > 0 ? (
-                <>
-                  <dt className="text-muted-foreground">参数</dt>
-                  <dd className="break-all font-mono text-[11px] text-foreground">
-                    {mcpDetail.sample.args.join(" ")}
                   </dd>
                 </>
               ) : null}
@@ -2076,33 +1785,46 @@ export function ExtensionsPage({
                   </dd>
                 </>
               ) : null}
-              <dt className="text-muted-foreground">配置来源</dt>
-              <dd className="space-y-1 text-foreground">
-                {Object.values(mcpDetail.byTool).map((entry) => (
+            </dl>
+
+            <div className="space-y-2">
+              <h3 className="text-[11px] font-medium text-muted-foreground">
+                各工具配置来源（{detailEntries.length}）
+              </h3>
+              <div className="divide-y divide-border/55 border-y border-border/55">
+                {detailEntries.map((entry) => (
                   <div
                     key={`${entry.tool}:${entry.sourceFile ?? ""}`}
-                    className="flex flex-wrap items-center gap-2 text-[11px]"
+                    className="space-y-1 py-2.5 text-[11px]"
                   >
-                    <span className="inline-flex items-center gap-1 font-medium">
-                      <ProviderMark tool={entry.tool} label={entry.toolLabel} size={12} />
-                      <span>{entry.toolLabel}</span>
-                    </span>
-                    <span
-                      className={
-                        entry.disabled ? "text-muted-foreground" : "font-medium text-success"
-                      }
-                    >
-                      {entry.disabled ? "已停用" : "已启用"}
-                    </span>
-                    {entry.sourceFile ? (
-                      <span className="break-all font-mono text-[10px] text-muted-foreground">
-                        {entry.sourceFile}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                        <ProviderMark tool={entry.tool} label={entry.toolLabel} size={13} />
+                        <span>{entry.toolLabel}</span>
                       </span>
+                      <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
+                        {entry.transport}
+                      </span>
+                      <span
+                        className={
+                          entry.disabled ? "text-muted-foreground" : "font-medium text-success"
+                        }
+                      >
+                        {entry.disabled ? "已停用" : "已启用"}
+                      </span>
+                    </div>
+                    <div className="break-all font-mono text-[11px] text-foreground/90">
+                      {entry.args.length > 0 ? `${entry.target} ${entry.args.join(" ")}` : entry.target}
+                    </div>
+                    {entry.sourceFile ? (
+                      <div className="break-all font-mono text-[10px] text-muted-foreground">
+                        {entry.sourceFile}
+                      </div>
                     ) : null}
                   </div>
                 ))}
-              </dd>
-            </dl>
+              </div>
+            </div>
 
             <div className="flex justify-end">
               <Button size="md" onClick={() => setMcpDetail(null)}>
@@ -2136,10 +1858,11 @@ export function ExtensionsPage({
                     <span>只读</span>
                   </span>
                 </div>
-                <p className="mt-1 break-all font-mono text-[10.5px] text-muted-foreground">
-                  {skillViewer.deviceLabel} · {skillViewer.toolLabel}
-                  {skillViewer.path ? ` · ${skillViewer.path}` : ""}
-                </p>
+                {skillViewer.path ? (
+                  <p className="mt-1 break-all font-mono text-[10.5px] text-muted-foreground">
+                    {skillViewer.path}
+                  </p>
+                ) : null}
               </div>
               <button
                 type="button"
@@ -2150,6 +1873,21 @@ export function ExtensionsPage({
                 <IconClose size={14} />
               </button>
             </div>
+
+            {skillViewer.entries.length > 1 ? (
+              <SegmentedTabs<string>
+                ariaLabel="选择工具来源查看 SKILL.md"
+                value={skillViewer.activeTool}
+                onChange={(toolId) => {
+                  const chosen = skillViewer.entries.find((e) => e.tool === toolId);
+                  if (chosen) void loadSkillSource(skillViewer.entries, chosen);
+                }}
+                options={skillViewer.entries.map((e) => ({
+                  value: e.tool,
+                  label: SHORT_TOOL_LABEL[e.tool] ?? e.toolLabel,
+                }))}
+              />
+            ) : null}
 
             {skillViewer.error ? (
               <p role="alert" className="break-words text-xs text-destructive">
@@ -2170,10 +1908,13 @@ export function ExtensionsPage({
                 <Button
                   size="md"
                   onClick={() => {
-                    navigator.clipboard?.writeText(skillViewer.content).then(() => {
-                      setCopiedSkill(true);
-                      setTimeout(() => setCopiedSkill(false), 1800);
-                    }).catch(() => {});
+                    navigator.clipboard
+                      ?.writeText(skillViewer.content)
+                      .then(() => {
+                        setCopiedSkill(true);
+                        setTimeout(() => setCopiedSkill(false), 1800);
+                      })
+                      .catch(() => {});
                   }}
                 >
                   {copiedSkill ? <IconCheck size={12} /> : <IconCopy size={12} />}

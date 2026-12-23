@@ -291,6 +291,7 @@ export interface SessionListItem {
   primaryModel: string | null;
   parentSessionId?: string | null;
   parentTitle?: string | null;
+  parentTool?: string | null;
   sessionOrigin?: string | null;
   threadSource?: string | null;
   subsessionCount?: number;

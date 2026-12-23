@@ -354,9 +354,9 @@ sticky top-14 [.shell-sidebar_&]:top-0
 - **列表视图**（单一 `.tp-well`）：页头（`会话历史`、总数、刷新）→ 筛选栏（设备 / 工具 `FilterDropdown`，状态 `active | archived | all`，排序 `updatedAt | createdAt | tokens` + 升降序，关键词输入，视图 `SegmentedTabs`：按时间 / 按项目）→ 告警 → 列表主体（按时间：扁平或父子线程列表；按项目：可展开的工作区分组，初始 50 行、每次 +100）→ 分页（`50 / 100 / 200`，每设备上限 2,000）。热刷新（SSE `revision` 变更或切换筛选）期间保留旧快照直至全部设备返回（超时 1.8s 兜底），避免多端渐进返回导致列表闪烁；切到「已归档」或输入搜索词时自动展开匹配的工作区分组与父会话子线程。本机 Kimi 会话提供归档 / 恢复 / 删除 / 清理空工作区。
 - **详情视图 `SessionDetailView`**（懒加载）：吸顶工具条（`sticky top-14 [.shell-sidebar_&]:top-0`，`--table-head` 底色）+ 吸顶大纲 `.tp-well.sticky` + 脱敏 Markdown 正文。
 
-#### 扩展中心（`/extensions`）
+#### 拓展（`/extensions`，只读）
 
-顶部 `.tp-well`：`扩展中心` + `mcp | skills` `SegmentedTabs`、刷新、`新增 MCP` / `新建 Skill` / `从目录导入`；筛选行：设备 `FilterDropdown`、搜索、范围筛选（MCP：`all | global | project`；Skills：`all | global | project | plugin`）。主体：MCP 为「全局 MCP 配置」矩阵（首列 `sticky left-0`）+ 可折叠「项目级 MCP 配置」；Skills 为「全局 Skills 矩阵」+ 可折叠「项目级 Skills 配置」+「插件、技能包与斜杠命令（只读 · 按来源分组）」。下方为「对端同步的脱敏扩展清单」差异 / 导入区。项目级条目只读，不提供编辑。
+顶部 `.tp-well`：`拓展` + `mcp | skills` `SegmentedTabs`、`只读` 徽标、刷新；筛选行：设备 `FilterDropdown`、搜索、范围筛选（MCP：`all | global | project`；Skills：`all | global | project | plugin`）。主体采用紧凑只读清单而非多列勾选矩阵：MCP 为「全局 MCP 配置」+ 可折叠「项目级 MCP」；Skills 为「全局 Skills」+ 可折叠「项目级 Skills」+「插件、技能包与斜杠命令（只读 · 按来源分组）」。每行仅展示已配置/已安装的工具标签（最多 6 枚 + `+N`，完整清单在 `HoverCard` 与详情弹窗查看），默认不选中任何条目。下方为只读「对端同步的脱敏扩展清单」。
 
 #### 设置页（`/settings`，`SettingsLayout`）
 

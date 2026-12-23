@@ -8,8 +8,25 @@ export interface OriginMeta {
 
 export interface ThreadedSessionEntry {
   row: SessionListItem;
+  /** Direct children (non-recursive) for counts and merging with fetched batches. */
   children: SessionListItem[];
+  /** Recursive child tree nodes preserving nesting depth (parent -> subsession -> subagent). */
+  childNodes: ThreadedSessionEntry[];
 }
+
+export interface OrphanParentGroup {
+  kind: "orphan-group";
+  key: string;
+  parentSessionId: string;
+  parentTool: string;
+  parentTitle: string | null;
+  peerDevice?: string;
+  entries: ThreadedSessionEntry[];
+}
+
+export type SessionDisplayEntry =
+  | { kind: "thread"; entry: ThreadedSessionEntry }
+  | OrphanParentGroup;
 
 export function shortSessionId(id: string): string {
   const cleaned = id.replace(/^(session_|sess_|agent-)/i, "");
@@ -34,7 +51,7 @@ export function sessionOriginMeta(
     return { label: "定时任务", tone: "soft", isSub: false };
   }
   if (row.parentSessionId) {
-    return { label: "子会话", tone: "primary", isSub: true };
+    return { label: "子会话", tone: "soft", isSub: true };
   }
   return null;
 }
@@ -46,17 +63,84 @@ export function isSubSessionRow(
   return Boolean(row.parentSessionId || meta?.isSub);
 }
 
+/**
+ * Formats direct child counts honestly without labeling cross-session branches as sub-agents.
+ */
+export function childGroupLabel(
+  directChildren: readonly Pick<SessionListItem, "sessionOrigin" | "threadSource" | "parentSessionId">[],
+  totalSubCount: number,
+): string {
+  if (directChildren.length === 0) {
+    return `${totalSubCount} 子项`;
+  }
+  let subSessions = 0;
+  let subAgents = 0;
+  let other = 0;
+  for (const child of directChildren) {
+    const meta = sessionOriginMeta(child);
+    if (meta?.label === "子代理" || meta?.label === "复核子线程") {
+      subAgents += 1;
+    } else if (meta?.label === "子会话" || meta?.label === "分支会话") {
+      subSessions += 1;
+    } else {
+      other += 1;
+    }
+  }
+  const counted = subSessions + subAgents + other;
+  if (totalSubCount > counted) {
+    return `${totalSubCount} 子项`;
+  }
+  const parts: string[] = [];
+  if (subSessions > 0) parts.push(`${subSessions} 子会话`);
+  if (subAgents > 0) parts.push(`${subAgents} 子代理`);
+  if (other > 0) parts.push(`${other} 子项`);
+  return parts.length > 0 ? parts.join(" · ") : `${totalSubCount} 子项`;
+}
+
+function sessionNodeKey(item: SessionListItem): string {
+  return `${item.peerDevice ?? "local"}:${item.tool}:${item.sessionScope ?? ""}:${item.sessionId}`;
+}
+
+function resolveParentNodeKey(
+  child: SessionListItem,
+  byNodeKey: Map<string, SessionListItem>,
+  byHostId: Map<string, SessionListItem[]>,
+): string | null {
+  const pid = child.parentSessionId?.trim();
+  if (!pid || pid === child.sessionId) return null;
+  const device = child.peerDevice ?? "local";
+  // 1. Strict native match: same device, tool, and scope.
+  const nativeCandidate = `${device}:${child.tool}:${child.sessionScope ?? ""}:${pid}`;
+  if (byNodeKey.has(nativeCandidate)) return nativeCandidate;
+  // 2. Host-linked / cross-tool match (non-WSL only).
+  if (child.hostLinked || child.hostOnly || (child.parentTool && child.parentTool !== child.tool)) {
+    const desiredTool = child.parentTool || child.tool;
+    const candidates = byHostId.get(`${device}:${pid}`) ?? [];
+    const exactTool = candidates.find(
+      (c) => c.tool === desiredTool && !(c.sessionScope ?? "").toLowerCase().startsWith("\\\\wsl"),
+    );
+    if (exactTool) return sessionNodeKey(exactTool);
+  }
+  return null;
+}
+
 export function buildThreadedSessionEntries(list: SessionListItem[]): ThreadedSessionEntry[] {
-  const idKeyOf = (item: SessionListItem) => `${item.peerDevice ?? "local"}:${item.sessionId}`;
-  const present = new Set(list.map(idKeyOf));
+  const byNodeKey = new Map<string, SessionListItem>();
+  const byHostId = new Map<string, SessionListItem[]>();
+  for (const row of list) {
+    byNodeKey.set(sessionNodeKey(row), row);
+    const hKey = `${row.peerDevice ?? "local"}:${row.sessionId}`;
+    const bucket = byHostId.get(hKey);
+    if (bucket) bucket.push(row);
+    else byHostId.set(hKey, [row]);
+  }
+
   const childrenByParent = new Map<string, SessionListItem[]>();
   const roots: SessionListItem[] = [];
-
   for (const row of list) {
-    const parentKey = row.parentSessionId
-      ? `${row.peerDevice ?? "local"}:${row.parentSessionId}`
-      : null;
-    if (parentKey && parentKey !== idKeyOf(row) && present.has(parentKey)) {
+    const parentKey = resolveParentNodeKey(row, byNodeKey, byHostId);
+    const ownKey = sessionNodeKey(row);
+    if (parentKey && parentKey !== ownKey) {
       const bucket = childrenByParent.get(parentKey);
       if (bucket) bucket.push(row);
       else childrenByParent.set(parentKey, [row]);
@@ -66,37 +150,79 @@ export function buildThreadedSessionEntries(list: SessionListItem[]): ThreadedSe
   }
 
   const visited = new Set<string>();
-  const collectDescendants = (parentKey: string): SessionListItem[] => {
-    const out: SessionListItem[] = [];
-    const stack = [...(childrenByParent.get(parentKey) ?? [])];
-    while (stack.length > 0) {
-      const child = stack.shift();
-      if (!child) continue;
-      const childKey = idKeyOf(child);
-      if (visited.has(childKey)) continue;
-      visited.add(childKey);
-      out.push(child);
-      const grandChildren = childrenByParent.get(childKey);
-      if (grandChildren?.length) {
-        stack.unshift(...grandChildren);
-      }
+  const buildNode = (row: SessionListItem): ThreadedSessionEntry => {
+    const rk = sessionNodeKey(row);
+    visited.add(rk);
+    const directRaw = childrenByParent.get(rk) ?? [];
+    const direct: SessionListItem[] = [];
+    const childNodes: ThreadedSessionEntry[] = [];
+    for (const child of directRaw) {
+      const ck = sessionNodeKey(child);
+      if (visited.has(ck)) continue;
+      direct.push(child);
+      childNodes.push(buildNode(child));
     }
-    return out;
+    return { row, children: direct, childNodes };
   };
 
   const entries: ThreadedSessionEntry[] = [];
   for (const row of roots) {
-    const rk = idKeyOf(row);
-    if (visited.has(rk)) continue;
-    visited.add(rk);
-    entries.push({ row, children: collectDescendants(rk) });
+    if (visited.has(sessionNodeKey(row))) continue;
+    entries.push(buildNode(row));
   }
   // Surface cycle-only components instead of silently dropping them.
   for (const row of list) {
-    const rk = idKeyOf(row);
-    if (visited.has(rk)) continue;
-    visited.add(rk);
-    entries.push({ row, children: collectDescendants(rk) });
+    if (visited.has(sessionNodeKey(row))) continue;
+    entries.push(buildNode(row));
   }
   return entries;
+}
+
+/**
+ * When multiple root-level entries share the same missing parent (e.g. parent sits on an older
+ * page), group them under a lightweight parent anchor so siblings hang together like a branch.
+ */
+export function groupOrphanThreadedEntries(
+  entries: readonly ThreadedSessionEntry[],
+): SessionDisplayEntry[] {
+  const counts = new Map<string, number>();
+  const groupKeyOf = (row: SessionListItem): string | null => {
+    const pid = row.parentSessionId?.trim();
+    if (!pid || pid === row.sessionId) return null;
+    return `${row.peerDevice ?? "local"}:${row.parentTool ?? row.tool}:${pid}`;
+  };
+  for (const entry of entries) {
+    const key = groupKeyOf(entry.row);
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  const out: SessionDisplayEntry[] = [];
+  const emitted = new Map<string, OrphanParentGroup>();
+  for (const entry of entries) {
+    const key = groupKeyOf(entry.row);
+    if (key && (counts.get(key) ?? 0) >= 2) {
+      const existing = emitted.get(key);
+      if (existing) {
+        existing.entries.push(entry);
+        if (!existing.parentTitle && entry.row.parentTitle) {
+          existing.parentTitle = entry.row.parentTitle;
+        }
+      } else {
+        const group: OrphanParentGroup = {
+          kind: "orphan-group",
+          key,
+          parentSessionId: entry.row.parentSessionId!.trim(),
+          parentTool: entry.row.parentTool || entry.row.tool,
+          parentTitle: entry.row.parentTitle ?? null,
+          peerDevice: entry.row.peerDevice || undefined,
+          entries: [entry],
+        };
+        emitted.set(key, group);
+        out.push(group);
+      }
+    } else {
+      out.push({ kind: "thread", entry });
+    }
+  }
+  return out;
 }

@@ -29,9 +29,12 @@ import {
 } from "../lib/format";
 import {
   buildThreadedSessionEntries,
+  childGroupLabel,
+  groupOrphanThreadedEntries,
   isSubSessionRow,
   sessionOriginMeta,
   shortSessionId,
+  type SessionDisplayEntry,
   type ThreadedSessionEntry,
 } from "../lib/sessionsTree";
 import {
@@ -701,7 +704,7 @@ export function SessionsPage({
     if (hierarchyFilter === "sub-only") {
       return items
         .filter((row) => isSubSessionRow(row))
-        .map((row) => ({ row, children: [] as SessionListItem[] }));
+        .map((row) => ({ row, children: [] as SessionListItem[], childNodes: [] as ThreadedSessionEntry[] }));
     }
     const threaded = buildThreadedSessionEntries(items);
     if (hierarchyFilter === "with-subs") {
@@ -763,7 +766,7 @@ export function SessionsPage({
           hierarchyFilter === "sub-only"
             ? group.sessions
                 .filter((row) => isSubSessionRow(row))
-                .map((row) => ({ row, children: [] as SessionListItem[] }))
+                .map((row) => ({ row, children: [] as SessionListItem[], childNodes: [] as ThreadedSessionEntry[] }))
             : buildThreadedSessionEntries(group.sessions).filter((entry) =>
                 hierarchyFilter === "with-subs"
                   ? entry.children.length > 0 || (entry.row.subsessionCount ?? 0) > 0
@@ -1242,7 +1245,7 @@ export function SessionsPage({
                           handleSelectRow(parentLookup);
                         } else {
                           onOpenDetail({
-                            tool: row.tool,
+                            tool: row.parentTool || row.tool,
                             sessionId: row.parentSessionId!,
                             peerDevice: row.peerDevice || undefined,
                           });
@@ -1266,7 +1269,7 @@ export function SessionsPage({
                     className="pointer-events-auto relative z-[1] ml-0.5 inline-flex items-center gap-1 rounded-full bg-primary/12 px-2 py-[1px] text-[10.5px] font-medium text-accent-foreground transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
                   >
                     <IconGitBranch size={10} />
-                    <span>{fmtInt(totalSubCount)} 子代理</span>
+                    <span>{childGroupLabel(mergedChildren, totalSubCount)}</span>
                     {expanded ? <IconChevronDown size={10} /> : <IconChevronRight size={10} />}
                   </button>
                 ) : null}
@@ -1329,6 +1332,18 @@ export function SessionsPage({
             ) : (
               mergedChildren.map((child) => {
                 const cKey = sessionRowKey(child);
+                const cPKey = `${child.peerDevice ?? "local"}:${child.sessionId}`;
+                const cNode = entry.childNodes.find((n) => sessionRowKey(n.row) === cKey);
+                const cInlineKids = cNode?.children ?? [];
+                const cBucket = fetchedChildrenMap[cPKey] ?? sessionsPageStore.childrenCache.get(cPKey);
+                const cMergedKids = mergeChildrenForParent(child, cInlineKids);
+                const cTotalSubs = Math.max(
+                  cMergedKids.length,
+                  cBucket?.total ?? 0,
+                  child.subsessionCount ?? 0,
+                );
+                const cHasSubs = cTotalSubs > 0;
+                const cExpanded = isParentExpanded(cKey, cHasSubs, cInlineKids.length > 0);
                 const cSelected = selectedSession ? sessionRowKey(selectedSession) === cKey : false;
                 const cOrigin = sessionOriginMeta(child) ?? {
                   label: "子代理",
@@ -1338,71 +1353,167 @@ export function SessionsPage({
                 const cStamp = child.updatedAt ?? child.createdAt ?? 0;
 
                 return (
-                  <button
-                    key={cKey}
-                    type="button"
-                    data-selected={cSelected ? "true" : undefined}
-                    onClick={() => handleSelectRow(child)}
-                    onDoubleClick={() => openFullDetail(child)}
-                    className="tp-subsession-row focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        className={`tp-tag ${
-                          cOrigin.tone === "amber"
-                            ? "tp-tag-amber"
-                            : cOrigin.tone === "primary"
-                              ? "tp-tag-primary"
-                              : "tp-tag-soft"
-                        }`}
+                  <div key={cKey} className="min-w-0">
+                    <div
+                      data-selected={cSelected ? "true" : undefined}
+                      className="tp-subsession-row relative"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={cSelected}
+                        aria-label={`选择会话 ${child.title || child.threadSource || child.sessionId}`}
+                        onClick={() => handleSelectRow(child)}
+                        onDoubleClick={() => openFullDetail(child)}
+                        className="absolute inset-0 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45"
+                      />
+                      <div className="pointer-events-none relative flex min-w-0 items-center gap-2">
+                        <span
+                          className={`tp-tag ${
+                            cOrigin.tone === "amber"
+                              ? "tp-tag-amber"
+                              : cOrigin.tone === "primary"
+                                ? "tp-tag-primary"
+                                : "tp-tag-soft"
+                          }`}
+                        >
+                          <IconGitBranch size={9} />
+                          <span>{cOrigin.label}</span>
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-medium text-foreground">
+                              {child.title || child.threadSource || child.sessionId}
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                              {shortSessionId(child.sessionId)}
+                            </span>
+                          </div>
+                          <div className="num flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] text-muted-foreground">
+                            <span className="truncate">{child.primaryModel || child.toolLabel}</span>
+                            {!child.hostOnly ? <span>· {fmtInt(child.requests)} 请求</span> : null}
+                            {cHasSubs ? (
+                              <button
+                                type="button"
+                                aria-expanded={cExpanded}
+                                onClick={() => toggleParent(child, cKey, cExpanded)}
+                                className="pointer-events-auto relative z-[1] ml-0.5 inline-flex items-center gap-1 rounded-full bg-primary/12 px-1.5 py-[1px] text-[10px] font-medium text-accent-foreground transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                              >
+                                <IconGitBranch size={9} />
+                                <span>{childGroupLabel(cMergedKids, cTotalSubs)}</span>
+                                {cExpanded ? <IconChevronDown size={9} /> : <IconChevronRight size={9} />}
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="pointer-events-none relative num hidden text-right text-[11px] text-muted-foreground sm:block">
+                        {child.hostOnly
+                          ? "—"
+                          : isUnpriced(child)
+                            ? "未定价"
+                            : child.costCny > 0
+                              ? fmtMoney(child.costCny, currency, fxRate)
+                              : "—"}
+                      </div>
+
+                      <div className="pointer-events-none relative num text-right text-xs font-semibold text-foreground">
+                        {child.hostOnly ? "—" : fmtTokensCompact(child.totalTokens)}
+                      </div>
+
+                      <div
+                        className="pointer-events-none relative num hidden text-right text-[10.5px] text-muted-foreground sm:block"
+                        title={cStamp ? fmtFullTime(cStamp) : undefined}
                       >
-                        <IconGitBranch size={9} />
-                        <span>{cOrigin.label}</span>
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-xs font-medium text-foreground">
-                            {child.title || child.threadSource || child.sessionId}
-                          </span>
-                          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                            {shortSessionId(child.sessionId)}
-                          </span>
-                        </div>
-                        <div className="num truncate text-[10.5px] text-muted-foreground">
-                          {child.primaryModel || child.toolLabel}
-                          {!child.hostOnly ? ` · ${fmtInt(child.requests)} 请求` : ""}
-                        </div>
+                        {formatRelativeTime(cStamp)}
                       </div>
                     </div>
 
-                    <div className="num hidden text-right text-[11px] text-muted-foreground sm:block">
-                      {child.hostOnly
-                        ? "—"
-                        : isUnpriced(child)
-                          ? "未定价"
-                          : child.costCny > 0
-                            ? fmtMoney(child.costCny, currency, fxRate)
-                            : "—"}
-                    </div>
-
-                    <div className="num text-right text-xs font-semibold text-foreground">
-                      {child.hostOnly ? "—" : fmtTokensCompact(child.totalTokens)}
-                    </div>
-
-                    <div
-                      className="num hidden text-right text-[10.5px] text-muted-foreground sm:block"
-                      title={cStamp ? fmtFullTime(cStamp) : undefined}
-                    >
-                      {formatRelativeTime(cStamp)}
-                    </div>
-                  </button>
+                    {cExpanded ? (
+                      <div className="tp-subsession-branch" role="group" aria-label={`${child.title || child.sessionId} 的子项`}>
+                        {cMergedKids.length === 0 && loadingChildrenMap[cPKey] ? (
+                          <div className="py-1" role="status" aria-busy="true">
+                            <div className="skeleton h-7 w-full rounded-lg" />
+                          </div>
+                        ) : (
+                          cMergedKids.map((grand) => {
+                            const gKey = sessionRowKey(grand);
+                            const gSelected = selectedSession ? sessionRowKey(selectedSession) === gKey : false;
+                            const gOrigin = sessionOriginMeta(grand) ?? {
+                              label: "子代理",
+                              tone: "primary" as const,
+                              isSub: true,
+                            };
+                            const gStamp = grand.updatedAt ?? grand.createdAt ?? 0;
+                            return (
+                              <button
+                                key={gKey}
+                                type="button"
+                                data-selected={gSelected ? "true" : undefined}
+                                onClick={() => handleSelectRow(grand)}
+                                onDoubleClick={() => openFullDetail(grand)}
+                                className="tp-subsession-row focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span
+                                    className={`tp-tag ${
+                                      gOrigin.tone === "amber"
+                                        ? "tp-tag-amber"
+                                        : gOrigin.tone === "primary"
+                                          ? "tp-tag-primary"
+                                          : "tp-tag-soft"
+                                    }`}
+                                  >
+                                    <IconGitBranch size={9} />
+                                    <span>{gOrigin.label}</span>
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="truncate text-xs font-medium text-foreground">
+                                        {grand.title || grand.threadSource || grand.sessionId}
+                                      </span>
+                                      <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                                        {shortSessionId(grand.sessionId)}
+                                      </span>
+                                    </div>
+                                    <div className="num truncate text-[10.5px] text-muted-foreground">
+                                      {grand.primaryModel || grand.toolLabel}
+                                      {!grand.hostOnly ? ` · ${fmtInt(grand.requests)} 请求` : ""}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="num hidden text-right text-[11px] text-muted-foreground sm:block">
+                                  {grand.hostOnly
+                                    ? "—"
+                                    : isUnpriced(grand)
+                                      ? "未定价"
+                                      : grand.costCny > 0
+                                        ? fmtMoney(grand.costCny, currency, fxRate)
+                                        : "—"}
+                                </div>
+                                <div className="num text-right text-xs font-semibold text-foreground">
+                                  {grand.hostOnly ? "—" : fmtTokensCompact(grand.totalTokens)}
+                                </div>
+                                <div
+                                  className="num hidden text-right text-[10.5px] text-muted-foreground sm:block"
+                                  title={gStamp ? fmtFullTime(gStamp) : undefined}
+                                >
+                                  {formatRelativeTime(gStamp)}
+                                </div>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
                 );
               })
             )}
             {childBucket?.hasMore ? (
               <div className="num flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] text-muted-foreground">
                 <span>
-                  已加载 {fmtInt(mergedChildren.length)} / {fmtInt(totalSubCount)} 个子代理
+                  已加载 {fmtInt(mergedChildren.length)} / {fmtInt(totalSubCount)} 项
                 </span>
                 <Button
                   variant="surface"
@@ -1720,7 +1831,58 @@ export function SessionsPage({
 
                     {open ? (
                       <div>
-                        {shownEntries.map((entry) => renderThreadedRow(entry, true))}
+                        {(hierarchyFilter === "sub-only"
+                          ? shownEntries.map((entry): SessionDisplayEntry => ({ kind: "thread", entry }))
+                          : groupOrphanThreadedEntries(shownEntries)
+                        ).map((display) => {
+                          if (display.kind === "thread") {
+                            return renderThreadedRow(display.entry, true);
+                          }
+                          const parentShort = shortSessionId(display.parentSessionId);
+                          const parentName = display.parentTitle || parentShort;
+                          return (
+                            <div
+                              key={`orphan:${display.key}`}
+                              className="border-b border-border/45 last:border-b-0"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-[11.5px] text-muted-foreground">
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <IconGitBranch size={12} className="shrink-0 text-muted-foreground/80" />
+                                  <span className="truncate font-medium text-foreground/85">
+                                    所属主会话：{parentName}
+                                  </span>
+                                  {parentName !== parentShort ? (
+                                    <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                                      {parentShort}
+                                    </span>
+                                  ) : null}
+                                  <span className="tp-tag tp-tag-soft num">
+                                    {childGroupLabel(
+                                      display.entries.map((e) => e.row),
+                                      display.entries.length,
+                                    )}
+                                  </span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenDetail({
+                                      tool: display.parentTool,
+                                      sessionId: display.parentSessionId,
+                                      peerDevice: display.peerDevice,
+                                    })
+                                  }
+                                  className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                                >
+                                  打开主会话 →
+                                </button>
+                              </div>
+                              <div className="tp-subsession-branch" role="group" aria-label={`所属 ${parentName} 的子会话`}>
+                                {display.entries.map((entry) => renderThreadedRow(entry, true))}
+                              </div>
+                            </div>
+                          );
+                        })}
                         {remainingEntries > 0 ? (
                           <div className="border-t border-border/45 px-4 py-2 text-center">
                             <button
@@ -1756,7 +1918,60 @@ export function SessionsPage({
                   <span className="text-right">Token</span>
                   <span className="text-right">最近活跃</span>
                 </div>
-                <div>{timeEntries.map((entry) => renderThreadedRow(entry, false))}</div>
+                <div>
+                  {(hierarchyFilter === "sub-only"
+                    ? timeEntries.map((entry): SessionDisplayEntry => ({ kind: "thread", entry }))
+                    : groupOrphanThreadedEntries(timeEntries)
+                  ).map((display) => {
+                    if (display.kind === "thread") {
+                      return renderThreadedRow(display.entry, false);
+                    }
+                    const parentShort = shortSessionId(display.parentSessionId);
+                    const parentName = display.parentTitle || parentShort;
+                    return (
+                      <div
+                        key={`orphan:${display.key}`}
+                        className="border-b border-border/45 last:border-b-0"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-[11.5px] text-muted-foreground">
+                          <span className="flex min-w-0 items-center gap-2">
+                            <IconGitBranch size={12} className="shrink-0 text-muted-foreground/80" />
+                            <span className="truncate font-medium text-foreground/85">
+                              所属主会话：{parentName}
+                            </span>
+                            {parentName !== parentShort ? (
+                              <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                                {parentShort}
+                              </span>
+                            ) : null}
+                            <span className="tp-tag tp-tag-soft num">
+                              {childGroupLabel(
+                                display.entries.map((e) => e.row),
+                                display.entries.length,
+                              )}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenDetail({
+                                tool: display.parentTool,
+                                sessionId: display.parentSessionId,
+                                peerDevice: display.peerDevice,
+                              })
+                            }
+                            className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                          >
+                            打开主会话 →
+                          </button>
+                        </div>
+                        <div className="tp-subsession-branch" role="group" aria-label={`所属 ${parentName} 的子会话`}>
+                          {display.entries.map((entry) => renderThreadedRow(entry, false))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
 
                 {/* Pagination Footer */}
                 {total > limit || pageIndex > 0 ? (
@@ -1854,7 +2069,7 @@ export function SessionsPage({
                       handleSelectRow(selectedParent);
                     } else {
                       onOpenDetail({
-                        tool: selectedSession.tool,
+                        tool: selectedSession.parentTool || selectedSession.tool,
                         sessionId: selectedSession.parentSessionId!,
                         peerDevice: selectedSession.peerDevice || undefined,
                       });

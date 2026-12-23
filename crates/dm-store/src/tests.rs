@@ -2989,3 +2989,163 @@ fn hierarchy_filters_exclude_self_links_cross_tool_and_wsl_host_links() -> Resul
     assert_eq!(local_row.subsession_count, 1);
     Ok(())
 }
+
+#[expect(clippy::too_many_arguments, reason = "concise test fixture builder")]
+fn make_host_link(
+    instance: &str,
+    host_id: &str,
+    tool: Tool,
+    acp_id: &str,
+    parent_host_id: Option<&str>,
+    title: &str,
+    origin: &str,
+    updated_at: i64,
+) -> crate::HostSessionLink {
+    crate::HostSessionLink {
+        host_instance_id: instance.to_owned(),
+        host_session_id: host_id.to_owned(),
+        agent_id: tool.id().to_owned(),
+        tool,
+        acp_session_id: acp_id.to_owned(),
+        parent_host_session_id: parent_host_id.map(ToOwned::to_owned),
+        title: Some(title.to_owned()),
+        project_path: None,
+        origin: Some(origin.to_owned()),
+        model: None,
+        created_at: Some(1_000),
+        updated_at: Some(updated_at),
+        takeover_linked: false,
+        archived: false,
+    }
+}
+
+fn seed_cross_tool_host_fixture(writer: &mut Writer) -> Result<()> {
+    let mut parent = indexed(b"local", "agy-parent");
+    parent.title = Some("Main Host Task".to_owned());
+    parent.updated_at = Some(9_000);
+    let mut agy_child = indexed(b"local", "agy-child");
+    agy_child.title = Some("Carbon Design".to_owned());
+    agy_child.updated_at = Some(8_500);
+    let mut agy_grandchild = indexed(b"local", "agy-grandchild");
+    agy_grandchild.title = Some("Visual Auditor".to_owned());
+    agy_grandchild.updated_at = Some(8_200);
+    let mut omp_child = indexed(b"local", "omp-child");
+    omp_child.title = Some("Kimi Design Review".to_owned());
+    omp_child.updated_at = Some(8_800);
+
+    writer.sync(
+        Tool::Antigravity,
+        &[],
+        &[],
+        &[parent, agy_child, agy_grandchild],
+        &checkpoint(),
+    )?;
+    writer.sync(Tool::Omp, &[], &[], &[omp_child], &checkpoint())?;
+    writer.sync_desktop_host_links(&[
+        make_host_link(
+            "host-a",
+            "h-root",
+            Tool::Antigravity,
+            "agy-parent",
+            None,
+            "Main Host Task",
+            "user",
+            9_000,
+        ),
+        make_host_link(
+            "host-a",
+            "h-child-agy",
+            Tool::Antigravity,
+            "agy-child",
+            Some("h-root"),
+            "Carbon Design",
+            "subsession",
+            8_500,
+        ),
+        make_host_link(
+            "host-a",
+            "h-grand-agy",
+            Tool::Antigravity,
+            "agy-grandchild",
+            Some("h-child-agy"),
+            "Visual Auditor",
+            "subagent",
+            8_200,
+        ),
+        make_host_link(
+            "host-a",
+            "h-child-omp",
+            Tool::Omp,
+            "omp-child",
+            Some("h-root"),
+            "Kimi Design Review",
+            "subsession",
+            8_800,
+        ),
+        // Same host_session_id in a different host instance must not collide.
+        make_host_link(
+            "host-b",
+            "h-root",
+            Tool::Codex,
+            "other-host-root",
+            None,
+            "Other Host Root",
+            "user",
+            7_000,
+        ),
+    ])?;
+    Ok(())
+}
+
+#[test]
+fn cross_tool_host_link_parent_child_counts_titles_and_with_subs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(dir.path())?;
+    seed_cross_tool_host_fixture(&mut writer)?;
+
+    let pricing = PriceSettings::default();
+    let with_subs = reader.list_sessions(
+        &super::SessionListFilter {
+            hierarchy: Some(super::SessionHierarchyFilter::WithSubs),
+            limit: 20,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    let root_row = with_subs
+        .items
+        .iter()
+        .find(|i| i.session.key.id == "agy-parent")
+        .expect("antigravity root should match WithSubs");
+    assert_eq!(root_row.subsession_count, 2);
+    let child_row = with_subs
+        .items
+        .iter()
+        .find(|i| i.session.key.id == "agy-child")
+        .expect("antigravity child has grandchild");
+    assert_eq!(child_row.subsession_count, 1);
+
+    let children = reader.list_sessions(
+        &super::SessionListFilter {
+            parent_session_id: Some("agy-parent"),
+            limit: 20,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    let child_ids: Vec<_> = children
+        .items
+        .iter()
+        .map(|i| (i.tool, i.session.key.id.as_str()))
+        .collect();
+    assert!(child_ids.contains(&(Tool::Antigravity, "agy-child")));
+    assert!(child_ids.contains(&(Tool::Omp, "omp-child")));
+    let omp_row = children
+        .items
+        .iter()
+        .find(|i| i.session.key.id == "omp-child")
+        .expect("omp cross-tool child present");
+    assert_eq!(omp_row.parent_tool.as_deref(), Some("antigravity"));
+    assert_eq!(omp_row.parent_title.as_deref(), Some("Main Host Task"));
+    Ok(())
+}

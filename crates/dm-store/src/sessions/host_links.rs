@@ -274,9 +274,17 @@ pub(super) fn enrich_native_items(
             "WITH page(idx,tool,scope,session_id) AS (VALUES {values})
              SELECT p.idx,l.host_session_id,
                     COALESCE((SELECT parent.acp_session_id FROM session_links parent
-                              WHERE parent.host_session_id = l.parent_host_session_id LIMIT 1),
+                              WHERE parent.host_instance_id = l.host_instance_id
+                                AND parent.host_session_id = l.parent_host_session_id
+                              ORDER BY parent.native_scope IS NULL, parent.updated_at DESC, parent.tool, parent.acp_session_id
+                              LIMIT 1),
                              l.parent_host_session_id),
-                    l.title,l.project_path,l.origin,l.model,l.takeover_linked,{archived_expr}
+                    l.title,l.project_path,l.origin,l.model,l.takeover_linked,{archived_expr},
+                    (SELECT parent.tool FROM session_links parent
+                     WHERE parent.host_instance_id = l.host_instance_id
+                       AND parent.host_session_id = l.parent_host_session_id
+                     ORDER BY parent.native_scope IS NULL, parent.updated_at DESC, parent.tool, parent.acp_session_id
+                     LIMIT 1)
              FROM page p CROSS JOIN session_links l
              ON l.tool = p.tool AND l.acp_session_id = p.session_id
                  AND (l.native_scope = p.scope OR l.native_scope IS NULL)
@@ -315,6 +323,7 @@ pub(super) fn enrich_native_items(
             }
             if item.session.relation.parent_session_id.is_none() {
                 item.session.relation.parent_session_id = row.get(2)?;
+                item.parent_tool = row.get(9)?;
             }
             if item.session.relation.session_origin.is_none() {
                 item.session.relation.session_origin = row.get(5)?;
@@ -343,10 +352,18 @@ pub(super) fn load_host_only_items(
     let sql = format!(
         "SELECT l.host_instance_id, l.host_session_id, l.tool, l.acp_session_id,
                 COALESCE((SELECT parent.acp_session_id FROM session_links parent
-                          WHERE parent.host_session_id = l.parent_host_session_id LIMIT 1),
+                          WHERE parent.host_instance_id = l.host_instance_id
+                            AND parent.host_session_id = l.parent_host_session_id
+                          ORDER BY parent.native_scope IS NULL, parent.updated_at DESC, parent.tool, parent.acp_session_id
+                          LIMIT 1),
                          l.parent_host_session_id),
                 l.title, l.project_path, l.origin, l.model,
-                l.created_at, l.updated_at, l.takeover_linked, {archived_expr}
+                l.created_at, l.updated_at, l.takeover_linked, {archived_expr},
+                (SELECT parent.tool FROM session_links parent
+                 WHERE parent.host_instance_id = l.host_instance_id
+                   AND parent.host_session_id = l.parent_host_session_id
+                 ORDER BY parent.native_scope IS NULL, parent.updated_at DESC, parent.tool, parent.acp_session_id
+                 LIMIT 1)
          FROM session_links l
          WHERE NOT EXISTS (
                SELECT 1 FROM {table} v
@@ -438,11 +455,19 @@ fn load_parent_ids_with_children(
     };
     let link_sql = format!(
         "SELECT DISTINCT
-            l.tool,
+            COALESCE((SELECT p.tool FROM session_links p
+                      WHERE p.host_instance_id = l.host_instance_id
+                        AND p.host_session_id = l.parent_host_session_id
+                      ORDER BY p.native_scope IS NULL, p.updated_at DESC, p.tool, p.acp_session_id
+                      LIMIT 1),
+                     l.tool) AS resolved_parent_tool,
             COALESCE((SELECT p.acp_session_id FROM session_links p
                       WHERE p.host_instance_id = l.host_instance_id
-                        AND p.host_session_id = l.parent_host_session_id LIMIT 1),
+                        AND p.host_session_id = l.parent_host_session_id
+                      ORDER BY p.native_scope IS NULL, p.updated_at DESC, p.tool, p.acp_session_id
+                      LIMIT 1),
                      l.parent_host_session_id) AS resolved_parent,
+            l.tool AS child_tool,
             l.acp_session_id
         FROM session_links l
         WHERE l.parent_host_session_id IS NOT NULL
@@ -454,11 +479,12 @@ fn load_parent_ids_with_children(
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
         ))
     })? {
-        let (tool_id, parent_id, child_id) = row?;
-        if !parent_id.trim().is_empty() && parent_id != child_id {
-            parents.insert((tool_id, parent_id));
+        let (parent_tool, parent_id, child_tool, child_id) = row?;
+        if !parent_id.trim().is_empty() && (parent_id != child_id || parent_tool != child_tool) {
+            parents.insert((parent_tool, parent_id));
         }
     }
     Ok(parents)
@@ -496,6 +522,7 @@ fn host_only_row_to_item(
     let updated_at: Option<i64> = row.get(10)?;
     let takeover_linked = row.get::<_, i64>(11)? != 0;
     let archived = row.get::<_, i64>(12)? != 0;
+    let parent_tool: Option<String> = row.get(13)?;
 
     if let Some(want_parent) = filter
         .parent_session_id
@@ -578,6 +605,7 @@ fn host_only_row_to_item(
             takeover_linked,
             subsession_count: 0,
             parent_title: None,
+            parent_tool,
         }),
     )))
 }

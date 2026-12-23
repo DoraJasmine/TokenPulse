@@ -45,7 +45,7 @@ Working across multiple AI coding tools and machines — desktop, WSL, and remot
 - **Live Official Quotas**: Monitor 5-hour and weekly remaining windows, reset countdowns, and plan tiers for Codex (including reset credits & expiry reminders), Kimi Code, and Antigravity — automatically merging the same account across devices while keeping separate accounts isolated. A plan used through both a CLI tool and omp gets a single card that keeps the newer reading. ZCode's plan balance is shown with its used and total amounts and when it runs out.
 - **One-Click Multi-Device Pairing**: Built-in sudo-free SSH deployment and encrypted tunnels connect WSL, remote Linux servers, and remote Windows machines effortlessly, with per-device sync & visibility toggles and 1-click remote upgrades.
 - **Cross-Device Sessions Hub**: Search sessions across all machines by workspace, tool, device, or archive status, read sanitized full transcripts, and copy native resume commands (`claude --resume`, `codex resume`, etc.) in one click.
-- **9-Tool MCP & Skills Matrix**: Manage global and project-level MCP servers (with live connectivity checks) and distribute shared Skills across 9 tools from one matrix, with automatic backups before every edit.
+- **9-Tool Read-Only MCP & Skills Inventory**: Browse global and project-level MCP servers and shared Skills across 9 tools in one compact list, inspect per-tool config differences and `SKILL.md` previews without modifying local files or exposing plaintext secrets.
 - **Fast, Native & Private**: Zero extra runtime required, low-memory system tray residency, local-only processing with no code or prompt uploads and no plaintext secrets exposed to the UI.
 
 ---
@@ -96,18 +96,18 @@ Browse local and remote sessions grouped by workspace with `Token` totals, synce
 
 <img src="assets/screenshots/sessions.png" alt="TokenPulse Cross-Device Sessions Hub" width="100%" />
 
-### 5. MCP & Skills Asset Matrix
-Manage extensions across 9 tools in one view: toggle, edit, import, and health-check global or project MCP servers, or distribute shared Skills across tools with automatic config backups.
+### 5. Read-Only MCP & Skills Inventory
+Inspect MCP servers and Skills across 9 tools in one compact read-only list under **Extensions**: each row displays only configured/installed tool chips (with muted disabled markers and full lists in hover cards), opening per-tool config details or read-only `SKILL.md` previews without modifying local files.
 
 <table>
   <tr>
     <td width="50%">
-      <img src="assets/screenshots/mcp.png" alt="MCP Server Matrix" width="100%" />
-      <p align="center"><sub>Global &amp; Project MCP Matrix with Connectivity Checks</sub></p>
+      <img src="assets/screenshots/mcp.png" alt="Read-only MCP inventory" width="100%" />
+      <p align="center"><sub>Global &amp; Project Read-Only MCP Inventory &amp; Details</sub></p>
     </td>
     <td width="50%">
-      <img src="assets/screenshots/skills.png" alt="Cross-Tool Skills Matrix" width="100%" />
-      <p align="center"><sub>Cross-Tool Skills Distribution &amp; Directory Import</sub></p>
+      <img src="assets/screenshots/skills.png" alt="Read-only Skills inventory" width="100%" />
+      <p align="center"><sub>Cross-Tool Skills Inventory &amp; Read-Only Previews</sub></p>
     </td>
   </tr>
 </table>

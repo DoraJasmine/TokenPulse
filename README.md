@@ -45,7 +45,7 @@
 - **实时官方额度监控**：直连查看 Codex（含官方重置卡与过期提醒）、Kimi Code、Antigravity 的 5 小时与每周剩余额度、重置倒计时与会员等级，多设备同一账号自动合并、多账号清晰隔离；同一套餐在命令行工具和 omp 中使用时只显示一张卡片，并保留较新的读数；ZCode 的套餐余额、已用／总量与到期时间一并显示。
 - **多设备一键联通**：内置 SSH 一键免 sudo 部署与加密隧道，直接连接 WSL、远程 Linux 服务器或远程 Windows 开发机，每台设备独立控制同步与显示，还能在桌面端一键升级远端服务。
 - **跨设备会话中心**：按工作区、工具、设备与归档状态统一搜索全部历史会话，支持脱敏阅读完整对话，并一键复制原生续聊命令（如 `claude --resume`、`codex resume`）。
-- **9 工具 MCP & Skills 矩阵**：在一个页面集中管理 9 款工具的全局与项目级 MCP 服务器（支持连通性测试）及共享 Skills 一键分发，每次修改自动备份配置。
+- **9 工具 MCP & Skills 只读盘点**：在一个紧凑清单页面跨 9 款工具只读查看全局与项目级 MCP 服务器及共享 Skills 的安装分布、配置差异与 `SKILL.md` 内容，绝不改写本地配置，也不回显密钥明文。
 - **轻快、原生、数据完全留在本机**：开箱即用无需额外运行环境，低内存驻留系统托盘；所有统计与查询都在本地完成，不上传代码与对话内容，不向界面明文暴露密钥。
 
 ---
@@ -96,18 +96,18 @@
 
 <img src="assets/screenshots/sessions.png" alt="TokenPulse 跨设备会话中心" width="100%" />
 
-### 5. MCP 与 Skills 统一管理矩阵
-在「扩展中心」用勾选矩阵跨 9 款工具统一管理扩展资产：随时启停、编辑、导入并检测 MCP 服务连通性，或把常用 Skills 一键同步到多款工具中，改写前自动留存备份。
+### 5. MCP 与 Skills 只读盘点
+在「拓展」中以紧凑清单跨 9 款工具只读查看 MCP 服务器与 Skills：每行仅展示已配置/已安装的工具标签（支持停用态弱化与悬停展开），点击可打开按工具逐项展示的配置详情或 `SKILL.md` 只读预览；界面不修改任何本地文件或目录。
 
 <table>
   <tr>
     <td width="50%">
-      <img src="assets/screenshots/mcp.png" alt="MCP 服务器矩阵" width="100%" />
-      <p align="center"><sub>全局 / 项目级 MCP 管理与连通性检测</sub></p>
+      <img src="assets/screenshots/mcp.png" alt="MCP 服务器只读清单" width="100%" />
+      <p align="center"><sub>全局 / 项目级 MCP 只读清单与配置详情</sub></p>
     </td>
     <td width="50%">
-      <img src="assets/screenshots/skills.png" alt="Skills 跨工具矩阵" width="100%" />
-      <p align="center"><sub>跨工具 Skills 一键分发与目录导入</sub></p>
+      <img src="assets/screenshots/skills.png" alt="Skills 只读清单" width="100%" />
+      <p align="center"><sub>跨工具 Skills 分布与只读预览</sub></p>
     </td>
   </tr>
 </table>

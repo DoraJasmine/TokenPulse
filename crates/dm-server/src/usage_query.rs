@@ -1909,6 +1909,7 @@ fn session_item_to_json(item: &dm_store::SessionListItem, ui: &UiSettings) -> Va
         "primaryModel": item.primary_model,
         "parentSessionId": item.session.relation.parent_session_id,
         "parentTitle": item.parent_title,
+        "parentTool": item.parent_tool,
         "sessionOrigin": item.session.relation.session_origin,
         "threadSource": item.session.relation.thread_source,
         "subsessionCount": item.subsession_count,
