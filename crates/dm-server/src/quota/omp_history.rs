@@ -55,7 +55,9 @@ fn window_kind(label: &str) -> Option<(u8, &'static str, &'static str)> {
             .windows(2)
             .any(|pair| matches!(pair, [n, unit] if *n == count && units.contains(unit)))
     };
-    if has("monthly") || has("month") || has("30d") || counts("30", &["day", "days"]) {
+    if (has("monthly") || has("month")) && has("code") {
+        Some((3, "bucket:month-code", "Monthly code"))
+    } else if has("monthly") || has("month") || has("30d") || counts("30", &["day", "days"]) {
         Some((2, "monthly", "Monthly"))
     } else if has("5h") || counts("5", &["hour", "hours"]) {
         Some((0, "session", "5-hour"))
@@ -332,6 +334,9 @@ mod tests {
             row("kimi-code", KIMI, "7 Day", 0.5, 7 * HOUR),
             // Recorded in the same instant: the more precise share comes last.
             row("kimi-code", KIMI, "limit_7d", 0.504, 7 * HOUR),
+            // Monthly total and Monthly code must stay distinct and never overwrite each other.
+            row("kimi-code", KIMI, "Monthly total", 0.7098, 20 * 24 * HOUR),
+            row("kimi-code", KIMI, "Monthly code", 0.69, 20 * 24 * HOUR),
             // An older recording of the same window does not replace the newer one.
             OmpUsageRow {
                 recorded_at: NOW - 2 * HOUR,
@@ -354,7 +359,7 @@ mod tests {
         assert_eq!(kimi.account_key, format!("kimi:default:{KIMI}"));
         assert_eq!(kimi.tool, "kimi-code");
         assert_eq!(kimi.source.as_deref(), Some(SOURCE));
-        assert_eq!(kimi.windows.len(), 2);
+        assert_eq!(kimi.windows.len(), 4);
         assert_eq!(kimi.windows[0].kind, "session");
         assert_eq!(kimi.windows[0].used_percent, 20.0);
         assert_eq!(
@@ -364,6 +369,10 @@ mod tests {
         assert_eq!(kimi.windows[1].label, "Weekly");
         assert_eq!(kimi.windows[1].used_percent, 50.4);
         assert_eq!(kimi.windows[1].resets_at, iso(Some(NOW + 7 * HOUR)));
+        assert_eq!(kimi.windows[2].kind, "monthly");
+        assert!((kimi.windows[2].used_percent - 70.98).abs() < 1e-6);
+        assert_eq!(kimi.windows[3].kind, "bucket:month-code");
+        assert!((kimi.windows[3].used_percent - 69.0).abs() < 1e-6);
 
         let codex = card("openai").expect("the Codex account is read");
         assert_eq!(codex.account_key, format!("openai:{CODEX}"));
@@ -415,6 +424,11 @@ mod tests {
             ("Weekly limit", Some((1, "weekly", "Weekly"))),
             ("7 Day", Some((1, "weekly", "Weekly"))),
             ("limit_7d", Some((1, "weekly", "Weekly"))),
+            ("Monthly total", Some((2, "monthly", "Monthly"))),
+            (
+                "Monthly code",
+                Some((3, "bucket:month-code", "Monthly code")),
+            ),
             ("Monthly allowance", Some((2, "monthly", "Monthly"))),
             ("30 days", Some((2, "monthly", "Monthly"))),
             ("requests per minute", None),

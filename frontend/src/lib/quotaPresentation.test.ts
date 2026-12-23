@@ -370,7 +370,25 @@ test("windowPaceRemaining and urgency rank behave deterministically", () => {
 test("monthly windows get a Chinese label and omp readings say which reading is used", () => {
   assert.equal(formatConsumptionWindowLabel("google", "monthly"), "每月");
   assert.equal(formatCompactConsumptionWindowLabel("openai", "monthly", false), "每月");
+  assert.equal(formatConsumptionWindowLabel("kimi-code", "bucket:month-code"), "月度 · Code");
+  assert.equal(formatCompactConsumptionWindowLabel("kimi-code", "bucket:month-code", false), "月度 Code");
   assert.equal(formatConsumptionWindowLabel("openai", "weekly"), "每周");
+
+  // Kimi's modern 5h + monthly card keeps `bucket:month-code` folded under `+1 窗`
+  // so standard 2-slot card height stays balanced while preserving full detail.
+  const kimiModern = partitionProviderWindows([
+    { kind: "bucket:month-code", label: "Monthly code", usedPercent: 69, resetsAt: "2027-01-01T00:00:00Z" },
+    { kind: "monthly", label: "Monthly", usedPercent: 70.98, resetsAt: "2027-01-01T00:00:00Z" },
+    { kind: "session", label: "5-hour", usedPercent: 0, resetsAt: "2026-12-23T15:34:41Z" },
+  ]);
+  assert.deepEqual(
+    kimiModern.primary.map((w) => w.kind),
+    ["session", "monthly"],
+  );
+  assert.deepEqual(
+    kimiModern.secondary.map((w) => w.kind),
+    ["bucket:month-code"],
+  );
 
   const statuses: OmpReadingStatus[] = [
     "merged",

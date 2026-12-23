@@ -220,13 +220,20 @@ function isThirdPartyQuotaWindow(kind: string): boolean {
   );
 }
 
+function isKimiMonthlyCodeBucket(kind: string): boolean {
+  const lower = kind.toLowerCase();
+  return lower === "bucket:month-code" || lower === "bucket:month_code";
+}
+
 export function quotaWindowSortRank(kind: string): number {
   const lower = kind.toLowerCase();
   if (lower === "session" || lower === "5h") return 0;
   if (lower === "weekly" || lower === "7d") return 1;
-  if (lower === "bucket:3p-5h" || lower === "bucket:3p_5h") return 2;
-  if (lower === "bucket:3p-weekly" || lower === "bucket:3p_weekly") return 3;
-  return 4;
+  if (lower === "monthly") return 2;
+  if (isKimiMonthlyCodeBucket(lower)) return 3;
+  if (lower === "bucket:3p-5h" || lower === "bucket:3p_5h") return 4;
+  if (lower === "bucket:3p-weekly" || lower === "bucket:3p_weekly") return 5;
+  return 6;
 }
 
 export function formatConsumptionWindowLabel(tool: string, win: string): string {
@@ -240,6 +247,7 @@ export function formatConsumptionWindowLabel(tool: string, win: string): string 
   if (lower === "session" || lower === "5h") return "5 小时";
   if (lower === "weekly" || lower === "7d") return "每周";
   if (lower === "monthly") return "每月";
+  if (isKimiMonthlyCodeBucket(lower)) return "月度 · Code";
   if (isOneTimeWindow(win)) return "一次性额度";
   return win.replace(/^bucket:/i, "");
 }
@@ -351,7 +359,9 @@ export function partitionProviderWindows(windows: readonly QuotaWindow[]): {
   for (const w of sorted) {
     const visible = isThirdPartyQuotaWindow(w.kind)
       ? thirdPartyFamilyActive
-      : isPrimaryQuotaWindow(w.kind) || clampPercent(w.usedPercent) > 0.05;
+      : isKimiMonthlyCodeBucket(w.kind)
+        ? false
+        : isPrimaryQuotaWindow(w.kind) || clampPercent(w.usedPercent) > 0.05;
     if (visible) {
       primary.push(w);
     } else {
@@ -400,6 +410,7 @@ export function formatCompactConsumptionWindowLabel(
   if (lower === "session" || lower === "5h") return "5 小时";
   if (lower === "weekly" || lower === "7d") return "每周";
   if (lower === "monthly") return "每月";
+  if (isKimiMonthlyCodeBucket(lower)) return "月度 Code";
   if (isOneTimeWindow(win)) return "一次性";
   if (lower === "bucket:3p-5h" || lower === "bucket:3p_5h") return "Claude 5h";
   if (lower === "bucket:3p-weekly" || lower === "bucket:3p_weekly") return "Claude 周";

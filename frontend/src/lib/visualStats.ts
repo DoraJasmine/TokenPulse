@@ -483,6 +483,9 @@ function resolveWindowTitle(kind: string, label?: string): string {
   if (label === "5-hour" || (!label && kind === "session")) return "5 小时";
   if (label === "Weekly" || (!label && kind === "weekly")) return "每周";
   if (label === "Monthly" || (!label && kind === "monthly")) return "每月";
+  if (label === "Monthly code" || kind === "bucket:month-code" || kind === "bucket:month_code") {
+    return "月度 · Code";
+  }
   return label || kind;
 }
 
@@ -526,7 +529,14 @@ export function collectResetsAhead(
     for (const win of provider.windows) {
       // A one-time balance runs out rather than resetting, so it is not listed here.
       const kind = win.kind.toLowerCase();
-      if (kind === "one_time" || kind.startsWith("one_time:")) continue;
+      if (
+        kind === "one_time" ||
+        kind.startsWith("one_time:") ||
+        kind === "bucket:month-code" ||
+        kind === "bucket:month_code"
+      ) {
+        continue;
+      }
       if (!win.resetsAt) continue;
       const resetAtMs = Date.parse(win.resetsAt);
       if (!Number.isFinite(resetAtMs) || resetAtMs <= nowMs || resetAtMs > nowMs + SEVEN_DAYS_MS) {

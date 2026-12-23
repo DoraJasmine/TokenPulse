@@ -1089,29 +1089,144 @@ fn kimi_used_percent(detail: &Value) -> Option<f64> {
     .map(|p| p.clamp(0.0, 100.0))
 }
 
-fn parse_kimi_usage_body(body: &Value) -> Vec<QuotaWindow> {
-    let data = body.get("data").filter(|v| v.is_object()).unwrap_or(body);
+fn kimi_ratio_window(
+    obj: &Value,
+    kind: &str,
+    label: &str,
+    reset_keys: &[&str],
+) -> Option<QuotaWindow> {
+    let pct = pick_f64(obj, &["used_ratio", "usedRatio"])
+        .map(|ratio| (ratio * 100.0).clamp(0.0, 100.0))
+        .or_else(|| kimi_used_percent(obj))?;
+    let resets_at = reset_keys.iter().find_map(|k| parse_epoch_iso(obj.get(*k)));
+    Some(QuotaWindow {
+        kind: kind.to_owned(),
+        label: label.to_owned(),
+        used_percent: pct,
+        resets_at,
+        amounts: None,
+    })
+}
+
+fn parse_kimi_modern_usages(data: &Value, reset_keys: &[&str]) -> (Vec<QuotaWindow>, bool) {
     let mut windows = Vec::new();
+    let mut has_modern_monthly = false;
+    let Some(usages) = data.get("usages").and_then(Value::as_object) else {
+        return (windows, has_modern_monthly);
+    };
+    if let Some(w5h) = usages
+        .get("limit_5h")
+        .filter(|v| v.is_object())
+        .and_then(|v| kimi_ratio_window(v, "session", "5-hour", reset_keys))
+    {
+        windows.push(w5h);
+    }
+    if let Some(w_month) = usages
+        .get("limit_month_total")
+        .filter(|v| v.is_object())
+        .and_then(|v| kimi_ratio_window(v, "monthly", "Monthly", reset_keys))
+    {
+        has_modern_monthly = true;
+        windows.push(w_month);
+    }
+    if let Some(w_code) = usages
+        .get("limit_month_code")
+        .filter(|v| v.is_object())
+        .and_then(|v| kimi_ratio_window(v, "bucket:month-code", "Monthly code", reset_keys))
+    {
+        windows.push(w_code);
+    }
+    (windows, has_modern_monthly)
+}
+
+fn parse_kimi_limit_entry(entry: &Value, reset_keys: &[&str]) -> Option<QuotaWindow> {
+    let detail = ["detail", "usage", "quota"]
+        .iter()
+        .find_map(|k| entry.get(*k).filter(|v| v.is_object()))
+        .unwrap_or(entry);
+    let pct = kimi_used_percent(detail)?;
+    let win = ["window", "period", "rateLimit", "rate_limit"]
+        .iter()
+        .find_map(|k| entry.get(*k).filter(|v| v.is_object()))
+        .unwrap_or(entry);
+    let dur = pick_f64(
+        win,
+        &[
+            "duration",
+            "windowDuration",
+            "window_duration",
+            "size",
+            "value",
+        ],
+    );
+    let unit = ["timeUnit", "time_unit", "unit", "windowUnit"]
+        .iter()
+        .find_map(|k| win.get(*k).and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let minutes = dur.and_then(|d| {
+        if unit.contains("MIN") {
+            Some(d)
+        } else if unit.contains("HOUR") {
+            Some(d * 60.0)
+        } else if unit.contains("DAY") {
+            Some(d * 1440.0)
+        } else if unit.contains("WEEK") {
+            Some(d * 10_080.0)
+        } else if unit.contains("MONTH") {
+            Some(d * 43_200.0)
+        } else {
+            None
+        }
+    });
+    let (kind, label) = if minutes.is_some_and(|m| m <= 360.0) {
+        ("session", "5-hour")
+    } else if minutes.is_some_and(|m| m >= 28.0 * 1440.0) {
+        ("monthly", "Monthly")
+    } else {
+        ("weekly", "Weekly")
+    };
+    let resets_at = reset_keys
+        .iter()
+        .find_map(|k| parse_epoch_iso(detail.get(*k).or_else(|| win.get(*k))));
+    Some(QuotaWindow {
+        kind: kind.to_owned(),
+        label: label.to_owned(),
+        used_percent: pct,
+        resets_at,
+        amounts: None,
+    })
+}
+
+pub(super) fn parse_kimi_usage_body(body: &Value) -> Vec<QuotaWindow> {
+    let data = body.get("data").filter(|v| v.is_object()).unwrap_or(body);
     let reset_keys = ["reset_at", "resetAt", "resetTime", "reset_time"];
 
-    if let Some(usage) = data.get("usage").filter(|v| v.is_object()) {
-        if let Some(pct) = kimi_used_percent(usage) {
-            let resets_at = reset_keys
-                .iter()
-                .find_map(|k| parse_epoch_iso(usage.get(*k)));
-            windows.push(QuotaWindow {
-                kind: "weekly".to_owned(),
-                label: usage
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Weekly")
-                    .to_owned(),
-                used_percent: pct,
-                resets_at,
-                amounts: None,
-            });
+    // Prefer the modern `usages` object (`limit_5h` / `limit_month_total` / `limit_month_code`)
+    // when present so legacy uncapped `usage` (`remaining = 100` after weekly cap removal) never
+    // masks real monthly consumption.
+    let (mut windows, has_modern_monthly) = parse_kimi_modern_usages(data, &reset_keys);
+
+    if !has_modern_monthly {
+        if let Some(usage) = data.get("usage").filter(|v| v.is_object()) {
+            if let Some(pct) = kimi_used_percent(usage) {
+                let resets_at = reset_keys
+                    .iter()
+                    .find_map(|k| parse_epoch_iso(usage.get(*k)));
+                windows.push(QuotaWindow {
+                    kind: "weekly".to_owned(),
+                    label: usage
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Weekly")
+                        .to_owned(),
+                    used_percent: pct,
+                    resets_at,
+                    amounts: None,
+                });
+            }
         }
     }
 
@@ -1125,61 +1240,14 @@ fn parse_kimi_usage_body(body: &Value) -> Vec<QuotaWindow> {
     .iter()
     .find_map(|k| data.get(*k).and_then(Value::as_array));
     if let Some(entries) = limits {
-        for entry in entries {
-            let detail = ["detail", "usage", "quota"]
+        windows.extend(
+            entries
                 .iter()
-                .find_map(|k| entry.get(*k).filter(|v| v.is_object()))
-                .unwrap_or(entry);
-            let Some(pct) = kimi_used_percent(detail) else {
-                continue;
-            };
-            let win = ["window", "period", "rateLimit", "rate_limit"]
-                .iter()
-                .find_map(|k| entry.get(*k).filter(|v| v.is_object()))
-                .unwrap_or(entry);
-            let dur = pick_f64(
-                win,
-                &[
-                    "duration",
-                    "windowDuration",
-                    "window_duration",
-                    "size",
-                    "value",
-                ],
-            );
-            let unit = ["timeUnit", "time_unit", "unit", "windowUnit"]
-                .iter()
-                .find_map(|k| win.get(*k).and_then(Value::as_str))
-                .unwrap_or_default()
-                .to_ascii_uppercase();
-            let minutes = dur.and_then(|d| {
-                if unit.contains("MIN") {
-                    Some(d)
-                } else if unit.contains("HOUR") {
-                    Some(d * 60.0)
-                } else if unit.contains("DAY") {
-                    Some(d * 1440.0)
-                } else if unit.contains("WEEK") {
-                    Some(d * 10_080.0)
-                } else {
-                    None
-                }
-            });
-            let is_session = minutes.is_some_and(|m| m <= 360.0);
-            let resets_at = reset_keys
-                .iter()
-                .find_map(|k| parse_epoch_iso(detail.get(*k).or_else(|| win.get(*k))));
-            windows.push(QuotaWindow {
-                kind: if is_session { "session" } else { "weekly" }.to_owned(),
-                label: if is_session { "5-hour" } else { "Weekly" }.to_owned(),
-                used_percent: pct,
-                resets_at,
-                amounts: None,
-            });
-        }
+                .filter_map(|entry| parse_kimi_limit_entry(entry, &reset_keys)),
+        );
     }
 
-    // Deduplicate by window kind, preferring entries with resets_at.
+    // Deduplicate by window kind, preferring earlier modern entries unless they lack resets_at.
     let mut by_kind: BTreeMap<String, QuotaWindow> = BTreeMap::new();
     for w in windows {
         let replace = by_kind

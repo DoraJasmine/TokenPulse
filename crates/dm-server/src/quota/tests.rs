@@ -1,3 +1,4 @@
+use super::collect::parse_kimi_usage_body;
 use super::*;
 
 #[test]
@@ -619,6 +620,86 @@ fn extracts_codex_and_kimi_membership_tiers_and_unified_kimi_uid() {
     }));
     assert_eq!(me.user_id.as_deref(), Some("cq8ge8mcp7f486k60lpg"));
     assert_eq!(me.user_level_name.as_deref(), Some("Allegretto"));
+}
+
+#[test]
+fn parses_kimi_modern_usages_and_skips_uncapped_legacy_weekly_window() {
+    let dual = json!({
+        "usage": {
+            "limit": "100",
+            "remaining": "100",
+            "resetTime": "2026-12-27T03:34:42.542350Z"
+        },
+        "limits": [
+            {
+                "window": { "duration": 300, "timeUnit": "TIME_UNIT_MINUTE" },
+                "detail": {
+                    "limit": "100",
+                    "remaining": "100",
+                    "resetTime": "2026-12-23T15:34:42.542350Z"
+                }
+            }
+        ],
+        "usages": {
+            "limit_5h": { "used_ratio": 0.125, "reset_time": "2026-12-23T15:34:41Z" },
+            "limit_month_total": { "used_ratio": 0.7098, "reset_time": "2027-01-01T00:00:00Z" },
+            "limit_month_code": { "used_ratio": 0.69, "reset_time": "2027-01-01T00:00:00Z" }
+        }
+    });
+    let windows = parse_kimi_usage_body(&dual);
+    assert_eq!(windows.len(), 3);
+    assert!(windows.iter().all(|w| w.kind != "weekly"));
+
+    let by_kind: BTreeMap<&str, &QuotaWindow> =
+        windows.iter().map(|w| (w.kind.as_str(), w)).collect();
+    let s5h = by_kind["session"];
+    assert_eq!(s5h.label, "5-hour");
+    assert!((s5h.used_percent - 12.5).abs() < 1e-6);
+    assert_eq!(s5h.resets_at.as_deref(), Some("2026-12-23T15:34:41+00:00"));
+
+    let monthly = by_kind["monthly"];
+    assert_eq!(monthly.label, "Monthly");
+    assert!((monthly.used_percent - 70.98).abs() < 1e-6);
+    assert_eq!(
+        monthly.resets_at.as_deref(),
+        Some("2027-01-01T00:00:00+00:00")
+    );
+
+    let code = by_kind["bucket:month-code"];
+    assert_eq!(code.label, "Monthly code");
+    assert!((code.used_percent - 69.0).abs() < 1e-6);
+
+    // Modern `usages`-only payload (when legacy `usage` and `limits` are eventually removed).
+    let modern_only = json!({
+        "usages": {
+            "limit_5h": { "used_ratio": 0, "reset_time": "2026-12-23T15:34:41Z" },
+            "limit_month_total": { "used_ratio": 0.42, "reset_time": "2027-01-01T00:00:00Z" }
+        }
+    });
+    let modern_windows = parse_kimi_usage_body(&modern_only);
+    assert_eq!(modern_windows.len(), 2);
+    assert_eq!(modern_windows[0].kind, "monthly");
+    assert!((modern_windows[0].used_percent - 42.0).abs() < 1e-6);
+    assert_eq!(modern_windows[1].kind, "session");
+    assert!((modern_windows[1].used_percent - 0.0).abs() < 1e-6);
+
+    // Legacy fallback keeps weekly when no modern monthly pool exists, and maps MONTH units cleanly.
+    let legacy = json!({
+        "usage": { "limit": "100", "remaining": "80", "resetTime": "2026-12-27T03:34:42Z" },
+        "limits": [
+            {
+                "window": { "duration": 1, "timeUnit": "TIME_UNIT_MONTH" },
+                "detail": { "used": "30", "limit": "100", "resetTime": "2027-01-01T00:00:00Z" }
+            }
+        ]
+    });
+    let legacy_windows = parse_kimi_usage_body(&legacy);
+    let legacy_kinds: BTreeMap<&str, f64> = legacy_windows
+        .iter()
+        .map(|w| (w.kind.as_str(), w.used_percent))
+        .collect();
+    assert!((legacy_kinds["weekly"] - 20.0).abs() < 1e-6);
+    assert!((legacy_kinds["monthly"] - 30.0).abs() < 1e-6);
 }
 
 #[test]

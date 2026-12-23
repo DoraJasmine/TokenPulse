@@ -302,7 +302,7 @@ fn detect_offline_gap(
     let covered_ms = covered_end.saturating_sub(covered_start);
     let leading_gap_ms = covered_start.saturating_sub(query.from_ms);
     let trailing_gap_ms = effective_to.saturating_sub(covered_end);
-    let gap_threshold_ms = if is_weekly_window(query.window) {
+    let gap_threshold_ms = if is_weekly_window(query.window) || is_monthly_window(query.window) {
         6 * 3_600_000
     } else {
         2 * 3_600_000
@@ -318,10 +318,18 @@ fn is_weekly_window(window: &str) -> bool {
     lower.contains("week") || lower.contains("7d")
 }
 
+fn is_monthly_window(window: &str) -> bool {
+    let lower = window.to_ascii_lowercase();
+    lower.contains("month") || lower.contains("30d")
+}
+
 fn window_cycle_ms(window: &str) -> Option<i64> {
     let lower = window.to_ascii_lowercase();
-    if lower.contains("week") || lower.contains("7d") {
+    if is_weekly_window(&lower) {
         Some(7 * 24 * 3_600_000)
+    } else if is_monthly_window(&lower) {
+        // Use 31 days when `resets_at` is absent so 31-day calendar months never trigger a false reset.
+        Some(31 * 24 * 3_600_000)
     } else if lower == "session" || lower.contains("5h") {
         Some(5 * 3_600_000)
     } else {
