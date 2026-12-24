@@ -1,4 +1,12 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import type {
   Currency,
   PreviewMessage,
@@ -12,6 +20,18 @@ import {
   deriveSessionDisplayTitle,
   partitionSessionContext,
 } from "../lib/sessionContext";
+import {
+  computeQuestionHueIndex,
+  DEFAULT_READING_PREFS,
+  loadReadingPrefs,
+  READING_GAP_MAP,
+  READING_WIDTH_MAP,
+  saveReadingPrefs,
+  type ReadingPrefs,
+  type ReadingSpacing,
+  type ReadingViewMode,
+  type ReadingWidth,
+} from "../lib/readingPrefs";
 import { sessionOriginMeta, shortSessionId } from "../lib/sessionsTree";
 import {
   fetchChildSessionsBatch,
@@ -19,7 +39,6 @@ import {
   type SubsessionBucket,
 } from "../lib/subsessionLoader";
 import { Button } from "./Button";
-import { HoverCard } from "./HoverCard";
 import {
   fmtFullTime,
   fmtInt,
@@ -33,14 +52,29 @@ import {
 import { ProviderMark } from "./ProviderMark";
 import { SegmentedTabs } from "./SegmentedControl";
 import { SafeMarkdown } from "./SafeMarkdown";
+import { Switch } from "./Switch";
 import { hasOpenModal } from "./Modal";
+import { SessionTocSidebar, type TocPromptItem } from "./session/SessionTocSidebar";
 import {
+  SessionPositionRail,
+  type PositionRailMarker,
+} from "./session/SessionPositionRail";
+import {
+  IconArrowDown,
+  IconArrowUp,
+  IconCheck,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
   IconClose,
   IconCopy,
   IconGitBranch,
+  IconMaximize,
+  IconMinimize,
+  IconMoreHorizontal,
+  IconPanelLeftClose,
+  IconPanelLeftOpen,
+  IconRefresh,
   IconSearch,
 } from "./Icons";
 
@@ -67,15 +101,13 @@ interface SessionDetailViewProps {
 }
 
 const PAGE_LIMIT = 80;
+const LONG_MSG_THRESHOLD_PX = 560;
 
 interface EntryItem {
   msg: PreviewMessage;
   key: number;
-}
-
-interface TurnGroup {
-  id: number;
-  items: EntryItem[];
+  listIndex: number;
+  promptOrdinal?: number;
 }
 
 function roleLabel(role: string): string {
@@ -89,16 +121,90 @@ function isAuxiliaryRole(role: string): boolean {
   return role === "tool" || role === "system";
 }
 
-function groupIntoTurns(entries: readonly EntryItem[]): TurnGroup[] {
-  const turns: TurnGroup[] = [];
-  for (const entry of entries) {
-    if (entry.msg.role === "user" || turns.length === 0) {
-      turns.push({ id: entry.key, items: [entry] });
-    } else {
-      turns[turns.length - 1]!.items.push(entry);
+function useIsLongElement(
+  ref: React.RefObject<HTMLDivElement | null>,
+  depKey: string,
+): boolean {
+  const [isLong, setIsLong] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) {
+      setIsLong(false);
+      return undefined;
     }
-  }
-  return turns;
+    const check = () => {
+      const next = el.scrollHeight > LONG_MSG_THRESHOLD_PX;
+      setIsLong((prev) => (prev === next ? prev : next));
+    };
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref, depKey]);
+
+  return isLong;
+}
+
+function copyText(text: string, onDone: () => void): void {
+  if (!text) return;
+  navigator.clipboard
+    ?.writeText(text)
+    .then(onDone)
+    .catch(() => {
+      /* ignore clipboard denials */
+    });
+}
+
+function StepperRow({
+  label,
+  value,
+  display,
+  min,
+  max,
+  step,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  display: string;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (next: number) => void;
+}) {
+  const clamp = (n: number) =>
+    Number(Math.max(min, Math.min(max, n)).toFixed(2));
+  return (
+    <div className="flex items-center justify-between gap-3 py-1">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      <div className="flex items-center gap-1">
+        <Button
+          variant="surface"
+          size="sm"
+          disabled={value <= min}
+          aria-label={`减小${label}`}
+          onClick={() => onChange(clamp(value - step))}
+          className="w-6 justify-center px-0 font-mono"
+        >
+          −
+        </Button>
+        <span className="num w-10 text-center font-mono text-[11px] text-foreground">
+          {display}
+        </span>
+        <Button
+          variant="surface"
+          size="sm"
+          disabled={value >= max}
+          aria-label={`增大${label}`}
+          onClick={() => onChange(clamp(value + step))}
+          className="w-6 justify-center px-0 font-mono"
+        >
+          +
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 function MessageContentBlock({
@@ -106,11 +212,15 @@ function MessageContentBlock({
   viewMode,
   searchQuery,
   normalizedQuery,
+  forceExpand = false,
+  fadeSurfaceClass = "from-[hsl(var(--well))] via-[hsl(var(--well)/0.88)]",
 }: {
   msg: PreviewMessage;
-  viewMode: "markdown" | "plain";
+  viewMode: ReadingViewMode;
   searchQuery: string;
   normalizedQuery: string;
+  forceExpand?: boolean;
+  fadeSurfaceClass?: string;
 }) {
   const partitioned = useMemo(
     () => (viewMode === "markdown" ? partitionSessionContext(msg.text) : null),
@@ -124,13 +234,52 @@ function MessageContentBlock({
       b.raw.toLowerCase().includes(normalizedQuery),
     );
   }, [normalizedQuery, partitioned]);
+  const bodySearchHit = useMemo(() => {
+    if (!normalizedQuery) return false;
+    if (viewMode === "plain" || !partitioned) {
+      return msg.text.toLowerCase().includes(normalizedQuery);
+    }
+    return partitioned.visibleText.toLowerCase().includes(normalizedQuery);
+  }, [normalizedQuery, viewMode, partitioned, msg.text]);
+
   const [contextOpen, setContextOpen] = useState(false);
+  const [expandedLong, setExpandedLong] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const isLong = useIsLongElement(
+    bodyRef,
+    `${viewMode}:${partitioned?.visibleText ?? msg.text}`,
+  );
+
+  const showFullBody = !isLong || expandedLong || forceExpand || bodySearchHit;
 
   if (viewMode === "plain" || !partitioned) {
     return (
-      <pre className="t-transcript whitespace-pre-wrap break-words font-mono text-[12px] leading-[20px]">
-        {msg.text}
-      </pre>
+      <div className="space-y-1.5">
+        <div className="relative">
+          <div ref={bodyRef} className={showFullBody ? "" : "max-h-[480px] overflow-hidden"}>
+            <pre className="tp-reading-prose overflow-x-auto whitespace-pre font-mono">
+              {msg.text}
+            </pre>
+          </div>
+          {!showFullBody ? (
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t ${fadeSurfaceClass} to-transparent`}
+            />
+          ) : null}
+        </div>
+        {isLong && !forceExpand && !bodySearchHit ? (
+          <button
+            type="button"
+            aria-expanded={expandedLong}
+            onClick={() => setExpandedLong((v) => !v)}
+            className="inline-flex h-6 items-center gap-1 rounded px-2 -mx-2 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          >
+            {expandedLong ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
+            <span>{expandedLong ? "收起长消息" : "展开全文"}</span>
+          </button>
+        ) : null}
+      </div>
     );
   }
 
@@ -145,7 +294,7 @@ function MessageContentBlock({
             type="button"
             aria-expanded={showContext}
             onClick={() => setContextOpen((v) => !v)}
-            className="flex h-8 w-full items-center justify-between gap-2 text-left text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            className="flex h-7 w-full items-center justify-between gap-2 text-left text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
               {showContext ? (
@@ -184,12 +333,270 @@ function MessageContentBlock({
       ) : null}
 
       {partitioned.visibleText ? (
-        <SafeMarkdown
-          text={partitioned.visibleText}
-          highlight={searchQuery}
-          className="t-transcript max-w-[72ch] space-y-2.5 [overflow-wrap:anywhere]"
-        />
+        <div className="space-y-1.5">
+          <div className="relative">
+            <div ref={bodyRef} className={showFullBody ? "" : "max-h-[480px] overflow-hidden"}>
+              <SafeMarkdown
+                text={partitioned.visibleText}
+                highlight={searchQuery}
+                className="tp-reading-prose min-w-0 space-y-2.5 [overflow-wrap:anywhere]"
+              />
+            </div>
+            {!showFullBody ? (
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t ${fadeSurfaceClass} to-transparent`}
+              />
+            ) : null}
+          </div>
+          {isLong && !forceExpand && !bodySearchHit ? (
+            <button
+              type="button"
+              aria-expanded={expandedLong}
+              onClick={() => setExpandedLong((v) => !v)}
+              className="inline-flex h-6 items-center gap-1 rounded px-2 -mx-2 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            >
+              {expandedLong ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
+              <span>{expandedLong ? "收起长消息" : "展开全文"}</span>
+            </button>
+          ) : null}
+        </div>
       ) : null}
+    </div>
+  );
+}
+
+function UserMessageCard({
+  entry,
+  viewMode,
+  searchQuery,
+  normalizedQuery,
+  forceExpand,
+  globalExpand,
+  registerRef,
+}: {
+  entry: EntryItem;
+  viewMode: ReadingViewMode;
+  searchQuery: string;
+  normalizedQuery: string;
+  forceExpand: boolean;
+  globalExpand: { expanded: boolean; epoch: number };
+  registerRef: (key: number, node: HTMLDivElement | null) => void;
+}) {
+  const { msg, key, promptOrdinal } = entry;
+  const [expanded, setExpanded] = useState(true);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (globalExpand.epoch === 0) return;
+    setExpanded(globalExpand.expanded);
+  }, [globalExpand.epoch, globalExpand.expanded]);
+
+  const hasSearchHit = useMemo(
+    () => Boolean(normalizedQuery && msg.text.toLowerCase().includes(normalizedQuery)),
+    [msg.text, normalizedQuery],
+  );
+  const showExpanded = expanded || forceExpand || hasSearchHit;
+  const previewLine = useMemo(() => cleanPromptSnippet(msg.text, 96) || "（用户消息）", [msg.text]);
+  const copyPayload = useMemo(() => {
+    const { visibleText } = partitionSessionContext(msg.text);
+    return (visibleText || msg.text).trim();
+  }, [msg.text]);
+  const hue = promptOrdinal != null ? computeQuestionHueIndex(promptOrdinal - 1) : 0;
+
+  return (
+    <div
+      ref={(node) => registerRef(key, node)}
+      className="tp-session-msg min-w-0 scroll-mt-4"
+    >
+      {!showExpanded ? (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          title="展开此提问"
+          className="flex w-full items-center gap-2 rounded-[10px] border border-border/55 bg-[hsl(var(--well-sub)/0.55)] px-3.5 py-2 text-left text-[12.5px] text-foreground/85 transition-colors hover:bg-[hsl(var(--well-sub))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        >
+          {promptOrdinal != null ? (
+            <span
+              data-q-hue={hue}
+              className="tp-q-badge num inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1 font-mono text-[10px] font-medium"
+            >
+              {promptOrdinal}
+            </span>
+          ) : null}
+          <IconChevronRight size={12} className="shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">{previewLine}</span>
+          {msg.time > 0 ? (
+            <span className="num shrink-0 text-[10.5px] text-muted-foreground">
+              {fmtShortTime(msg.time)}
+            </span>
+          ) : null}
+        </button>
+      ) : (
+        <div className="rounded-[10px] border border-border/55 bg-[hsl(var(--well-sub)/0.52)] px-4 py-3">
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            {promptOrdinal != null ? (
+              <span
+                data-q-hue={hue}
+                title={`第 ${promptOrdinal} 个提问`}
+                className="tp-q-badge num inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1 font-mono text-[10px] font-medium"
+              >
+                {promptOrdinal}
+              </span>
+            ) : null}
+            <span className="text-[11.5px] font-semibold text-foreground/90">你</span>
+            {msg.time > 0 ? (
+              <span className="num text-[11px] text-muted-foreground">
+                {fmtFullTime(msg.time)}
+              </span>
+            ) : null}
+            <div className="ml-auto flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  copyText(copyPayload, () => {
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 1500);
+                  })
+                }
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-border/60 bg-[hsl(var(--well)/0.75)] px-2 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                title="复制提问内容"
+              >
+                {copied ? (
+                  <>
+                    <IconCheck size={11} className="text-success" />
+                    <span>已复制</span>
+                  </>
+                ) : (
+                  <>
+                    <IconCopy size={11} />
+                    <span>复制</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpanded(false)}
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-border/60 bg-[hsl(var(--well)/0.75)] px-2 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                title="折叠此提问"
+              >
+                <IconChevronDown size={11} />
+                <span>折叠</span>
+              </button>
+            </div>
+          </div>
+          <MessageContentBlock
+            msg={msg}
+            viewMode={viewMode}
+            searchQuery={searchQuery}
+            normalizedQuery={normalizedQuery}
+            forceExpand={forceExpand}
+            fadeSurfaceClass="from-[hsl(var(--well-sub))] via-[hsl(var(--well-sub)/0.85)]"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AssistantMessageRow({
+  entry,
+  toolId,
+  toolLabel,
+  viewMode,
+  searchQuery,
+  normalizedQuery,
+  forceExpand,
+  globalExpand,
+  registerRef,
+}: {
+  entry: EntryItem;
+  toolId: string;
+  toolLabel: string;
+  viewMode: ReadingViewMode;
+  searchQuery: string;
+  normalizedQuery: string;
+  forceExpand: boolean;
+  globalExpand: { expanded: boolean; epoch: number };
+  registerRef: (key: number, node: HTMLDivElement | null) => void;
+}) {
+  const { msg, key } = entry;
+  const [expanded, setExpanded] = useState(true);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (globalExpand.epoch === 0) return;
+    setExpanded(globalExpand.expanded);
+  }, [globalExpand.epoch, globalExpand.expanded]);
+
+  const hasSearchHit = useMemo(
+    () => Boolean(normalizedQuery && msg.text.toLowerCase().includes(normalizedQuery)),
+    [msg.text, normalizedQuery],
+  );
+  const showExpanded = expanded || forceExpand || hasSearchHit;
+  const previewLine = useMemo(() => {
+    const raw = msg.text.replace(/\s+/g, " ").trim();
+    return raw.length > 120 ? `${raw.slice(0, 120)}…` : raw || "（回复内容）";
+  }, [msg.text]);
+
+  return (
+    <div
+      ref={(node) => registerRef(key, node)}
+      className="tp-reply-card tp-session-msg flex min-w-0 items-start gap-3 scroll-mt-4"
+    >
+      <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[hsl(var(--well-sub))]">
+        <ProviderMark tool={toolId} label={toolLabel} size={15} />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="mb-1.5 flex items-center gap-2">
+          <button
+            type="button"
+            aria-expanded={showExpanded}
+            aria-label={showExpanded ? "折叠此回复" : "展开此回复"}
+            onClick={() => setExpanded((v) => !v)}
+            className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          >
+            {showExpanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+          </button>
+          <span className="text-[12.5px] font-semibold text-foreground">{toolLabel}</span>
+          {msg.time > 0 ? (
+            <span className="num text-[11px] text-muted-foreground">
+              {fmtFullTime(msg.time)}
+            </span>
+          ) : null}
+          <button
+            type="button"
+            onClick={() =>
+              copyText(msg.text.trim(), () => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1500);
+              })
+            }
+            aria-label={copied ? "已复制" : "复制回复"}
+            title={copied ? "已复制" : "复制回复"}
+            className="tp-reply-copy ml-auto inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          >
+            {copied ? <IconCheck size={12} className="text-success" /> : <IconCopy size={12} />}
+          </button>
+        </div>
+        {!showExpanded ? (
+          <button
+            type="button"
+            onClick={() => setExpanded(true)}
+            className="block w-full rounded-md bg-[hsl(var(--well-sub)/0.55)] px-3 py-2 text-left text-xs text-foreground/80 transition-colors hover:bg-[hsl(var(--well-sub))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          >
+            <span className="line-clamp-2">{previewLine}</span>
+          </button>
+        ) : (
+          <MessageContentBlock
+            msg={msg}
+            viewMode={viewMode}
+            searchQuery={searchQuery}
+            normalizedQuery={normalizedQuery}
+            forceExpand={forceExpand}
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -199,13 +606,13 @@ function AuxiliaryGroup({
   viewMode,
   searchQuery,
   normalizedQuery,
-  msgRefs,
+  registerRef,
 }: {
   items: readonly EntryItem[];
-  viewMode: "markdown" | "plain";
+  viewMode: ReadingViewMode;
   searchQuery: string;
   normalizedQuery: string;
-  msgRefs: React.MutableRefObject<Map<number, HTMLDivElement>>;
+  registerRef: (key: number, node: HTMLDivElement | null) => void;
 }) {
   const hasSearchHit = useMemo(
     () =>
@@ -219,49 +626,48 @@ function AuxiliaryGroup({
   const expanded = open || hasSearchHit;
 
   return (
-    <div className="border-y border-border/40">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setOpen((v) => !v)}
-        className="flex h-8 w-full items-center justify-between gap-2 text-left text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-      >
-        <span className="inline-flex items-center gap-1.5">
-          {expanded ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
-          <span className="num">{fmtInt(items.length)} 条工具 / 系统记录</span>
-          {hasSearchHit ? (
-            <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
-              命中搜索
-            </span>
-          ) : null}
-        </span>
-        <span className="text-[10.5px] opacity-80">{expanded ? "收起" : "展开"}</span>
-      </button>
-      {expanded ? (
-        <div className="divide-y divide-border/35 pb-2">
-          {items.map(({ msg, key }) => (
-            <div
-              key={key}
-              ref={(node) => {
-                if (node) msgRefs.current.set(key, node);
-                else msgRefs.current.delete(key);
-              }}
-              className="py-2.5"
-            >
-              <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                <span>{roleLabel(msg.role)}</span>
-                {msg.time > 0 ? <span className="num">{fmtFullTime(msg.time)}</span> : null}
+    <div className="pl-9">
+      <div className="border-y border-border/45">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setOpen((v) => !v)}
+          className="flex h-7 w-full items-center justify-between gap-2 text-left text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            {expanded ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
+            <span className="num">{fmtInt(items.length)} 条工具 / 系统记录</span>
+            {hasSearchHit ? (
+              <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                命中搜索
+              </span>
+            ) : null}
+          </span>
+          <span className="text-[10.5px] opacity-80">{expanded ? "收起" : "展开"}</span>
+        </button>
+        {expanded ? (
+          <div className="divide-y divide-border/35 pb-2">
+            {items.map(({ msg, key }) => (
+              <div
+                key={key}
+                ref={(node) => registerRef(key, node)}
+                className="py-2.5"
+              >
+                <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span>{roleLabel(msg.role)}</span>
+                  {msg.time > 0 ? <span className="num">{fmtFullTime(msg.time)}</span> : null}
+                </div>
+                <MessageContentBlock
+                  msg={msg}
+                  viewMode={viewMode}
+                  searchQuery={searchQuery}
+                  normalizedQuery={normalizedQuery}
+                />
               </div>
-              <MessageContentBlock
-                msg={msg}
-                viewMode={viewMode}
-                searchQuery={searchQuery}
-                normalizedQuery={normalizedQuery}
-              />
-            </div>
-          ))}
-        </div>
-      ) : null}
+            ))}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -285,32 +691,77 @@ export function SessionDetailView({
   const [hasMoreBefore, setHasMoreBefore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [loadingAll, setLoadingAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [olderError, setOlderError] = useState<string | null>(null);
+
   const [childBucket, setChildBucket] = useState<SubsessionBucket | null>(null);
   const [childrenLoading, setChildrenLoading] = useState(false);
   const [childrenLoadingMore, setChildrenLoadingMore] = useState(false);
   const [childrenError, setChildrenError] = useState<string | null>(null);
   const [childrenRetrySeq, setChildrenRetrySeq] = useState(0);
-  const [childrenOpen, setChildrenOpen] = useState(false);
-  const toolbarRef = useRef<HTMLDivElement>(null);
 
-  const [viewMode, setViewMode] = useState<"markdown" | "plain">("markdown");
-  const [roleFilter, setRoleFilter] = useState<"all" | "user">("all");
-  const [showToc, setShowToc] = useState(true);
+  const [readingPrefs, setReadingPrefs] = useState<ReadingPrefs>(loadReadingPrefs);
+  const [activeView, setActiveView] = useState<"messages" | "summary">("messages");
+  const [focusMode, setFocusMode] = useState(false);
+  const [tocOpenWide, setTocOpenWide] = useState(true);
+  const [tocDrawerOpen, setTocDrawerOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [aaOpen, setAaOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeMatchPos, setActiveMatchPos] = useState(0);
+  const [activePromptKey, setActivePromptKey] = useState<number | null>(null);
+  const [forceExpandedKeys, setForceExpandedKeys] = useState<Set<number>>(() => new Set());
+  const [globalExpand, setGlobalExpand] = useState({ expanded: true, epoch: 0 });
+  const [scrollPct, setScrollPct] = useState(0);
+  const [showJumpUp, setShowJumpUp] = useState(false);
+  const [showJumpDown, setShowJumpDown] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
 
+  const viewportRef = useRef<HTMLDivElement>(null);
   const msgRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const findButtonRef = useRef<HTMLButtonElement>(null);
+  const aaRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const drawerBtnRef = useRef<HTMLButtonElement>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement>(null);
   const olderAbortRef = useRef<AbortController | null>(null);
+  const loadAllAbortRef = useRef<AbortController | null>(null);
+  const pendingPrependAnchorRef = useRef<{ height: number; top: number } | null>(null);
+  const pendingScrollKeyRef = useRef<number | null>(null);
+
+  const registerMsgRef = useCallback((key: number, node: HTMLDivElement | null) => {
+    if (node) msgRefs.current.set(key, node);
+    else msgRefs.current.delete(key);
+  }, []);
+
+  useEffect(() => {
+    saveReadingPrefs(readingPrefs);
+  }, [readingPrefs]);
 
   useEffect(() => {
     olderAbortRef.current?.abort();
     olderAbortRef.current = null;
+    loadAllAbortRef.current?.abort();
+    loadAllAbortRef.current = null;
     setLoadingOlder(false);
+    setLoadingAll(false);
+    setFocusMode(false);
+    setTocDrawerOpen(false);
+    setFindOpen(false);
+    setAaOpen(false);
+    setMoreOpen(false);
+    setSearchQuery("");
+    setActiveView("messages");
+    setActivePromptKey(null);
+    setForceExpandedKeys(new Set());
+    setGlobalExpand({ expanded: true, epoch: 0 });
+    pendingPrependAnchorRef.current = null;
+    pendingScrollKeyRef.current = null;
+
     const controller = new AbortController();
     setLoading(true);
     setError(null);
@@ -343,12 +794,12 @@ export function SessionDetailView({
     return () => {
       controller.abort();
       olderAbortRef.current?.abort();
-      olderAbortRef.current = null;
+      loadAllAbortRef.current?.abort();
     };
   }, [target.tool, target.sessionId, target.sessionScope, target.peerDevice]);
 
   const handleLoadOlder = useCallback(() => {
-    if (loadingOlder || !hasMoreBefore || startIndex <= 0) return;
+    if (loadingOlder || loadingAll || !hasMoreBefore || startIndex <= 0) return;
     olderAbortRef.current?.abort();
     const controller = new AbortController();
     olderAbortRef.current = controller;
@@ -363,6 +814,10 @@ export function SessionDetailView({
     })
       .then((res) => {
         if (controller.signal.aborted) return;
+        const vp = viewportRef.current;
+        if (vp) {
+          pendingPrependAnchorRef.current = { height: vp.scrollHeight, top: vp.scrollTop };
+        }
         setMessages((prev) => [...res.messages, ...prev]);
         setStartIndex(res.startIndex ?? 0);
         setHasMoreBefore(Boolean(res.hasMoreBefore));
@@ -376,6 +831,7 @@ export function SessionDetailView({
       });
   }, [
     loadingOlder,
+    loadingAll,
     hasMoreBefore,
     startIndex,
     target.tool,
@@ -384,65 +840,326 @@ export function SessionDetailView({
     target.peerDevice,
   ]);
 
-  const allEntries = useMemo<EntryItem[]>(
-    () => messages.map((msg, idx) => ({ msg, key: msg.index ?? startIndex + idx })),
-    [messages, startIndex],
-  );
+  const handleToggleLoadAll = useCallback(async () => {
+    if (loadingAll) {
+      loadAllAbortRef.current?.abort();
+      loadAllAbortRef.current = null;
+      setLoadingAll(false);
+      return;
+    }
+    if (!hasMoreBefore || startIndex <= 0) return;
+    olderAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAllAbortRef.current = controller;
+    setLoadingAll(true);
+    setOlderError(null);
 
-  const visibleEntries = useMemo(
-    () =>
-      roleFilter === "all"
-        ? allEntries
-        : allEntries.filter(({ msg }) => msg.role === "user"),
-    [allEntries, roleFilter],
-  );
+    let cursor: number = startIndex;
+    let more: boolean = hasMoreBefore;
+    try {
+      while (more && cursor > 0 && !controller.signal.aborted) {
+        const res = await fetchSessionPreview(target.tool, target.sessionId, {
+          limit: PAGE_LIMIT,
+          before: cursor,
+          sessionScope: target.sessionScope,
+          peerDevice: target.peerDevice,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) break;
+        const vp = viewportRef.current;
+        if (vp) {
+          pendingPrependAnchorRef.current = { height: vp.scrollHeight, top: vp.scrollTop };
+        }
+        const nextStart = res.startIndex ?? 0;
+        const nextMore = Boolean(res.hasMoreBefore) && nextStart < cursor && res.messages.length > 0;
+        setMessages((prev) => [...res.messages, ...prev]);
+        setStartIndex(nextStart);
+        setHasMoreBefore(nextMore);
+        cursor = nextStart;
+        more = nextMore;
+      }
+    } catch (err: unknown) {
+      if (!controller.signal.aborted) {
+        setOlderError(err instanceof Error && err.message ? err.message : "加载全部消息失败");
+      }
+    } finally {
+      if (loadAllAbortRef.current === controller) {
+        loadAllAbortRef.current = null;
+      }
+      setLoadingAll(false);
+    }
+  }, [
+    loadingAll,
+    hasMoreBefore,
+    startIndex,
+    target.tool,
+    target.sessionId,
+    target.sessionScope,
+    target.peerDevice,
+  ]);
 
-  const turns = useMemo(() => groupIntoTurns(visibleEntries), [visibleEntries]);
+  // Preserve reading position when older messages are prepended above the viewport.
+  useLayoutEffect(() => {
+    const anchor = pendingPrependAnchorRef.current;
+    const vp = viewportRef.current;
+    if (!anchor || !vp) return;
+    pendingPrependAnchorRef.current = null;
+    const delta = vp.scrollHeight - anchor.height;
+    if (delta > 0) {
+      vp.scrollTop = anchor.top + delta;
+    }
+  }, [messages]);
 
-  // Outline shows only cleaned user prompts (never raw XML context or tool noise).
-  const outlinePrompts = useMemo(() => {
-    const out: { key: number; label: string; promptIndex: number }[] = [];
-    let promptIndex = 0;
-    for (const { msg, key } of allEntries) {
-      if (msg.role !== "user") continue;
-      const snippet = cleanPromptSnippet(msg.text, 56);
-      if (!snippet) continue;
-      promptIndex += 1;
-      out.push({ key, label: snippet, promptIndex });
+  const allEntries = useMemo<EntryItem[]>(() => {
+    let promptOrdinal = 0;
+    return messages.map((msg, listIndex) => {
+      const key = msg.index ?? startIndex + listIndex;
+      if (msg.role === "user" && cleanPromptSnippet(msg.text, 56)) {
+        promptOrdinal += 1;
+        return { msg, key, listIndex, promptOrdinal };
+      }
+      return { msg, key, listIndex };
+    });
+  }, [messages, startIndex]);
+
+  const outlinePrompts = useMemo<TocPromptItem[]>(() => {
+    const out: TocPromptItem[] = [];
+    for (const entry of allEntries) {
+      if (entry.msg.role !== "user" || entry.promptOrdinal == null) continue;
+      out.push({
+        key: entry.key,
+        promptIndex: entry.promptOrdinal,
+        label: cleanPromptSnippet(entry.msg.text, 64),
+        timeText: entry.msg.time > 0 ? fmtShortTime(entry.msg.time) : "",
+      });
     }
     return out;
   }, [allEntries]);
 
+  const entryKeyToListIndex = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const entry of allEntries) map.set(entry.key, entry.listIndex);
+    return map;
+  }, [allEntries]);
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const matchedIndices = useMemo(() => {
+  const matchedEntries = useMemo(() => {
     if (!normalizedQuery) return [];
-    const hits: number[] = [];
-    for (const { msg, key } of visibleEntries) {
-      if (msg.text.toLowerCase().includes(normalizedQuery)) {
-        hits.push(key);
+    return allEntries.filter(({ msg }) => msg.text.toLowerCase().includes(normalizedQuery));
+  }, [allEntries, normalizedQuery]);
+
+  const segments = useMemo(() => {
+    const out: Array<{ kind: "msg"; entry: EntryItem } | { kind: "aux"; entries: EntryItem[] }> = [];
+    for (const entry of allEntries) {
+      if (isAuxiliaryRole(entry.msg.role) && readingPrefs.viewMode === "markdown") {
+        const last = out[out.length - 1];
+        if (last && last.kind === "aux") last.entries.push(entry);
+        else out.push({ kind: "aux", entries: [entry] });
+      } else {
+        out.push({ kind: "msg", entry });
       }
     }
-    return hits;
-  }, [visibleEntries, normalizedQuery]);
+    return out;
+  }, [allEntries, readingPrefs.viewMode]);
 
-  const scrollToMessage = useCallback((msgKey: number) => {
-    const el = msgRefs.current.get(msgKey);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
+  const railMarkers = useMemo<PositionRailMarker[]>(() => {
+    if (allEntries.length === 0) return [];
+    const denom = Math.max(1, allEntries.length - 1);
+    return outlinePrompts.map((p) => {
+      const idx = entryKeyToListIndex.get(p.key) ?? 0;
+      return {
+        key: p.key,
+        promptIndex: p.promptIndex,
+        percent: (idx / denom) * 100,
+        label: p.label,
+        timeText: p.timeText,
+      };
+    });
+  }, [allEntries.length, outlinePrompts, entryKeyToListIndex]);
+
+  const searchHitPercents = useMemo(() => {
+    if (allEntries.length === 0 || matchedEntries.length === 0) return [];
+    const denom = Math.max(1, allEntries.length - 1);
+    return matchedEntries.map((e) => (e.listIndex / denom) * 100);
+  }, [allEntries.length, matchedEntries]);
+
+  const activeSearchPercent = useMemo(() => {
+    if (allEntries.length === 0 || matchedEntries.length === 0) return null;
+    const active = matchedEntries[activeMatchPos];
+    if (!active) return null;
+    return (active.listIndex / Math.max(1, allEntries.length - 1)) * 100;
+  }, [allEntries.length, matchedEntries, activeMatchPos]);
+
+  const scrollToMessage = useCallback((msgKey: number, switchToMessages = false) => {
+    if (switchToMessages) setActiveView("messages");
+    setActivePromptKey(msgKey);
+    setForceExpandedKeys((prev) => {
+      if (prev.has(msgKey)) return prev;
+      const next = new Set(prev);
+      next.add(msgKey);
+      return next;
+    });
+    pendingScrollKeyRef.current = msgKey;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (pendingScrollKeyRef.current !== msgKey) return;
+        pendingScrollKeyRef.current = null;
+        const vp = viewportRef.current;
+        const el = msgRefs.current.get(msgKey);
+        if (!vp || !el) return;
+        const vpRect = vp.getBoundingClientRect();
+        const elRect = el.getBoundingClientRect();
+        const nextTop = vp.scrollTop + (elRect.top - vpRect.top) - 12;
+        const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        vp.scrollTo({ top: Math.max(0, nextTop), behavior: reduced ? "auto" : "smooth" });
+      });
+    });
   }, []);
 
   useEffect(() => {
     setActiveMatchPos(0);
-    if (normalizedQuery && matchedIndices.length > 0) {
-      scrollToMessage(matchedIndices[0]!);
+    if (normalizedQuery && matchedEntries.length > 0 && activeView === "messages") {
+      scrollToMessage(matchedEntries[0]!.key);
     }
-  }, [normalizedQuery, matchedIndices, scrollToMessage]);
+  }, [normalizedQuery, matchedEntries, activeView, scrollToMessage]);
 
+  const jumpMatch = (delta: number) => {
+    if (matchedEntries.length === 0) return;
+    const nextPos = (activeMatchPos + delta + matchedEntries.length) % matchedEntries.length;
+    setActiveMatchPos(nextPos);
+    scrollToMessage(matchedEntries[nextPos]!.key);
+  };
+
+  const handleJumpPercent = useCallback((percent: number) => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
+    vp.scrollTo({ top: (Math.max(0, Math.min(100, percent)) / 100) * maxScroll });
+  }, []);
+
+  const hasTranscript = Boolean(preview?.available && messages.length > 0);
+
+  // Track inner viewport scroll percent, jump button visibility, and active prompt scroll-spy.
   useEffect(() => {
-    if (embedded) return undefined;
+    const vp = viewportRef.current;
+    if (!vp || !hasTranscript || activeView !== "messages") {
+      setShowJumpUp(false);
+      setShowJumpDown(false);
+      setScrollPct(0);
+      return undefined;
+    }
+
+    let rafId = 0;
+    const syncScroll = () => {
+      rafId = 0;
+      const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
+      setScrollPct(maxScroll > 0 ? (vp.scrollTop / maxScroll) * 100 : 0);
+      setShowJumpUp(vp.scrollTop > 180);
+      setShowJumpDown(maxScroll - vp.scrollTop > 180);
+
+      if (outlinePrompts.length > 0) {
+        const vpTop = vp.getBoundingClientRect().top;
+        const threshold = vpTop + 48;
+        let candidate = outlinePrompts[0]!.key;
+        for (const prompt of outlinePrompts) {
+          const el = msgRefs.current.get(prompt.key);
+          if (!el) continue;
+          if (el.getBoundingClientRect().top <= threshold) {
+            candidate = prompt.key;
+          } else {
+            break;
+          }
+        }
+        setActivePromptKey((prev) => (prev === candidate ? prev : candidate));
+      }
+    };
+
+    const schedule = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(syncScroll);
+    };
+
+    syncScroll();
+    vp.addEventListener("scroll", schedule, { passive: true });
+    const ro = new ResizeObserver(schedule);
+    ro.observe(vp);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      vp.removeEventListener("scroll", schedule);
+      ro.disconnect();
+    };
+  }, [hasTranscript, activeView, outlinePrompts, segments.length]);
+
+  // Outside click dismiss for Aa and More popovers.
+  useEffect(() => {
+    if (!aaOpen && !moreOpen) return undefined;
+    const onPointerDown = (e: MouseEvent) => {
+      const node = e.target as Node;
+      if (aaOpen && aaRef.current && !aaRef.current.contains(node)) setAaOpen(false);
+      if (moreOpen && moreRef.current && !moreRef.current.contains(node)) setMoreOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [aaOpen, moreOpen]);
+
+  // Narrow-viewport drawer focus management.
+  useEffect(() => {
+    if (tocDrawerOpen) {
+      drawerCloseRef.current?.focus();
+    }
+  }, [tocDrawerOpen]);
+
+  // Unified keyboard shortcuts: Ctrl/Cmd+F search, layered Escape.
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || hasOpenModal()) return;
+      if (e.defaultPrevented || hasOpenModal()) return;
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "f" &&
+        hasTranscript
+      ) {
+        e.preventDefault();
+        setActiveView("messages");
+        setFindOpen(true);
+        requestAnimationFrame(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        });
+        return;
+      }
+
+      if (e.key !== "Escape") return;
+      if (aaOpen) {
+        e.preventDefault();
+        setAaOpen(false);
+        return;
+      }
+      if (moreOpen) {
+        e.preventDefault();
+        setMoreOpen(false);
+        return;
+      }
+      if (tocDrawerOpen) {
+        e.preventDefault();
+        setTocDrawerOpen(false);
+        drawerBtnRef.current?.focus();
+        return;
+      }
+      if (findOpen) {
+        e.preventDefault();
+        setFindOpen(false);
+        setSearchQuery("");
+        findButtonRef.current?.focus();
+        return;
+      }
+      if (focusMode) {
+        e.preventDefault();
+        setFocusMode(false);
+        return;
+      }
+      if (embedded) return;
       const el = e.target;
       if (
         el instanceof HTMLElement &&
@@ -458,40 +1175,7 @@ export function SessionDetailView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [embedded, onBack]);
-
-  const jumpMatch = (delta: number) => {
-    if (matchedIndices.length === 0) return;
-    const nextPos = (activeMatchPos + delta + matchedIndices.length) % matchedIndices.length;
-    setActiveMatchPos(nextPos);
-    scrollToMessage(matchedIndices[nextPos]!);
-  };
-
-  const handleCopyResume = () => {
-    const cmd = preview?.resumeCommand;
-    if (!cmd) return;
-    navigator.clipboard
-      ?.writeText(cmd)
-      .then(() => {
-        setCopiedCmd(true);
-        window.setTimeout(() => setCopiedCmd(false), 1800);
-      })
-      .catch(() => {
-        /* ignore */
-      });
-  };
-
-  const handleCopyId = () => {
-    navigator.clipboard
-      ?.writeText(target.sessionId)
-      .then(() => {
-        setCopiedId(true);
-        window.setTimeout(() => setCopiedId(false), 1800);
-      })
-      .catch(() => {
-        /* ignore */
-      });
-  };
+  }, [hasTranscript, aaOpen, moreOpen, tocDrawerOpen, findOpen, focusMode, embedded, onBack]);
 
   const item = target.item;
   const shortId = shortSessionId(target.sessionId);
@@ -596,25 +1280,18 @@ export function SessionDetailView({
 
   const originMeta = item ? sessionOriginMeta(item) : null;
   const totalCount = preview?.totalMessages ?? preview?.messageCount ?? messages.length;
-  const hasTranscript = Boolean(preview?.available && messages.length > 0);
-  const Title = embedded ? "h2" : "h1";
   const displayTitle = useMemo(
     () => deriveSessionDisplayTitle(item?.title, target.sessionId, shortId, messages),
     [item?.title, target.sessionId, shortId, messages],
   );
-
-  // Measure sticky toolbar height so outline sticky offset stays exact across wrapping.
-  useEffect(() => {
-    const toolbar = toolbarRef.current;
-    const container = toolbar?.parentElement;
-    if (!toolbar || !container) return;
-    const observer = new ResizeObserver(() => {
-      container.style.setProperty("--transcript-toolbar", `${toolbar.offsetHeight}px`);
-    });
-    observer.observe(toolbar);
-    return () => observer.disconnect();
-  }, [hasTranscript]);
-
+  const toolLabel = item?.toolLabel ?? target.tool;
+  const devLabel =
+    target.peerDevice || item?.deviceLabel || (item?.isLocal === false ? "WSL" : "本机");
+  const parentTitle =
+    item?.parentTitle ||
+    knownParent?.title ||
+    (item?.parentSessionId ? shortSessionId(item.parentSessionId) : "");
+  const parentShort = item?.parentSessionId ? shortSessionId(item.parentSessionId) : "";
   const canManageKimi =
     !readOnly &&
     target.tool === "kimi-code" &&
@@ -622,561 +1299,1016 @@ export function SessionDetailView({
     (item?.isLocal ?? true) &&
     Boolean(onKimiAction);
 
-  const devLabel =
-    target.peerDevice || item?.deviceLabel || (item?.isLocal === false ? "WSL" : "本机");
-  const parentTitle =
-    item?.parentTitle || knownParent?.title || (item?.parentSessionId ? shortSessionId(item.parentSessionId) : "");
-  const parentShort = item?.parentSessionId ? shortSessionId(item.parentSessionId) : "";
+  const activePromptIdx = useMemo(() => {
+    if (outlinePrompts.length === 0) return -1;
+    if (activePromptKey == null) return 0;
+    const found = outlinePrompts.findIndex((p) => p.key === activePromptKey);
+    return found === -1 ? 0 : found;
+  }, [outlinePrompts, activePromptKey]);
+  const activePrompt = activePromptIdx >= 0 ? outlinePrompts[activePromptIdx] : null;
+
+  const progressPct =
+    totalCount > 0 ? Math.min(100, Math.round((messages.length / totalCount) * 100)) : 100;
+
+  const workbenchStyle = {
+    "--reading-size": `${readingPrefs.size}px`,
+    "--reading-leading": String(readingPrefs.leading),
+    "--reading-code": `${readingPrefs.code}px`,
+    "--reading-width": READING_WIDTH_MAP[readingPrefs.width],
+    "--reading-gap": READING_GAP_MAP[readingPrefs.spacing],
+  } as CSSProperties;
 
   return (
-    <div className="space-y-4">
-      {/* Calm flat header directly on --background (zero outer well clutter) */}
-      <header className="mx-auto w-full max-w-[1016px] space-y-2.5 pt-1">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            {!embedded ? (
-              <Button variant="surface" size="sm" onClick={onBack}>
-                <IconChevronLeft size={12} />
-                <span>返回</span>
-              </Button>
-            ) : null}
-            <ProviderMark tool={target.tool} label={item?.toolLabel ?? target.tool} size={15} />
-            <span className="font-medium text-foreground">{item?.toolLabel ?? target.tool}</span>
-            {item?.workspaceName ? (
-              <>
-                <span className="opacity-45">/</span>
-                <span className="truncate font-mono text-[11.5px]">{item.workspaceName}</span>
-              </>
-            ) : null}
-            {devLabel !== "本机" ? <span className="tp-tag tp-tag-soft">{devLabel}</span> : null}
-            {originMeta ? (
-              <span className="tp-tag tp-tag-soft">
-                <IconGitBranch size={9} />
-                <span>{originMeta.label}</span>
-              </span>
-            ) : null}
-            {item?.archived ? <span className="tp-tag tp-tag-soft">已归档</span> : null}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {preview?.resumeCommand ? (
-              <Button
-                variant="primary"
-                size="md"
-                onClick={handleCopyResume}
-                title={preview.resumeCommand}
-              >
-                <IconCopy size={12} />
-                <span>{copiedCmd ? "已复制命令" : "复制续聊"}</span>
-              </Button>
-            ) : null}
-            {canManageKimi && item ? (
-              <>
-                <Button
-                  variant="surface"
-                  size="md"
-                  onClick={() => onKimiAction?.(item.archived ? "unarchive" : "archive", item)}
-                >
-                  {item.archived ? "取消归档" : "归档"}
-                </Button>
-                <Button
-                  variant="danger"
-                  size="md"
-                  onClick={() => onKimiAction?.("delete", item)}
-                >
-                  删除
-                </Button>
-              </>
-            ) : null}
-            <Button
-              variant="surface"
-              size="md"
-              onClick={() =>
-                onInspectRequests({
-                  range: "all",
-                  tool: target.tool,
-                  device: target.peerDevice
-                    ? `peer:${target.peerDevice}`
-                    : target.item?.device || "local",
-                  session: target.sessionId,
-                  sessionScope: target.sessionScope,
-                })
-              }
-            >
-              请求日志
-            </Button>
-          </div>
-        </div>
-
-        <Title className="t-detail-title break-words">{displayTitle}</Title>
-
-        {item?.parentSessionId && onSelectSession ? (
-          <button
-            type="button"
-            onClick={() =>
-              onSelectSession({
-                tool: knownParent?.tool ?? target.tool,
-                sessionId: item.parentSessionId!,
-                sessionScope: knownParent?.sessionScope,
-                peerDevice: target.peerDevice,
-                item: knownParent ?? undefined,
-              })
-            }
-            className="inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 -mx-2 text-[11.5px] font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-          >
-            <IconGitBranch size={12} className="shrink-0" />
-            <span className="truncate">
-              子代理 · 属于父会话「{parentTitle}」
-            </span>
-            <span className="shrink-0 font-mono text-[10.5px] opacity-75">{parentShort} →</span>
-          </button>
-        ) : null}
-
-        <div className="num flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-muted-foreground">
-          <HoverCard
-            className="inline-flex"
-            widthClassName="w-[320px] max-w-[92vw]"
-            trigger={
-              <button
-                type="button"
-                onClick={handleCopyId}
-                className="inline-flex items-center gap-1 rounded font-mono text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-              >
-                <span>{shortId}</span>
-                {copiedId ? <span className="text-success">已复制</span> : null}
-              </button>
-            }
-            content={
-              <div className="space-y-1.5 text-[11px]">
-                <div className="font-medium text-foreground">完整会话 ID（点击复制）</div>
-                <div className="break-all font-mono text-muted-foreground">{target.sessionId}</div>
-                {preview?.sourcePath ? (
-                  <div className="break-all border-t border-border/50 pt-1.5 font-mono text-[10px] text-muted-foreground">
-                    {preview.sourcePath}
-                  </div>
-                ) : null}
-              </div>
-            }
-          />
-          {item ? (
-            item.hostOnly ? (
-              <span>宿主会话 · 暂无关联用量</span>
-            ) : (
-              <>
-                <span>{fmtTokensCompact(item.totalTokens)} Token</span>
-                <span>
-                  {isUnpriced(item) ? "未定价" : fmtMoney(item.costCny, currency, fxRate)}
-                  {!isUnpriced(item) && (item.unpricedRequests ?? 0) > 0 ? (
-                    <span className="ml-1 opacity-75">
-                      （{unpricedNote(item.unpricedRequests ?? 0)}）
-                    </span>
-                  ) : null}
-                </span>
-                <span>{fmtInt(item.requests)} 请求</span>
-                <span>缓存 {fmtPct(item.cacheHitRate)}</span>
-              </>
-            )
-          ) : null}
-          {hasTranscript ? (
-            <span>
-              已加载 {fmtInt(messages.length)} / {fmtInt(totalCount)} 条消息
-            </span>
-          ) : null}
-        </div>
-
-        {/* Sub-Sessions Disclosure (flat hairline row, zero nested well) */}
-        {childTotal > 0 || childrenLoading || childrenError ? (
-          <div className="border-t border-border/50 pt-2">
+    <div
+      className="tp-session-workbench relative flex h-full min-h-0 flex-col overflow-hidden"
+      data-focus={focusMode ? "true" : undefined}
+      data-wrap={readingPrefs.wrap ? "true" : undefined}
+      style={workbenchStyle}
+    >
+      {/* Slim single-row workbench header (~44px) */}
+      <header className="flex min-h-[44px] shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-[hsl(var(--well))] px-3 py-1">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {!embedded && !focusMode ? (
             <button
               type="button"
-              aria-expanded={childrenOpen}
-              onClick={() => setChildrenOpen((v) => !v)}
-              className="flex w-full items-center justify-between gap-2 py-1 text-left text-xs transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              onClick={onBack}
+              aria-label="返回会话列表"
+              title="返回会话列表 (Esc)"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
-              <span className="inline-flex items-center gap-2 font-medium text-foreground">
-                {childrenOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-                <IconGitBranch size={12} className="text-primary" />
-                <span className="num">
-                  子会话 / 子代理（
-                  {childBucket?.hasMore
-                    ? `${fmtInt(childSessions.length)} / ${fmtInt(childTotal)}`
-                    : fmtInt(childTotal)}
-                  ）
-                </span>
-              </span>
-              {childSessions.length > 0 ? (
-                <span className="num text-[11px] text-muted-foreground">
-                  合计 {fmtTokensCompact(childSessions.reduce((sum, c) => sum + c.totalTokens, 0))} Token
-                </span>
-              ) : null}
+              <IconChevronLeft size={15} />
             </button>
-            {childrenOpen ? (
-              <div className="mt-1 divide-y divide-border/40 border-t border-border/40">
-                {childrenError ? (
-                  <div
-                    role="alert"
-                    className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-destructive"
-                  >
-                    <span>加载子会话失败：{childrenError}</span>
-                    <Button
-                      variant="surface"
-                      size="sm"
-                      disabled={childrenLoading || childrenLoadingMore}
-                      onClick={() => setChildrenRetrySeq((n) => n + 1)}
-                    >
-                      重试
-                    </Button>
-                  </div>
-                ) : null}
-                {childrenLoading && childSessions.length === 0 ? (
-                  <div className="py-2" role="status" aria-busy="true">
-                    <div className="skeleton h-8 w-full rounded" />
-                  </div>
-                ) : null}
-                {childSessions.map((child) => {
-                  const origin = sessionOriginMeta(child) ?? {
-                    label: "子代理",
-                    tone: "primary" as const,
-                    isSub: true,
-                  };
-                  const stamp = child.updatedAt ?? child.createdAt ?? 0;
-                  return (
-                    <button
-                      key={`${child.peerDevice ?? "local"}:${child.tool}:${child.sessionId}`}
-                      type="button"
-                      disabled={!onSelectSession}
-                      onClick={() =>
-                        onSelectSession?.({
-                          tool: child.tool,
-                          sessionId: child.sessionId,
-                          sessionScope: child.sessionScope,
-                          peerDevice: child.peerDevice || undefined,
-                          item: child,
-                        })
-                      }
-                      className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-1 py-2 text-left text-xs transition-colors hover:bg-foreground/[0.03] disabled:cursor-default sm:grid-cols-[minmax(0,1fr)_82px_86px_92px]"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <ProviderMark tool={child.tool} label={child.toolLabel} size={13} />
-                        <span className="tp-tag tp-tag-soft shrink-0">{origin.label}</span>
-                        <span className="truncate font-medium text-foreground">
-                          {child.title || child.threadSource || child.sessionId}
-                        </span>
-                        <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
-                          {shortSessionId(child.sessionId)}
-                        </span>
-                      </div>
-                      <span className="num hidden text-right text-muted-foreground sm:inline">
-                        {child.costCny > 0 ? fmtMoney(child.costCny, currency, fxRate) : "—"}
-                      </span>
-                      <span className="num text-right font-semibold text-foreground">
-                        {fmtTokensCompact(child.totalTokens)}
-                      </span>
-                      <span className="num hidden text-right text-[11px] text-muted-foreground sm:inline">
-                        {stamp ? fmtShortTime(stamp) : "—"}
-                      </span>
-                    </button>
-                  );
-                })}
-                {childBucket?.hasMore ? (
-                  <div className="num flex items-center justify-between gap-2 py-2 text-[11px] text-muted-foreground">
-                    <span>
-                      已加载 {fmtInt(childSessions.length)} / {fmtInt(childTotal)} 个子代理
-                    </span>
-                    <Button
-                      variant="surface"
-                      size="sm"
-                      disabled={childrenLoadingMore}
-                      onClick={handleLoadMoreChildren}
-                    >
-                      {childrenLoadingMore ? "加载中…" : "加载更多子会话"}
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </header>
+          ) : null}
 
-      {/* Single sticky reading toolbar */}
-      {hasTranscript ? (
-        <div
-          ref={toolbarRef}
-          className="sticky top-14 z-20 mx-auto flex min-h-[44px] w-full max-w-[1016px] flex-wrap items-center justify-between gap-2 border-y border-border/60 bg-[hsl(var(--table-head))] px-3 py-1.5 [.shell-sidebar_&]:top-0"
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-56 max-w-full">
-              <IconSearch
-                size={12}
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && matchedIndices.length > 0) {
-                    e.preventDefault();
-                    jumpMatch(e.shiftKey ? -1 : 1);
-                  }
+          <ProviderMark tool={target.tool} label={toolLabel} size={15} />
+          {!focusMode ? (
+            <>
+              <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
+                {toolLabel}
+              </span>
+              <span className="hidden shrink-0 text-xs text-muted-foreground/45 sm:inline">/</span>
+              {item?.workspaceName ? (
+                <>
+                  <span className="hidden max-w-[140px] shrink-0 truncate font-mono text-[11.5px] text-muted-foreground lg:inline">
+                    {item.workspaceName}
+                  </span>
+                  <span className="hidden shrink-0 text-xs text-muted-foreground/45 lg:inline">
+                    /
+                  </span>
+                </>
+              ) : null}
+            </>
+          ) : null}
+
+          <h1
+            title={displayTitle}
+            className="min-w-0 truncate text-[13px] font-semibold text-foreground"
+          >
+            {displayTitle}
+          </h1>
+
+          {hasTranscript && (hasMoreBefore || loadingAll) ? (
+            <button
+              type="button"
+              onClick={handleToggleLoadAll}
+              title={loadingAll ? "点击中止加载" : "点击加载全部历史消息"}
+              className="num inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-[hsl(var(--well-sub))] px-2 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            >
+              {loadingAll ? <IconRefresh size={11} className="icon-spin text-primary" /> : null}
+              <span>
+                {fmtInt(messages.length)}/{fmtInt(totalCount)}
+              </span>
+              {loadingAll ? <span className="text-primary">中止</span> : null}
+            </button>
+          ) : hasTranscript ? (
+            <span className="num hidden shrink-0 rounded-md bg-[hsl(var(--well-sub))] px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground md:inline">
+              {fmtInt(totalCount)}
+            </span>
+          ) : null}
+
+          {!focusMode && devLabel !== "本机" ? (
+            <span className="tp-tag tp-tag-soft hidden shrink-0 xl:inline-flex">{devLabel}</span>
+          ) : null}
+          {!focusMode && originMeta ? (
+            <span className="tp-tag tp-tag-soft hidden shrink-0 xl:inline-flex">
+              <IconGitBranch size={9} />
+              <span>{originMeta.label}</span>
+            </span>
+          ) : null}
+          {!focusMode && item?.archived ? (
+            <span className="tp-tag tp-tag-soft hidden shrink-0 md:inline-flex">已归档</span>
+          ) : null}
+        </div>
+
+        {/* Right workbench toolbar controls */}
+        <div className="flex shrink-0 items-center gap-1">
+          {!focusMode && hasTranscript ? (
+            <SegmentedTabs<"messages" | "summary">
+              ariaLabel="阅读视图"
+              value={activeView}
+              onChange={(next) => {
+                setActiveView(next);
+                if (next !== "messages") setFindOpen(false);
+              }}
+              options={[
+                { value: "messages", label: "消息" },
+                { value: "summary", label: "提问汇总" },
+              ]}
+            />
+          ) : null}
+
+          {hasTranscript && activeView === "messages" ? (
+            <button
+              ref={findButtonRef}
+              type="button"
+              aria-expanded={findOpen}
+              aria-label="搜索当前对话"
+              title="搜索当前对话 (Ctrl+F)"
+              onClick={() => {
+                if (findOpen) {
+                  setFindOpen(false);
+                  setSearchQuery("");
+                } else {
+                  setFindOpen(true);
+                  requestAnimationFrame(() => {
+                    findInputRef.current?.focus();
+                    findInputRef.current?.select();
+                  });
+                }
+              }}
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                findOpen
+                  ? "bg-primary/15 text-primary"
+                  : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+              }`}
+            >
+              <IconSearch size={14} />
+            </button>
+          ) : null}
+
+          {hasTranscript && activeView === "messages" && outlinePrompts.length > 0 ? (
+            <>
+              <button
+                type="button"
+                aria-expanded={tocOpenWide}
+                aria-label="提问目录"
+                title={`提问目录 · ${outlinePrompts.length}`}
+                onClick={() => setTocOpenWide((v) => !v)}
+                className={`tp-sdetail-toc-toggle-wide h-7 items-center gap-1 rounded-md px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                  tocOpenWide
+                    ? "bg-primary/15 font-medium text-primary"
+                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                }`}
+              >
+                {tocOpenWide ? <IconPanelLeftClose size={14} /> : <IconPanelLeftOpen size={14} />}
+                <span className="num font-mono text-[11px]">{outlinePrompts.length}</span>
+              </button>
+              <button
+                ref={drawerBtnRef}
+                type="button"
+                aria-expanded={tocDrawerOpen}
+                aria-controls="session-toc-drawer"
+                aria-label="提问目录"
+                title={`提问目录 · ${outlinePrompts.length}`}
+                onClick={() => setTocDrawerOpen(true)}
+                className="tp-sdetail-toc-toggle-narrow h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              >
+                <IconPanelLeftOpen size={14} />
+                <span className="num font-mono text-[11px]">{outlinePrompts.length}</span>
+              </button>
+            </>
+          ) : null}
+
+          {hasTranscript && activeView === "messages" ? (
+            <div ref={aaRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={aaOpen}
+                aria-label="阅读设置"
+                title="阅读排版设置"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setAaOpen((v) => !v);
                 }}
-                aria-label="搜索已加载的会话正文"
-                placeholder="搜索已加载正文…"
-                className="h-7 w-full rounded-[var(--control-radius)] border border-border/80 bg-[hsl(var(--control-surface))] pl-7 pr-7 text-xs text-foreground transition-colors placeholder:text-muted-foreground/70 focus-visible:border-primary/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
-              />
-              {searchQuery ? (
-                <button
-                  type="button"
-                  aria-label="清除搜索"
-                  onClick={() => setSearchQuery("")}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                >
-                  <IconClose size={11} />
-                </button>
+                className={`inline-flex h-7 items-center justify-center rounded-md px-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                  aaOpen
+                    ? "bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                }`}
+              >
+                Aa
+              </button>
+              {aaOpen ? (
+                <div className="absolute right-0 top-full z-40 mt-2 w-[272px] max-w-[calc(100vw-2rem)] rounded-[var(--radius)] border border-border bg-popover p-3.5 text-xs text-popover-foreground shadow-[var(--shadow-panel)]">
+                  <div className="mb-2.5 flex items-center justify-between border-b border-border/50 pb-2">
+                    <span className="font-semibold text-foreground">阅读设置</span>
+                    <button
+                      type="button"
+                      onClick={() => setReadingPrefs(DEFAULT_READING_PREFS)}
+                      className="text-[11px] text-primary hover:underline"
+                    >
+                      恢复默认
+                    </button>
+                  </div>
+                  <div className="space-y-2.5">
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-muted-foreground">正文模式</div>
+                      <SegmentedTabs<ReadingViewMode>
+                        ariaLabel="正文模式"
+                        value={readingPrefs.viewMode}
+                        onChange={(viewMode) =>
+                          setReadingPrefs((prev) => ({ ...prev, viewMode }))
+                        }
+                        options={[
+                          { value: "markdown", label: "Markdown" },
+                          { value: "plain", label: "纯文本" },
+                        ]}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-muted-foreground">阅读宽度</div>
+                      <SegmentedTabs<ReadingWidth>
+                        ariaLabel="阅读宽度"
+                        value={readingPrefs.width}
+                        onChange={(width) => setReadingPrefs((prev) => ({ ...prev, width }))}
+                        options={[
+                          { value: "narrow", label: "窄" },
+                          { value: "medium", label: "适中" },
+                          { value: "wide", label: "宽" },
+                          { value: "full", label: "全宽" },
+                        ]}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-muted-foreground">消息间距</div>
+                      <SegmentedTabs<ReadingSpacing>
+                        ariaLabel="消息间距"
+                        value={readingPrefs.spacing}
+                        onChange={(spacing) =>
+                          setReadingPrefs((prev) => ({ ...prev, spacing }))
+                        }
+                        options={[
+                          { value: "compact", label: "紧凑" },
+                          { value: "normal", label: "标准" },
+                          { value: "loose", label: "宽松" },
+                        ]}
+                      />
+                    </div>
+                    <div className="border-t border-border/50 pt-2">
+                      <StepperRow
+                        label="正文字号"
+                        value={readingPrefs.size}
+                        display={`${readingPrefs.size}px`}
+                        min={12}
+                        max={20}
+                        step={0.5}
+                        onChange={(size) => setReadingPrefs((prev) => ({ ...prev, size }))}
+                      />
+                      <StepperRow
+                        label="行间距"
+                        value={readingPrefs.leading}
+                        display={readingPrefs.leading.toFixed(1)}
+                        min={1.4}
+                        max={2.1}
+                        step={0.1}
+                        onChange={(leading) =>
+                          setReadingPrefs((prev) => ({ ...prev, leading }))
+                        }
+                      />
+                      <StepperRow
+                        label="代码字号"
+                        value={readingPrefs.code}
+                        display={`${readingPrefs.code}px`}
+                        min={11}
+                        max={16}
+                        step={0.5}
+                        onChange={(code) => setReadingPrefs((prev) => ({ ...prev, code }))}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between border-t border-border/50 pt-2.5">
+                      <span className="text-xs text-muted-foreground">代码自动换行</span>
+                      <Switch
+                        checked={readingPrefs.wrap}
+                        aria-label="代码自动换行"
+                        onCheckedChange={(wrap) =>
+                          setReadingPrefs((prev) => ({ ...prev, wrap }))
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
               ) : null}
             </div>
+          ) : null}
 
-            {normalizedQuery ? (
-              <div className="num flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                <span>
-                  {matchedIndices.length > 0
-                    ? `${activeMatchPos + 1} / ${matchedIndices.length} 处`
-                    : "0 命中"}
-                </span>
-                <Button
-                  variant="surface"
-                  size="sm"
-                  disabled={matchedIndices.length === 0}
-                  onClick={() => jumpMatch(-1)}
-                >
-                  上处
-                </Button>
-                <Button
-                  variant="surface"
-                  size="sm"
-                  disabled={matchedIndices.length === 0}
-                  onClick={() => jumpMatch(1)}
-                >
-                  下处
-                </Button>
-              </div>
-            ) : null}
-          </div>
+          {hasTranscript ? (
+            <button
+              type="button"
+              aria-pressed={focusMode}
+              aria-label={focusMode ? "退出专注阅读" : "专注阅读"}
+              title={focusMode ? "退出专注阅读 (Esc)" : "专注阅读"}
+              onClick={() => setFocusMode((v) => !v)}
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                focusMode
+                  ? "bg-primary/15 text-primary"
+                  : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+              }`}
+            >
+              {focusMode ? <IconMinimize size={14} /> : <IconMaximize size={14} />}
+            </button>
+          ) : null}
 
-          <div className="flex flex-wrap items-center gap-2">
-            <SegmentedTabs<"all" | "user">
-              ariaLabel="消息角色筛选"
-              value={roleFilter}
-              onChange={setRoleFilter}
-              options={[
-                { value: "all", label: "全部" },
-                { value: "user", label: "仅提问" },
-              ]}
-            />
-            <SegmentedTabs<"markdown" | "plain">
-              ariaLabel="正文显示模式"
-              value={viewMode}
-              onChange={setViewMode}
-              options={[
-                { value: "markdown", label: "Markdown" },
-                { value: "plain", label: "纯文本" },
-              ]}
-            />
-            {messages.length > 6 ? (
-              <Button
-                variant="surface"
-                size="md"
-                onClick={() => bottomRef.current?.scrollIntoView({ behavior: "smooth" })}
+          {/* More / Session Info Menu */}
+          {!focusMode ? (
+            <div ref={moreRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={moreOpen}
+                aria-label="更多操作与会话信息"
+                title="会话信息与更多操作"
+                onClick={() => {
+                  setAaOpen(false);
+                  setMoreOpen((v) => !v);
+                }}
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                  moreOpen
+                    ? "bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                }`}
               >
-                最新
-              </Button>
-            ) : null}
-            {outlinePrompts.length > 0 ? (
-              <Button
-                variant="surface"
-                size="md"
-                className="hidden lg:inline-flex"
-                onClick={() => setShowToc((v) => !v)}
-              >
-                {showToc ? "隐藏大纲" : "提问大纲"}
-              </Button>
-            ) : null}
-          </div>
+                <IconMoreHorizontal size={15} />
+              </button>
+              {moreOpen ? (
+                <div className="thin-scroll absolute right-0 top-full z-40 mt-2 max-h-[75dvh] w-[320px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-[var(--radius)] border border-border bg-popover p-3 text-xs text-popover-foreground shadow-[var(--shadow-panel)]">
+                  <div className="space-y-2 border-b border-border/50 pb-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-foreground">会话信息</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyText(target.sessionId, () => {
+                            setCopiedId(true);
+                            window.setTimeout(() => setCopiedId(false), 1600);
+                          })
+                        }
+                        className="num inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                      >
+                        <span>{shortId}</span>
+                        <span className="text-primary">{copiedId ? "已复制" : "复制"}</span>
+                      </button>
+                    </div>
+                    <div className="break-all font-mono text-[10px] text-muted-foreground">
+                      {target.sessionId}
+                    </div>
+                    {preview?.sourcePath ? (
+                      <div className="break-all font-mono text-[10px] text-muted-foreground/80">
+                        {preview.sourcePath}
+                      </div>
+                    ) : null}
+                    {item ? (
+                      item.hostOnly ? (
+                        <div className="text-[11px] text-muted-foreground">
+                          宿主会话 · 暂无关联用量
+                        </div>
+                      ) : (
+                        <div className="num grid grid-cols-2 gap-x-3 gap-y-1 pt-1 text-[11px]">
+                          <div className="text-muted-foreground">
+                            Token <span className="font-medium text-foreground">{fmtTokensCompact(item.totalTokens)}</span>
+                          </div>
+                          <div className="text-muted-foreground">
+                            费用{" "}
+                            <span className="font-medium text-foreground">
+                              {isUnpriced(item) ? "未定价" : fmtMoney(item.costCny, currency, fxRate)}
+                            </span>
+                            {!isUnpriced(item) && (item.unpricedRequests ?? 0) > 0 ? (
+                              <span className="ml-1 opacity-75">
+                                ({unpricedNote(item.unpricedRequests ?? 0)})
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-muted-foreground">
+                            请求 <span className="font-medium text-foreground">{fmtInt(item.requests)}</span>
+                          </div>
+                          <div className="text-muted-foreground">
+                            缓存 <span className="font-medium text-foreground">{fmtPct(item.cacheHitRate)}</span>
+                          </div>
+                        </div>
+                      )
+                    ) : null}
+                  </div>
+
+                  {item?.parentSessionId && onSelectSession ? (
+                    <div className="border-b border-border/50 py-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onSelectSession({
+                            tool: knownParent?.tool ?? target.tool,
+                            sessionId: item.parentSessionId!,
+                            sessionScope: knownParent?.sessionScope,
+                            peerDevice: target.peerDevice,
+                            item: knownParent ?? undefined,
+                          });
+                        }}
+                        className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11.5px] font-medium text-primary hover:bg-primary/10"
+                      >
+                        <IconGitBranch size={12} className="shrink-0" />
+                        <span className="truncate">所属父会话「{parentTitle}」</span>
+                        <span className="ml-auto shrink-0 font-mono text-[10px] opacity-75">
+                          {parentShort} →
+                        </span>
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {childTotal > 0 || childrenLoading || childrenError ? (
+                    <div className="border-b border-border/50 py-2">
+                      <div className="mb-1.5 flex items-center justify-between px-1 text-[11px] font-semibold text-foreground">
+                        <span className="num">
+                          子会话 / 子代理（
+                          {childBucket?.hasMore
+                            ? `${fmtInt(childSessions.length)}/${fmtInt(childTotal)}`
+                            : fmtInt(childTotal)}
+                          ）
+                        </span>
+                      </div>
+                      {childrenError ? (
+                        <div className="flex items-center justify-between gap-2 px-1 py-1 text-[11px] text-destructive">
+                          <span className="truncate">{childrenError}</span>
+                          <button
+                            type="button"
+                            onClick={() => setChildrenRetrySeq((n) => n + 1)}
+                            className="shrink-0 text-primary underline"
+                          >
+                            重试
+                          </button>
+                        </div>
+                      ) : null}
+                      {childrenLoading && childSessions.length === 0 ? (
+                        <div className="skeleton h-6 w-full rounded" />
+                      ) : null}
+                      <div className="max-h-40 space-y-0.5 overflow-y-auto">
+                        {childSessions.map((child) => {
+                          const origin = sessionOriginMeta(child) ?? {
+                            label: "子代理",
+                            tone: "primary" as const,
+                            isSub: true,
+                          };
+                          return (
+                            <button
+                              key={`${child.peerDevice ?? "local"}:${child.tool}:${child.sessionId}`}
+                              type="button"
+                              disabled={!onSelectSession}
+                              onClick={() => {
+                                setMoreOpen(false);
+                                onSelectSession?.({
+                                  tool: child.tool,
+                                  sessionId: child.sessionId,
+                                  sessionScope: child.sessionScope,
+                                  peerDevice: child.peerDevice || undefined,
+                                  item: child,
+                                });
+                              }}
+                              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors hover:bg-secondary disabled:cursor-default"
+                            >
+                              <ProviderMark tool={child.tool} label={child.toolLabel} size={12} />
+                              <span className="tp-tag tp-tag-soft shrink-0">{origin.label}</span>
+                              <span className="min-w-0 flex-1 truncate text-foreground">
+                                {child.title || child.threadSource || child.sessionId}
+                              </span>
+                              <span className="num shrink-0 text-[10px] text-muted-foreground">
+                                {fmtTokensCompact(child.totalTokens)}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {childBucket?.hasMore ? (
+                        <button
+                          type="button"
+                          disabled={childrenLoadingMore}
+                          onClick={handleLoadMoreChildren}
+                          className="mt-1.5 w-full rounded-md bg-[hsl(var(--well-sub))] py-1 text-[11px] text-primary hover:bg-accent disabled:opacity-50"
+                        >
+                          {childrenLoadingMore ? "加载中…" : "加载更多子会话"}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  <div className="space-y-0.5 pt-2">
+                    {hasTranscript ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGlobalExpand((prev) => ({ expanded: true, epoch: prev.epoch + 1 }));
+                            setMoreOpen(false);
+                          }}
+                          className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-foreground hover:bg-secondary"
+                        >
+                          展开全部消息
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGlobalExpand((prev) => ({ expanded: false, epoch: prev.epoch + 1 }));
+                            setMoreOpen(false);
+                          }}
+                          className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-foreground hover:bg-secondary"
+                        >
+                          折叠全部消息
+                        </button>
+                      </>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onInspectRequests({
+                          range: "all",
+                          tool: target.tool,
+                          device: target.peerDevice
+                            ? `peer:${target.peerDevice}`
+                            : target.item?.device || "local",
+                          session: target.sessionId,
+                          sessionScope: target.sessionScope,
+                        });
+                      }}
+                      className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-foreground hover:bg-secondary"
+                    >
+                      查看请求日志
+                    </button>
+                    {canManageKimi && item ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreOpen(false);
+                            onKimiAction?.(item.archived ? "unarchive" : "archive", item);
+                          }}
+                          className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-foreground hover:bg-secondary"
+                        >
+                          {item.archived ? "取消归档" : "归档会话"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreOpen(false);
+                            onKimiAction?.("delete", item);
+                          }}
+                          className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-destructive hover:bg-destructive/10"
+                        >
+                          删除会话
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {!focusMode && preview?.resumeCommand ? (
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() =>
+                copyText(preview.resumeCommand ?? "", () => {
+                  setCopiedCmd(true);
+                  window.setTimeout(() => setCopiedCmd(false), 1800);
+                })
+              }
+              title={preview.resumeCommand}
+            >
+              <IconCopy size={12} />
+              <span className="hidden sm:inline">{copiedCmd ? "已复制" : "复制续聊"}</span>
+            </Button>
+          ) : null}
+        </div>
+      </header>
+
+      {/* Hairline progress indicator while older messages remain unloaded */}
+      {hasTranscript && hasMoreBefore && messages.length < totalCount ? (
+        <div className="h-[2px] w-full shrink-0 bg-border/30" aria-hidden="true">
+          <div
+            className="h-full bg-primary/50 transition-[width] duration-200"
+            style={{ width: `${progressPct}%` }}
+          />
         </div>
       ) : null}
 
-      {/* Main transcript + transparent prompt outline */}
-      <div
-        className="tp-session-detail-grid"
-        data-toc={hasTranscript && showToc && outlinePrompts.length > 0 ? "true" : undefined}
-      >
-        <div className="min-w-0 space-y-3">
-          {loading ? (
-            <div className="tp-well space-y-3 p-6">
-              <div className="skeleton h-5 w-1/3" />
-              <div className="skeleton h-16 w-full" />
-              <div className="skeleton h-20 w-5/6" />
-            </div>
-          ) : error ? (
-            <div role="alert" className="tp-well px-5 py-4 text-xs text-destructive">
-              加载失败：{error}
-            </div>
-          ) : !preview?.available ? (
-            <div className="tp-well px-6 py-10 text-center text-xs text-muted-foreground">
-              <p className="font-medium text-foreground">当前会话暂不支持正文预览</p>
-              <p className="mt-1">
-                {preview?.reason === "summary_only_no_transcript"
-                  ? "仅检测到会话摘要记录，未找到可读的明文对话日志。"
-                  : preview?.reason === "host_only_no_messages"
-                    ? "该会话仅存在桌面宿主元数据，暂无可展示的消息正文。"
-                    : preview?.reason === "binary_or_unsupported_format"
-                      ? "未找到可读的明文日志，TokenPulse 仅索引元数据与用量。"
-                      : "未找到对应的本地原始日志文件。"}
-              </p>
-              {preview?.sourcePath ? (
-                <p className="mt-2 break-all font-mono text-[10.5px] opacity-80">
-                  {preview.sourcePath}
-                </p>
-              ) : null}
-            </div>
-          ) : messages.length === 0 ? (
-            <div className="tp-well py-12 text-center text-xs text-muted-foreground">
-              日志中未提取到可显示的文本消息
-            </div>
-          ) : (
-            <section className="tp-well divide-y divide-border/50" aria-label="会话正文">
-              {hasMoreBefore ? (
-                <div className="flex flex-wrap items-center justify-center gap-2 px-6 py-3">
-                  {olderError ? (
-                    <span role="alert" className="text-xs text-destructive">
-                      加载更早消息失败：{olderError}
-                    </span>
-                  ) : null}
-                  <Button
-                    variant="surface"
-                    size="md"
-                    disabled={loadingOlder}
-                    onClick={handleLoadOlder}
-                  >
-                    {loadingOlder
-                      ? "正在加载更早消息…"
-                      : olderError
-                        ? "重试"
-                        : `加载更早消息（前方还有 ${fmtInt(startIndex)} 条）`}
-                  </Button>
-                </div>
-              ) : null}
-
-              {turns.map((turn) => {
-                // Segment each turn so consecutive tool/system entries fold cleanly.
-                const segments: Array<
-                  { kind: "msg"; entry: EntryItem } | { kind: "aux"; entries: EntryItem[] }
-                > = [];
-                for (const entry of turn.items) {
-                  if (isAuxiliaryRole(entry.msg.role) && viewMode === "markdown") {
-                    const last = segments[segments.length - 1];
-                    if (last && last.kind === "aux") last.entries.push(entry);
-                    else segments.push({ kind: "aux", entries: [entry] });
-                  } else {
-                    segments.push({ kind: "msg", entry });
-                  }
+      {/* Expandable inline search strip (Ctrl/Cmd+F) */}
+      {findOpen && hasTranscript && activeView === "messages" ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-[hsl(var(--table-head))] px-3 py-1.5">
+          <div className="relative min-w-[200px] max-w-md flex-1">
+            <IconSearch
+              size={12}
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+            />
+            <input
+              ref={findInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && matchedEntries.length > 0) {
+                  e.preventDefault();
+                  jumpMatch(e.shiftKey ? -1 : 1);
                 }
+              }}
+              aria-label="搜索已加载正文"
+              placeholder="搜索已加载的会话正文…"
+              className="h-7 w-full rounded-[var(--control-radius)] border border-border/80 bg-[hsl(var(--control-surface))] pl-7 pr-7 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:border-primary/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                aria-label="清除搜索"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                <IconClose size={11} />
+              </button>
+            ) : null}
+          </div>
+          {normalizedQuery ? (
+            <span className="num text-[11px] text-muted-foreground">
+              {matchedEntries.length > 0
+                ? `${activeMatchPos + 1} / ${matchedEntries.length} 处`
+                : "0 命中"}
+            </span>
+          ) : null}
+          <Button
+            variant="surface"
+            size="sm"
+            disabled={matchedEntries.length === 0}
+            onClick={() => jumpMatch(-1)}
+          >
+            上处
+          </Button>
+          <Button
+            variant="surface"
+            size="sm"
+            disabled={matchedEntries.length === 0}
+            onClick={() => jumpMatch(1)}
+          >
+            下处
+          </Button>
+          <button
+            type="button"
+            aria-label="关闭搜索栏"
+            onClick={() => {
+              setFindOpen(false);
+              setSearchQuery("");
+              findButtonRef.current?.focus();
+            }}
+            className="ml-auto inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            <IconClose size={13} />
+          </button>
+        </div>
+      ) : null}
 
-                return (
-                  <article key={turn.id} className="space-y-5 px-5 py-5 sm:px-6">
+      {/* Main split workbench area */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {/* Inline wide-container TOC sidebar */}
+        {hasTranscript && activeView === "messages" && tocOpenWide && outlinePrompts.length > 0 ? (
+          <aside
+            aria-label="提问目录"
+            className="tp-sdetail-toc-inline h-full w-[256px] shrink-0 flex-col border-r border-border/60"
+          >
+            <SessionTocSidebar
+              items={outlinePrompts}
+              activeKey={activePrompt?.key ?? null}
+              hasMoreBefore={hasMoreBefore}
+              onSelect={(key) => scrollToMessage(key)}
+              onCollapse={() => setTocOpenWide(false)}
+            />
+          </aside>
+        ) : null}
+
+        {/* Narrow-container slide-over TOC drawer */}
+        {hasTranscript && activeView === "messages" && tocDrawerOpen && outlinePrompts.length > 0 ? (
+          <div
+            id="session-toc-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label="提问目录"
+            className="absolute inset-0 z-40 flex"
+          >
+            <div className="relative z-10 flex h-full w-[min(300px,86vw)] flex-col border-r border-border shadow-[var(--shadow-panel)]">
+              <SessionTocSidebar
+                items={outlinePrompts}
+                activeKey={activePrompt?.key ?? null}
+                hasMoreBefore={hasMoreBefore}
+                isDrawer
+                closeButtonRef={drawerCloseRef}
+                onSelect={(key) => {
+                  setTocDrawerOpen(false);
+                  scrollToMessage(key);
+                }}
+                onCollapse={() => {
+                  setTocDrawerOpen(false);
+                  drawerBtnRef.current?.focus();
+                }}
+              />
+            </div>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="关闭提问目录"
+              onClick={() => {
+                setTocDrawerOpen(false);
+                drawerBtnRef.current?.focus();
+              }}
+              className="flex-1 bg-[var(--overlay-scrim)] backdrop-blur-[2px]"
+            />
+          </div>
+        ) : null}
+
+        {/* Center independent reading pane */}
+        <section
+          aria-label="会话正文工作区"
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[hsl(var(--well))]"
+        >
+          {/* Current-question anchor bar */}
+          {hasTranscript && activeView === "messages" && outlinePrompts.length > 0 ? (
+            <nav
+              aria-label="问答导航"
+              className="flex h-8 shrink-0 items-center gap-2 border-b border-border/50 bg-[hsl(var(--table-head))] px-3 text-xs text-muted-foreground"
+            >
+              <button
+                type="button"
+                disabled={activePromptIdx <= 0}
+                onClick={() => {
+                  const prev = outlinePrompts[activePromptIdx - 1];
+                  if (prev) scrollToMessage(prev.key);
+                }}
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-40"
+              >
+                <IconArrowUp size={12} />
+                <span className="hidden sm:inline">上一问</span>
+              </button>
+              <button
+                type="button"
+                disabled={!activePrompt}
+                title={activePrompt?.label}
+                onClick={() => {
+                  if (activePrompt) scrollToMessage(activePrompt.key);
+                }}
+                className="flex min-w-0 flex-1 items-center justify-center gap-2 truncate rounded px-2 py-0.5 text-center transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              >
+                <span className="num shrink-0 font-mono font-medium text-primary">
+                  {activePromptIdx + 1} / {outlinePrompts.length}
+                </span>
+                <span className="truncate">{activePrompt?.label}</span>
+              </button>
+              <button
+                type="button"
+                disabled={activePromptIdx + 1 >= outlinePrompts.length}
+                onClick={() => {
+                  const next = outlinePrompts[activePromptIdx + 1];
+                  if (next) scrollToMessage(next.key);
+                }}
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-40"
+              >
+                <span className="hidden sm:inline">下一问</span>
+                <IconArrowDown size={12} />
+              </button>
+            </nav>
+          ) : null}
+
+          {/* Independent scrolling transcript viewport */}
+          <div
+            ref={viewportRef}
+            className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 pr-10 sm:px-8 sm:pr-12 ${
+              hasTranscript && activeView === "messages" && messages.length > 1
+                ? "no-scrollbar"
+                : "thin-scroll"
+            }`}
+          >
+            <div className="tp-reading-column">
+              {loading ? (
+                <div className="space-y-4 py-4">
+                  <div className="skeleton h-5 w-1/3" />
+                  <div className="skeleton h-20 w-full rounded-[10px]" />
+                  <div className="skeleton h-24 w-5/6" />
+                  <div className="skeleton h-16 w-4/5 rounded-[10px]" />
+                </div>
+              ) : error ? (
+                <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+                  加载失败：{error}
+                </div>
+              ) : !preview?.available ? (
+                <div className="py-16 text-center text-xs text-muted-foreground">
+                  <p className="text-sm font-medium text-foreground">当前会话暂不支持正文预览</p>
+                  <p className="mt-1.5">
+                    {preview?.reason === "summary_only_no_transcript"
+                      ? "仅检测到会话摘要记录，未找到可读的明文对话日志。"
+                      : preview?.reason === "host_only_no_messages"
+                        ? "该会话仅存在桌面宿主元数据，暂无可展示的消息正文。"
+                        : preview?.reason === "binary_or_unsupported_format"
+                          ? "未找到可读的明文日志，TokenPulse 仅索引元数据与用量。"
+                          : "未找到对应的本地原始日志文件。"}
+                  </p>
+                  {preview?.sourcePath ? (
+                    <p className="mt-2 break-all font-mono text-[10.5px] opacity-80">
+                      {preview.sourcePath}
+                    </p>
+                  ) : null}
+                </div>
+              ) : messages.length === 0 ? (
+                <div className="py-16 text-center text-xs text-muted-foreground">
+                  日志中未提取到可显示的文本消息
+                </div>
+              ) : activeView === "summary" ? (
+                <div className="space-y-2.5">
+                  <div className="mb-4 flex items-center justify-between border-b border-border/50 pb-2 text-xs text-muted-foreground">
+                    <span className="num">
+                      共 {fmtInt(outlinePrompts.length)} 条提问
+                      {hasMoreBefore ? `（已加载 ${fmtInt(messages.length)} / ${fmtInt(totalCount)} 条消息）` : ""}
+                    </span>
+                    {hasMoreBefore ? (
+                      <button
+                        type="button"
+                        onClick={handleToggleLoadAll}
+                        className="text-primary hover:underline"
+                      >
+                        {loadingAll ? "中止加载" : "加载全部历史"}
+                      </button>
+                    ) : null}
+                  </div>
+                  {outlinePrompts.map((p) => {
+                    const entry = allEntries.find((e) => e.key === p.key);
+                    const fullText = entry ? partitionSessionContext(entry.msg.text).visibleText || entry.msg.text : p.label;
+                    const hue = computeQuestionHueIndex(p.promptIndex - 1);
+                    return (
+                      <div
+                        key={p.key}
+                        className="rounded-[10px] border border-border/50 bg-[hsl(var(--well-sub)/0.45)] px-4 py-3"
+                      >
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              data-q-hue={hue}
+                              className="tp-q-badge num inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-medium"
+                            >
+                              {p.promptIndex}
+                            </span>
+                            {p.timeText ? (
+                              <span className="num text-[11px] text-muted-foreground">
+                                {p.timeText}
+                              </span>
+                            ) : null}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => scrollToMessage(p.key, true)}
+                            className="inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium text-primary hover:bg-primary/10"
+                          >
+                            定位到消息 →
+                          </button>
+                        </div>
+                        <p className="tp-reading-prose line-clamp-4 whitespace-pre-wrap break-words text-foreground/90">
+                          {fullText.trim()}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <>
+                  {hasMoreBefore ? (
+                    <div className="mb-4 flex flex-wrap items-center justify-center gap-2">
+                      {olderError ? (
+                        <span role="alert" className="text-xs text-destructive">
+                          加载更早消息失败：{olderError}
+                        </span>
+                      ) : null}
+                      <Button
+                        variant="surface"
+                        size="md"
+                        disabled={loadingOlder || loadingAll}
+                        onClick={handleLoadOlder}
+                      >
+                        {loadingOlder || loadingAll ? (
+                          <IconRefresh size={12} className="icon-spin text-primary" />
+                        ) : null}
+                        <span>
+                          {loadingOlder || loadingAll
+                            ? "正在加载更早消息…"
+                            : olderError
+                              ? "重试加载"
+                              : `加载更早消息（前方还有 ${fmtInt(startIndex)} 条）`}
+                        </span>
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="mb-5 text-center text-[11px] text-muted-foreground/75">
+                      — 会话开始 —
+                    </div>
+                  )}
+
+                  <div className="tp-reading-thread">
                     {segments.map((seg, sIdx) => {
                       if (seg.kind === "aux") {
                         return (
                           <AuxiliaryGroup
                             key={`aux:${seg.entries[0]?.key ?? sIdx}`}
                             items={seg.entries}
-                            viewMode={viewMode}
+                            viewMode={readingPrefs.viewMode}
                             searchQuery={searchQuery}
                             normalizedQuery={normalizedQuery}
-                            msgRefs={msgRefs}
+                            registerRef={registerMsgRef}
                           />
                         );
                       }
-                      const { msg, key: msgKey } = seg.entry;
-                      const isUser = msg.role === "user";
-                      return (
-                        <div
-                          key={msgKey}
-                          ref={(node) => {
-                            if (node) msgRefs.current.set(msgKey, node);
-                            else msgRefs.current.delete(msgKey);
-                          }}
-                          className={
-                            isUser
-                              ? "space-y-2 border-l-2 border-primary/70 pl-3.5"
-                              : "space-y-2"
-                          }
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                            <span
-                              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10.5px] font-semibold leading-4 ${
-                                isUser
-                                  ? "bg-primary/10 text-primary"
-                                  : "bg-foreground/[0.06] text-foreground/80"
-                              }`}
-                            >
-                              {roleLabel(msg.role)}
-                            </span>
-                            {msg.time > 0 ? (
-                              <span className="num text-[10.5px] opacity-80">
-                                {fmtFullTime(msg.time)}
-                              </span>
-                            ) : null}
-                          </div>
-                          <MessageContentBlock
-                            msg={msg}
-                            viewMode={viewMode}
+                      const entry = seg.entry;
+                      if (entry.msg.role === "user") {
+                        return (
+                          <UserMessageCard
+                            key={entry.key}
+                            entry={entry}
+                            viewMode={readingPrefs.viewMode}
                             searchQuery={searchQuery}
                             normalizedQuery={normalizedQuery}
+                            forceExpand={forceExpandedKeys.has(entry.key)}
+                            globalExpand={globalExpand}
+                            registerRef={registerMsgRef}
                           />
-                        </div>
+                        );
+                      }
+                      return (
+                        <AssistantMessageRow
+                          key={entry.key}
+                          entry={entry}
+                          toolId={target.tool}
+                          toolLabel={toolLabel}
+                          viewMode={readingPrefs.viewMode}
+                          searchQuery={searchQuery}
+                          normalizedQuery={normalizedQuery}
+                          forceExpand={forceExpandedKeys.has(entry.key)}
+                          globalExpand={globalExpand}
+                          registerRef={registerMsgRef}
+                        />
                       );
                     })}
-                  </article>
-                );
-              })}
-              <div ref={bottomRef} />
-            </section>
-          )}
-        </div>
+                  </div>
 
-        {/* High-contrast sticky prompt outline well (cleaned user questions only) */}
-        {hasTranscript && showToc && outlinePrompts.length > 0 ? (
-          <aside className="hidden lg:block" aria-label="提问大纲">
-            <div className="tp-well sticky top-[calc(3.5rem+var(--transcript-toolbar,44px)+0.75rem)] p-3 [.shell-sidebar_&]:top-[calc(var(--transcript-toolbar,44px)+0.75rem)]">
-              <div className="mb-2 flex items-center justify-between border-b border-border/50 px-1 pb-2 text-[11.5px] font-semibold text-foreground">
-                <h2>提问大纲</h2>
-                <span className="num rounded bg-foreground/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                  {fmtInt(outlinePrompts.length)} 轮
-                </span>
-              </div>
-              <nav className="thin-scroll max-h-[calc(100dvh-var(--transcript-toolbar,44px)-9rem)] space-y-1 overflow-y-auto overscroll-contain">
-                {outlinePrompts.map(({ key, label, promptIndex }) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => {
-                      if (roleFilter !== "user" && roleFilter !== "all") setRoleFilter("all");
-                      scrollToMessage(key);
-                    }}
-                    className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-[11.5px] leading-4 text-foreground/80 transition-colors hover:bg-accent/60 hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                  >
-                    <span className="num mt-0.5 shrink-0 font-mono text-[10px] font-medium text-muted-foreground">
-                      #{promptIndex}
-                    </span>
-                    <span className="line-clamp-2 min-w-0 flex-1">{label}</span>
-                  </button>
-                ))}
-              </nav>
+                  <div className="mt-8 pb-4 text-center text-[11px] text-muted-foreground/75">
+                    — 会话结束 —
+                  </div>
+                </>
+              )}
             </div>
-          </aside>
-        ) : null}
+          </div>
+
+          {/* Right-edge interactive session position rail */}
+          {hasTranscript && activeView === "messages" && messages.length > 1 ? (
+            <SessionPositionRail
+              currentPercent={scrollPct}
+              markers={railMarkers}
+              activeKey={activePrompt?.key ?? null}
+              searchHitPercents={searchHitPercents}
+              activeSearchPercent={activeSearchPercent}
+              onJumpPercent={handleJumpPercent}
+              onSelectMarker={(key) => scrollToMessage(key)}
+            />
+          ) : null}
+
+          {/* Floating top / bottom jump buttons */}
+          {hasTranscript && activeView === "messages" && (showJumpUp || showJumpDown) ? (
+            <div className="absolute bottom-5 right-8 z-20 flex flex-col gap-1.5">
+              {showJumpUp ? (
+                <button
+                  type="button"
+                  aria-label="跳转到顶部"
+                  title="跳转到顶部"
+                  onClick={() => viewportRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-panel)] transition-transform hover:scale-105 hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                >
+                  <IconArrowUp size={14} />
+                </button>
+              ) : null}
+              {showJumpDown ? (
+                <button
+                  type="button"
+                  aria-label="跳转到底部"
+                  title="跳转到底部"
+                  onClick={() => {
+                    const vp = viewportRef.current;
+                    if (vp) vp.scrollTo({ top: vp.scrollHeight, behavior: "smooth" });
+                  }}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-panel)] transition-transform hover:scale-105 hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                >
+                  <IconArrowDown size={14} />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
       </div>
     </div>
   );

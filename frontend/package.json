@@ -9,7 +9,7 @@
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "check": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/components/SafeMarkdown.test.ts src/components/dropdown.test.ts src/lib/format.test.ts src/lib/heatmapStats.test.ts src/lib/modelIdentity.test.ts src/lib/quotaIdentity.test.ts src/lib/quotaPresentation.test.ts src/lib/quotaTrend.test.ts src/lib/requestActivity.test.ts src/lib/routing.test.ts src/lib/sessionContext.test.ts src/lib/sessionsTree.test.ts src/lib/subsessionLoader.test.ts src/lib/tableSort.test.ts src/lib/tokenComposition.test.ts src/lib/visualStats.test.ts"
+    "test": "node --experimental-strip-types --test src/components/SafeMarkdown.test.ts src/components/dropdown.test.ts src/lib/format.test.ts src/lib/heatmapStats.test.ts src/lib/modelIdentity.test.ts src/lib/quotaIdentity.test.ts src/lib/quotaPresentation.test.ts src/lib/quotaTrend.test.ts src/lib/readingPrefs.test.ts src/lib/requestActivity.test.ts src/lib/routing.test.ts src/lib/sessionContext.test.ts src/lib/sessionsTree.test.ts src/lib/subsessionLoader.test.ts src/lib/tableSort.test.ts src/lib/tokenComposition.test.ts src/lib/visualStats.test.ts"
   },
   "dependencies": {
     "react": "^19.2.8",

@@ -609,18 +609,33 @@ export function App() {
   }, [route, queryScope, usageExtras]);
 
   const fxRate = meta?.fxRate && meta.fxRate > 0 ? meta.fxRate : 6.67;
+  const isFullHeightSession = route.tab === "sessions" && Boolean(route.sessionDetail);
 
   const pageBody = (
     <>
       <div aria-live="polite" className="sr-only">{linkCopied ? t("link_copied") : ""}</div>
       {health.status === "unavailable" ? (
-        <div role="alert" className="tp-well mb-4 px-4 py-3 text-xs text-destructive">
+        <div
+          role="alert"
+          className={
+            isFullHeightSession
+              ? "shrink-0 border-b border-border/60 bg-[hsl(var(--well))] px-4 py-2 text-xs text-destructive"
+              : "tp-well mb-4 px-4 py-3 text-xs text-destructive"
+          }
+        >
           {t("service_unavailable_banner")}
         </div>
       ) : null}
 
       {metaError ? (
-        <div role="alert" className="tp-well num mb-4 px-4 py-3 text-xs text-warning">
+        <div
+          role="alert"
+          className={
+            isFullHeightSession
+              ? "num shrink-0 border-b border-border/60 bg-[hsl(var(--well))] px-4 py-2 text-xs text-warning"
+              : "tp-well num mb-4 px-4 py-3 text-xs text-warning"
+          }
+        >
           {t("meta_error_prefix")}
           {metaError}
         </div>
@@ -772,6 +787,7 @@ export function App() {
           onOpenCommandPalette={() => setPaletteOpen(true)}
           updateVersion={availableUpdateVersion}
           onOpenUpdate={() => setUpdateModalOpen(true)}
+          fullHeight={isFullHeightSession}
         >
           {pageBody}
         </DesktopShell>
@@ -783,7 +799,13 @@ export function App() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-background text-foreground">
+    <div
+      className={
+        isFullHeightSession
+          ? "flex h-dvh flex-col overflow-hidden bg-background text-foreground"
+          : "flex min-h-screen flex-col bg-background text-foreground"
+      }
+    >
       <ShellHeader
         activeTab={route.tab}
         onTabChange={handleTabChange}
@@ -799,9 +821,23 @@ export function App() {
         onOpenCommandPalette={() => setPaletteOpen(true)}
       />
 
-      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 focus:outline-none sm:px-6">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className={
+          isFullHeightSession
+            ? "flex min-h-0 flex-1 flex-col overflow-hidden focus:outline-none"
+            : "mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 focus:outline-none sm:px-6"
+        }
+      >
         {availableUpdateVersion && !bannerDismissed ? (
-          <div className="tp-well mb-4 flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs">
+          <div
+            className={
+              isFullHeightSession
+                ? "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-[hsl(var(--well))] px-4 py-1.5 text-xs"
+                : "tp-well mb-4 flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs"
+            }
+          >
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded bg-primary px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary-foreground">
                 NEW

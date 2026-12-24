@@ -392,6 +392,15 @@
     --chip-device-fg: 217 10% 74%;
     --chip-device-ring: 220 11% 25%;
 
+    /* Semantic question ordinal swatches for session reader TOC & position rail */
+    --q-hue-0: #60a5fa;
+    --q-hue-1: #38bdf8;
+    --q-hue-2: #34d399;
+    --q-hue-3: #fbbf24;
+    --q-hue-4: #f472b6;
+    --q-hue-5: #a78bfa;
+    --q-hue-fg: #0b1020;
+
     /* 工具 / 图表 / Token 类型色（lib/palette.js 通过 var() 读取；两套主题各自满足 3:1 图形对比度） */
     --tool-kimi-code: #00a0e9;
     --tool-zcode: #3b82f6;
@@ -509,6 +518,15 @@
     --chip-device: 220 16% 95%;
     --chip-device-fg: 220 9% 36%;
     --chip-device-ring: 220 13% 87%;
+
+    /* Semantic question ordinal swatches (light theme: >=4.5:1 with white fg) */
+    --q-hue-0: #2563eb;
+    --q-hue-1: #0369a1;
+    --q-hue-2: #047857;
+    --q-hue-3: #b45309;
+    --q-hue-4: #be185d;
+    --q-hue-5: #6d28d9;
+    --q-hue-fg: #ffffff;
 
     /* 亮色下压暗这几色，才能在白卡与柔灰底上达到 3:1 图形对比度 */
     --tool-kimi-code: #0095da;
@@ -1118,21 +1136,124 @@
   }
 }
 
-/* Session detail calm reading layout */
-.tp-session-detail-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: 24px;
+/* Session detail workbench: full-height split panes, independent scrolling, reading controls */
+html:has(.tp-session-workbench) {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+html:has(.tp-session-workbench) body {
+  overflow: hidden !important;
+}
+.tp-session-workbench {
+  container: sdetail / inline-size;
+  background-color: hsl(var(--well));
+}
+.tp-sdetail-toc-inline,
+.tp-sdetail-toc-toggle-wide {
+  display: none;
+}
+.tp-sdetail-toc-toggle-narrow {
+  display: inline-flex;
+}
+@container sdetail (width >= 1080px) {
+  .tp-sdetail-toc-inline {
+    display: flex;
+  }
+  .tp-sdetail-toc-toggle-wide {
+    display: inline-flex;
+  }
+  .tp-sdetail-toc-toggle-narrow {
+    display: none;
+  }
+}
+
+/* Focus reading mode hides outer shell chrome cleanly without extra prop drilling */
+html.shell-sidebar:has(.tp-session-workbench[data-focus="true"]) header[data-tauri-drag-region],
+html.shell-sidebar:has(.tp-session-workbench[data-focus="true"]) footer,
+html.shell-sidebar:has(.tp-session-workbench[data-focus="true"]) aside[class*="bg-sidebar"],
+html:not(.shell-sidebar):has(.tp-session-workbench[data-focus="true"]) #root > div > header {
+  display: none !important;
+}
+
+.tp-reading-column {
   width: 100%;
-  max-width: 780px;
+  max-width: var(--reading-width, 56rem);
   margin-inline: auto;
 }
-@media (min-width: 1080px) {
-  .tp-session-detail-grid[data-toc="true"] {
-    grid-template-columns: minmax(0, 760px) 224px;
-    column-gap: 32px;
-    max-width: 1016px;
+.tp-reading-thread {
+  display: flex;
+  flex-direction: column;
+  gap: var(--reading-gap, 1.25rem);
+}
+.tp-reading-prose {
+  font-size: var(--reading-size, 13.5px);
+  line-height: var(--reading-leading, 1.7);
+  color: hsl(var(--foreground) / 0.92);
+}
+.tp-reading-prose h3 {
+  font-size: 1.18em;
+  line-height: 1.4;
+}
+.tp-reading-prose h4 {
+  font-size: 1.08em;
+  line-height: 1.45;
+}
+.tp-reading-prose h5,
+.tp-reading-prose h6 {
+  font-size: 1em;
+  line-height: 1.45;
+}
+.tp-reading-prose pre {
+  font-size: var(--reading-code, 12px);
+  line-height: 1.6;
+}
+.tp-reading-prose code {
+  font-size: calc(var(--reading-code, 12px) - 0.5px);
+}
+.tp-reading-prose table {
+  font-size: 0.92em;
+}
+.tp-session-workbench[data-wrap="true"] .tp-reading-prose pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Question ordinal badges & position rail ticks (semantic per-theme hues) */
+.tp-q-badge {
+  color: var(--q-hue-fg);
+}
+.tp-q-badge[data-q-hue="0"],
+.tp-q-swatch[data-q-hue="0"] {
+  background-color: var(--q-hue-0);
+}
+.tp-q-badge[data-q-hue="1"],
+.tp-q-swatch[data-q-hue="1"] {
+  background-color: var(--q-hue-1);
+}
+.tp-q-badge[data-q-hue="2"],
+.tp-q-swatch[data-q-hue="2"] {
+  background-color: var(--q-hue-2);
+}
+.tp-q-badge[data-q-hue="3"],
+.tp-q-swatch[data-q-hue="3"] {
+  background-color: var(--q-hue-3);
+}
+.tp-q-badge[data-q-hue="4"],
+.tp-q-swatch[data-q-hue="4"] {
+  background-color: var(--q-hue-4);
+}
+.tp-q-badge[data-q-hue="5"],
+.tp-q-swatch[data-q-hue="5"] {
+  background-color: var(--q-hue-5);
+}
+
+/* Reveal secondary reply copy icon on hover or keyboard focus */
+@media (hover: hover) and (pointer: fine) {
+  .tp-reply-card:not(:hover, :focus-within) .tp-reply-copy {
+    opacity: 0;
+  }
+  .tp-reply-copy {
+    transition: opacity 120ms ease-out;
   }
 }
 

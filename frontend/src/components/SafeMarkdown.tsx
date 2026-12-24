@@ -5,6 +5,7 @@ interface SafeMarkdownProps {
   text: string;
   highlight?: string;
   className?: string;
+  proseMaxWidthClass?: string;
   softBreaks?: "preserve" | "space";
 }
 
@@ -313,7 +314,7 @@ function CodeBlock({
           {copied ? "已复制" : "复制代码"}
         </button>
       </div>
-      <pre className="overflow-x-auto pb-1 font-mono text-[11px] leading-relaxed text-foreground">
+      <pre className="overflow-x-auto whitespace-pre pb-1 font-mono text-[11px] leading-relaxed text-foreground">
         {highlightPlain(content, highlight)}
       </pre>
     </div>
@@ -324,9 +325,12 @@ export function SafeMarkdown({
   text,
   highlight = "",
   className,
+  proseMaxWidthClass,
   softBreaks = "preserve",
 }: SafeMarkdownProps) {
   const blocks = parseBlocks(text);
+  const proseCls = proseMaxWidthClass ? `${proseMaxWidthClass} [overflow-wrap:anywhere]` : "";
+  const joinCls = (...parts: Array<string | undefined>) => parts.filter(Boolean).join(" ");
   return (
     <div className={className ?? "space-y-2 text-xs leading-relaxed text-foreground"}>
       {blocks.map((block, idx) => {
@@ -351,7 +355,7 @@ export function SafeMarkdown({
                   ? "text-xs font-semibold text-foreground"
                   : "pt-1 text-xs font-semibold text-foreground";
             return (
-              <Heading key={idx} className={cls}>
+              <Heading key={idx} className={joinCls(cls, proseCls)}>
                 {renderInline(block.content, highlight)}
               </Heading>
             );
@@ -360,7 +364,7 @@ export function SafeMarkdown({
             return (
               <blockquote
                 key={idx}
-                className="border-l-2 border-primary/50 pl-2.5 text-muted-foreground"
+                className={joinCls("border-l-2 border-primary/50 pl-2.5 text-muted-foreground", proseCls)}
               >
                 {block.lines.map((line, lIdx) => (
                   <p key={lIdx}>{renderInline(line, highlight)}</p>
@@ -369,7 +373,7 @@ export function SafeMarkdown({
             );
           case "table":
             return (
-              <div key={idx} className="overflow-x-auto rounded-md border border-border/60">
+              <div key={idx} className="max-w-full overflow-x-auto rounded-md border border-border/60">
                 <table className="w-full border-collapse text-left text-[11px]">
                   <thead className="bg-[hsl(var(--well-sub))] text-muted-foreground">
                     <tr>
@@ -397,7 +401,7 @@ export function SafeMarkdown({
           case "list":
             if (block.ordered) {
               return (
-                <ol key={idx} className="list-decimal space-y-1 pl-5">
+                <ol key={idx} className={joinCls("list-decimal space-y-1 pl-5", proseCls)}>
                   {block.items.map((item, iIdx) => {
                     const depth = block.depths?.[iIdx] ?? 0;
                     return (
@@ -410,7 +414,7 @@ export function SafeMarkdown({
               );
             }
             return (
-              <ul key={idx} className="list-disc space-y-1 pl-5">
+              <ul key={idx} className={joinCls("list-disc space-y-1 pl-5", proseCls)}>
                 {block.items.map((item, iIdx) => {
                   const depth = block.depths?.[iIdx] ?? 0;
                   return (
@@ -442,13 +446,13 @@ export function SafeMarkdown({
                 })
                 .join("");
               return (
-                <p key={idx} className="whitespace-pre-line break-words">
+                <p key={idx} className={joinCls("whitespace-pre-line break-words", proseCls)}>
                   {renderInline(joined, highlight)}
                 </p>
               );
             }
             return (
-              <p key={idx} className="whitespace-pre-wrap break-words">
+              <p key={idx} className={joinCls("whitespace-pre-wrap break-words", proseCls)}>
                 {block.lines.map((line, lIdx) => (
                   <Fragment key={lIdx}>
                     {lIdx > 0 ? "\n" : null}

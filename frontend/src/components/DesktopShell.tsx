@@ -74,6 +74,7 @@ interface DesktopShellProps {
   onOpenCommandPalette: () => void;
   updateVersion?: string | null;
   onOpenUpdate?: () => void;
+  fullHeight?: boolean;
   children: ReactNode;
 }
 
@@ -112,6 +113,7 @@ export function DesktopShell({
   onOpenCommandPalette,
   updateVersion,
   onOpenUpdate,
+  fullHeight = false,
   children,
 }: DesktopShellProps) {
   const { lang, toggleLang, t } = useI18n();
@@ -614,8 +616,18 @@ export function DesktopShell({
         </aside>
 
         {/* Zone 3: Independent Scrollable Main Viewport */}
-        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto select-text focus:outline-none">
-          <div className="mx-auto w-full max-w-[1680px] px-5 py-4">{children}</div>
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className={`min-w-0 flex-1 select-text focus:outline-none ${
+            fullHeight ? "flex flex-col overflow-hidden" : "overflow-y-auto"
+          }`}
+        >
+          {fullHeight ? (
+            <div className="flex h-full min-h-0 w-full flex-col overflow-hidden">{children}</div>
+          ) : (
+            <div className="mx-auto w-full max-w-[1680px] px-5 py-4">{children}</div>
+          )}
         </main>
       </div>
 

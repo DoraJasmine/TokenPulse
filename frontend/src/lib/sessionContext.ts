@@ -13,6 +13,7 @@ const CONTEXT_TAG_LABELS = new Map<string, string>([
   ["kettu-guide", "guide"],
   ["kettu-memory", "memory"],
   ["kettu-workspace", "workspace"],
+  ["earlier_conversation", "handoff"],
   ["system-reminder", "system"],
   ["ADDITIONAL_METADATA", "metadata"],
 ]);

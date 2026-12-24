@@ -1102,9 +1102,11 @@ export function SessionsPage({
     !pendingKimi && kimiNotice ? (
       <div
         role={kimiNotice.kind === "error" ? "alert" : "status"}
-        className={`tp-well flex items-center justify-between gap-2 px-4 py-2.5 text-xs ${
-          kimiNotice.kind === "error" ? "text-destructive" : "text-success"
-        }`}
+        className={`flex shrink-0 items-center justify-between gap-2 px-4 py-2 text-xs ${
+          enrichedDetail
+            ? "border-b border-border/60 bg-[hsl(var(--well))]"
+            : "tp-well"
+        } ${kimiNotice.kind === "error" ? "text-destructive" : "text-success"}`}
       >
         <span>{kimiNotice.text}</span>
         <button
@@ -1120,7 +1122,7 @@ export function SessionsPage({
 
   if (enrichedDetail) {
     return (
-      <div className="space-y-3 pb-6">
+      <div className="flex h-full min-h-0 flex-col overflow-hidden">
         {kimiBanner}
         <Suspense fallback={<div role="status" className="p-4 text-xs text-muted-foreground">加载中…</div>}>
           <SessionDetailView

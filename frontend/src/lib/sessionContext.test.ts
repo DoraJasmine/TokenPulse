@@ -53,6 +53,23 @@ test("handles single-line context tag with trailing user prompt", () => {
   assert.equal(result.visibleText, "帮我改下按钮样式");
 });
 
+test("folds earlier_conversation handoff blocks out of visible text and summaries", () => {
+  const raw = [
+    "<earlier_conversation>",
+    "You are taking over this Kettu session from Google Antigravity.",
+    "[Turn 1, the user] old prompt",
+    "</earlier_conversation>",
+    "继续帮我排查大纲吸顶问题",
+  ].join("\n");
+
+  const result = partitionSessionContext(raw);
+  assert.equal(result.contextBlocks.length, 1);
+  assert.equal(result.contextBlocks[0]?.tag, "earlier_conversation");
+  assert.equal(result.contextBlocks[0]?.label, "handoff");
+  assert.equal(result.visibleText, "继续帮我排查大纲吸顶问题");
+  assert.equal(cleanPromptSnippet(raw, 40), "继续帮我排查大纲吸顶问题");
+});
+
 test("derives semantic title instead of raw UUID", () => {
   const uuid = "01a2978f-cc20-7393-b60a-7087fe463607";
   assert.equal(isMeaningfulSessionTitle(uuid, uuid), false);
