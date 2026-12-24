@@ -362,7 +362,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
 
 - 骨架：`.tp-settings`（`settings` 容器）→ `.tp-settings-frame`（`max-width: 880px` 居中；带导航且 `>= 960px` 时为 `184px + 880px` 网格）→ `SettingsNav`（`.tp-settings-nav-item`，`30px` 高，激活项 `aria-current="page"` + `--accent` 底色）→ `.tp-settings-content`（`gap: 16px`）。
 - 每个分组是一个 `SettingsCard`（`.tp-well.tp-set-card`，`aria-labelledby` 指向其 `<h2 class="t-set-group">`），内含 `SettingRow` 透明行，行间由父级 `divide-y` 分隔；`flush` 模式用于表格类内容（`.tp-set-card-flush`，顶部细线 + 裁切圆角）。
-- 六个分区（`SECTION_NAV` 顺序）：`general` 通用与外观 → `prices` 模型定价 → `tools` 工具与数据源 → `sync` 多设备与远程 → `integrations` CC Switch 桥接 → `about` 关于。
+- 五个分区（`SECTION_NAV` 顺序）：`general` 通用与外观（底部内嵌关于与更新卡片）→ `prices` 模型定价 → `tools` 工具与数据源 → `sync` 多设备与远程 → `integrations` CC Switch 桥接。
 
 ### 4.6 五档标准视口自适应矩阵（验收基线）
 

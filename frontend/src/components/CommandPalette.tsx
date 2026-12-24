@@ -17,7 +17,7 @@ interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   meta: UsageMeta | null;
-  onNavigate: (tab: AppTab, extra?: { extensionsSection?: "mcp" | "skills"; settingsSection?: "general" | "sync" | "about" }) => void;
+  onNavigate: (tab: AppTab, extra?: { extensionsSection?: "mcp" | "skills"; settingsSection?: "general" | "sync" }) => void;
   onJumpUsageSection?: (section: "logs" | "heatmap" | "workspaces") => void;
   onFilterTool: (toolId: string) => void;
   onRefresh: () => void;
@@ -145,10 +145,10 @@ export function CommandPalette({
       {
         id: "nav-about",
         group: navGroup,
-        label: `${t("nav_settings")} · ${lang === "en" ? "About" : "关于"}`,
-        hint: "/settings?section=about",
+        label: `${t("nav_settings")} · ${lang === "en" ? "About & Updates" : "关于与更新"}`,
+        hint: "/settings",
         keywords: "about version update license 关于 版本 更新",
-        run: () => onNavigate("settings", { settingsSection: "about" }),
+        run: () => onNavigate("settings", { settingsSection: "general" }),
       },
     ];
 

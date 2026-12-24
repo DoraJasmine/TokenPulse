@@ -119,8 +119,8 @@ test("custom range bounds round-trip without leaking secrets", () => {
   );
 });
 
-test("all six settings sections round-trip through URL", () => {
-  for (const section of ["general", "prices", "tools", "sync", "integrations", "about"] as const) {
+test("all five settings sections round-trip through URL and legacy about falls back to general", () => {
+  for (const section of ["general", "prices", "tools", "sync", "integrations"] as const) {
     const query = section === "general" ? "" : `?section=${section}`;
     const parsed = parseRouteAndScope("/settings", query, BASE_SCOPE);
     assert.deepEqual(parsed.route, {
@@ -133,6 +133,14 @@ test("all six settings sections round-trip through URL", () => {
       section === "general" ? "/settings" : `/settings?section=${section}`,
     );
   }
+  // Legacy `/settings?section=about` resolves cleanly into General (which now hosts About).
+  const legacyAbout = parseRouteAndScope("/settings", "?section=about", BASE_SCOPE);
+  assert.deepEqual(legacyAbout.route, {
+    tab: "settings",
+    sessionDetail: null,
+    settingsSection: "general",
+  });
+  assert.equal(serializeRouteUrl(legacyAbout.route, BASE_SCOPE), "/settings");
 });
 
 test("invalid session path escapes return to the session list", () => {

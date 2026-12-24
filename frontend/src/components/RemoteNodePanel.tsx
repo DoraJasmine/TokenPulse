@@ -2515,10 +2515,34 @@ aria-label="远程节点访问令牌（Token）"
           </div>
         ) : null}
 
-        {/* Peer Cards List (Direction A: Calm spacious cards with clear status & amber outdated action) */}
-        {peers.length > 0 ? (
-          <div className="mt-4 flex flex-col gap-3">
-            {peers.map((p) => {
+        {peers.length === 0 && !composerOpen ? (
+          <div className="mt-4 border-t border-border/60 py-6 text-center">
+            <div className="text-xs font-medium text-foreground">暂未添加远程设备</div>
+            <p className="mx-auto mt-1 max-w-md text-[11px] leading-relaxed text-muted-foreground">
+              直接填写 SSH 连接信息即可自动在远程 Linux 主机免 sudo 安装并启动服务；也支持通过配对码或手动地址连接已安装设备。
+            </p>
+            {!readOnly ? (
+              <div className="mt-3 flex flex-wrap justify-center gap-2">
+                <Button variant="primary" size="lg" onClick={() => openAddComposer("ssh")}>
+                  <IconPlus size={13} />
+                  <span>SSH 部署并连接</span>
+                </Button>
+                <Button variant="surface" size="lg" onClick={() => openAddComposer("pair")}>
+                  粘贴配对码
+                </Button>
+                <Button variant="surface" size="lg" onClick={() => openAddComposer("manual")}>
+                  手动填写
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+
+      {/* Peer Cards List: each remote device is its own top-level `.tp-well` card for clear separation */}
+      {peers.length > 0 ? (
+        <div className="flex flex-col gap-3" role="list" aria-label="已配置的远程设备">
+          {peers.map((p) => {
               const probe = peerProbes[p.device];
               const isConfirmingRemove = confirmRemoveDevice === p.device;
               const isPeerEnabled = p.enabled !== false;
@@ -2566,9 +2590,10 @@ aria-label="远程节点访问令牌（Token）"
                       : "直连";
 
               return (
-                <div
+                <article
                   key={p.device}
-                  className="border-b border-border/50 py-3.5 first:pt-1 last:border-b-0 last:pb-1"
+                  role="listitem"
+                  className="tp-well px-4 py-3.5"
                 >
                   {/* Row 1: Identity, coherent status, version highlight, primary action & enable switch */}
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2736,7 +2761,7 @@ aria-label="远程节点访问令牌（Token）"
                   </div>
 
                   {/* Row 2: Tunnel endpoint + linked dependent visibility switch */}
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/45 pt-2.5 text-[11.5px] text-muted-foreground">
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-2.5 text-[11.5px] text-muted-foreground">
                     <span title={endpointText} className="num min-w-0 truncate font-mono text-[11px]">
                       {endpointText}
                     </span>
@@ -2875,33 +2900,11 @@ aria-label="远程节点访问令牌（Token）"
                       ) : null}
                     </div>
                   ) : null}
-                </div>
+                </article>
               );
             })}
           </div>
-        ) : !composerOpen ? (
-          <div className="mt-4 border-t border-border/60 py-6 text-center">
-            <div className="text-xs font-medium text-foreground">暂未添加远程设备</div>
-            <p className="mx-auto mt-1 max-w-md text-[11px] leading-relaxed text-muted-foreground">
-              直接填写 SSH 连接信息即可自动在远程 Linux 主机免 sudo 安装并启动服务；也支持通过配对码或手动地址连接已安装设备。
-            </p>
-            {!readOnly ? (
-              <div className="mt-3 flex flex-wrap justify-center gap-2">
-                <Button variant="primary" size="lg" onClick={() => openAddComposer("ssh")}>
-                  <IconPlus size={13} />
-                  <span>SSH 部署并连接</span>
-                </Button>
-                <Button variant="surface" size="lg" onClick={() => openAddComposer("pair")}>
-                  粘贴配对码
-                </Button>
-                <Button variant="surface" size="lg" onClick={() => openAddComposer("manual")}>
-                  手动填写
-                </Button>
-              </div>
-            ) : null}
-          </div>
         ) : null}
-      </section>
 
       {status?.otherDevices?.length ? (
         <section className="tp-well divide-y divide-border/50 px-4">

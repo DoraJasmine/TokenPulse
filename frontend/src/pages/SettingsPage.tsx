@@ -32,7 +32,6 @@ import {
   IconBlocks,
   IconCheck,
   IconClose,
-  IconInfo,
   IconMonitor,
   IconPlus,
   IconRefresh,
@@ -130,7 +129,6 @@ const SECTION_NAV: {
   { id: "tools", label: "工具与数据源", icon: IconBlocks },
   { id: "sync", label: "多设备与远程", icon: IconRefresh },
   { id: "integrations", label: "CC Switch 桥接", icon: IconCheck },
-  { id: "about", label: "关于", icon: IconInfo },
 ];
 
 export function SettingsPage({
@@ -744,7 +742,7 @@ export function SettingsPage({
             <>
               <SettingsSectionHeader
                 title="通用与外观"
-                description="客户端布局、后台巡检频率与本地数据位置。修改后即时生效。"
+                description="客户端布局、后台巡检频率、版本更新与本地数据位置。修改后即时生效。"
               />
 
               {onLayoutPreferenceChange || desktopMode ? (
@@ -877,6 +875,13 @@ export function SettingsPage({
                   />
                 </div>
               </SettingsCard>
+
+              <AboutPanel
+                dataDir={settings?.dataDir}
+                deviceCount={deviceList.length}
+                readOnly={locked}
+                embedded
+              />
             </>
           ) : null}
 
@@ -1569,15 +1574,6 @@ export function SettingsPage({
               />
               <KimiAndBridgePanel readOnly={locked} />
             </>
-          ) : null}
-
-          {/* Section 6: About */}
-          {section === "about" ? (
-            <AboutPanel
-              dataDir={settings?.dataDir}
-              deviceCount={deviceList.length}
-              readOnly={locked}
-            />
           ) : null}
         </div>
       </div>

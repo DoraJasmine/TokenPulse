@@ -21,7 +21,6 @@ import {
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
-  IconInfo,
   IconInsights,
   IconMonitor,
   IconMoon,
@@ -44,7 +43,6 @@ const SETTINGS_SUB_ITEMS: {
   { id: "tools", labelZh: "工具与数据源", labelEn: "Tools & Sources", icon: IconBlocks },
   { id: "sync", labelZh: "多设备与远程", labelEn: "Devices & Remote", icon: IconRefresh },
   { id: "integrations", labelZh: "CC Switch 桥接", labelEn: "CC Switch Bridge", icon: IconCheck },
-  { id: "about", labelZh: "关于", labelEn: "About", icon: IconInfo },
 ];
 
 interface DesktopShellProps {

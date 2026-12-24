@@ -10,10 +10,12 @@ const REPO_URL = "https://github.com/DoraJasmine/TokenPulse";
 export function AboutPanel({
   dataDir,
   readOnly,
+  embedded = false,
 }: {
   dataDir?: string;
   deviceCount?: number;
   readOnly: boolean;
+  embedded?: boolean;
 }) {
   const [copyFeedback, setCopyFeedback] = useState<{ target: "version" | "dir"; ok: boolean } | null>(null);
   const verCopied = copyFeedback?.target === "version" && copyFeedback.ok;
@@ -39,6 +41,100 @@ export function AboutPanel({
     ];
     void copy("version", lines.join("\n"));
   };
+
+  const links = (
+    <>
+      <a
+        href={REPO_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      >
+        <IconExternalLink size={11} />
+        <span>GitHub</span>
+      </a>
+      <a
+        href={`${REPO_URL}/blob/main/CHANGELOG.md`}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      >
+        <IconExternalLink size={11} />
+        <span>更新日志</span>
+      </a>
+      <a
+        href={`${REPO_URL}/blob/main/docs/README.md`}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      >
+        <IconExternalLink size={11} />
+        <span>文档</span>
+      </a>
+      <a
+        href={`${REPO_URL}/issues`}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      >
+        <IconExternalLink size={11} />
+        <span>反馈</span>
+      </a>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <section
+        id="settings-about"
+        className="tp-well p-4 sm:px-[18px]"
+        aria-label="关于 TokenPulse"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="tp-well-sub flex h-11 w-11 shrink-0 items-center justify-center rounded-xl">
+              <BrandMark size={32} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-foreground" translate="no">
+                  TokenPulse
+                </h2>
+                <span className="tp-tag tp-tag-primary num font-mono">v{version}</span>
+              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                本地优先的多工具 AI 编程观测与资产工作台
+              </p>
+            </div>
+          </div>
+          <Button variant="surface" size="sm" onClick={copyVersionInfo}>
+            {verCopied ? <IconCheck size={11} className="text-success" /> : <IconCopy size={11} />}
+            <span>{verCopied ? "已复制诊断" : "复制诊断"}</span>
+          </Button>
+        </div>
+
+        <div className="mt-3.5 border-t border-border/50 pt-3.5">
+          <UpdatePanel readOnly={readOnly} compact />
+        </div>
+
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-border/50 pt-3.5">
+          <span className="text-xs text-muted-foreground">
+            开源协议 <span className="text-foreground">MIT · © 2026 DoraJasmine</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">{links}</div>
+        </div>
+
+        {copyFeedback && !copyFeedback.ok ? (
+          <p role="alert" className="mt-2 text-[11px] text-destructive">
+            复制失败，请手动选中复制。
+          </p>
+        ) : null}
+        <span role="status" aria-live="polite" className="sr-only">
+          {verCopied ? "已复制诊断信息" : ""}
+        </span>
+      </section>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -95,42 +191,7 @@ export function AboutPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 border-t border-border/45 pt-3">
-            <a
-              href={REPO_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-            >
-              <IconExternalLink size={11} />
-              <span>GitHub</span>
-            </a>
-            <a
-              href={`${REPO_URL}/blob/main/CHANGELOG.md`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-            >
-              <IconExternalLink size={11} />
-              <span>更新日志</span>
-            </a>
-            <a
-              href={`${REPO_URL}/blob/main/docs/README.md`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-            >
-              <IconExternalLink size={11} />
-              <span>文档</span>
-            </a>
-            <a
-              href={`${REPO_URL}/issues`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-            >
-              <IconExternalLink size={11} />
-              <span>反馈</span>
-            </a>
+            {links}
             <Button variant="surface" size="sm" onClick={copyVersionInfo}>
               {verCopied ? <IconCheck size={11} className="text-success" /> : <IconCopy size={11} />}
               <span>{verCopied ? "已复制诊断" : "复制诊断"}</span>
