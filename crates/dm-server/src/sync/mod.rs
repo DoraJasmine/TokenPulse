@@ -22,7 +22,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use dm_core::{PriceSettings, Pricer, Quote, Tool};
+use dm_core::{PriceSettings, Pricer, Quote};
 use dm_store::{Filter, TimedPoint, Usage};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
@@ -717,25 +717,21 @@ impl PeerView {
         if !filter.tool.is_empty() {
             return filter;
         }
-        let allowed: Vec<_> = Tool::ALL
-            .iter()
-            .map(|t| t.id())
-            .filter(|tool| {
-                !self.hidden.iter().any(|entry| {
-                    entry.rsplit_once(':').is_some_and(|(device, hidden_tool)| {
-                        hidden_tool == *tool && (device == peer.device || device == id)
-                    })
-                })
-            })
-            .map(str::to_owned)
-            .collect();
-        filter.empty |= allowed.is_empty();
-        filter.tool = allowed;
+        let mut excluded = Vec::new();
+        for entry in &self.hidden {
+            if let Some((Some(device), hidden_tool)) =
+                crate::app_settings::split_device_tool_entry(entry)
+                && (device == peer.device || device == id)
+            {
+                excluded.push((peer.device.clone(), hidden_tool.to_owned()));
+            }
+        }
+        filter.excluded_device_tools = excluded;
         filter
     }
 
-    pub(super) fn session_counts(&self, filter: &Filter) -> (BTreeMap<Tool, u64>, bool) {
-        let mut seen: BTreeMap<Tool, std::collections::BTreeSet<(String, String)>> =
+    pub(super) fn session_counts(&self, filter: &Filter) -> (BTreeMap<String, u64>, bool) {
+        let mut seen: BTreeMap<String, std::collections::BTreeSet<(String, String)>> =
             BTreeMap::new();
         let mut complete = true;
         for peer in self.selected() {
@@ -748,7 +744,7 @@ impl PeerView {
             }
             for row in peer.timed_rows(&filter, self.secret_for(peer)) {
                 if let Some(sid) = row.record.session.as_deref().filter(|s| !s.is_empty()) {
-                    seen.entry(row.record.tool)
+                    seen.entry(row.record.tool_key())
                         .or_default()
                         .insert((peer.device.clone(), sid.to_owned()));
                 }
@@ -759,6 +755,16 @@ impl PeerView {
             .map(|(tool, set)| (tool, u64::try_from(set.len()).unwrap_or(0)))
             .collect();
         (counts, complete)
+    }
+
+    pub(super) fn tool_labels(&self) -> BTreeMap<String, String> {
+        let mut labels = BTreeMap::new();
+        for peer in self.selected() {
+            for (tool_key, label) in peer.peer_tool_labels() {
+                labels.entry(tool_key).or_insert(label);
+            }
+        }
+        labels
     }
 
     pub(super) fn detail_records(
@@ -846,9 +852,11 @@ impl PeerView {
                     let input_total = row.record.tokens.input_other
                         + row.record.tokens.input_cache_read
                         + row.record.tokens.input_cache_creation;
+                    let tool_key = row.record.tool_key();
                     points.push(TimedPoint {
                         time: row.record.time,
                         tool: row.record.tool,
+                        tool_key,
                         model: row.record.model_resolved,
                         model_display: row.record.model_display,
                         tokens,

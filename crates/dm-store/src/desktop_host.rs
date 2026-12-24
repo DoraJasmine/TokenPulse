@@ -95,9 +95,15 @@ fn is_uuid_like(s: &str) -> bool {
 }
 
 /// Map external host `agentId` to `TokenPulse` `Tool`.
+/// Recognizes base IDs (`antigravity`, `kimi`), tilde sandbox IDs (`antigravity~agent`),
+/// and numbered instance IDs (`antigravity2`, `kimi2`).
 #[must_use]
 pub fn map_agent_id_to_tool(agent_id: &str) -> Option<Tool> {
-    match agent_id.trim().to_ascii_lowercase().as_str() {
+    let lower = agent_id.trim().to_ascii_lowercase();
+    let candidate = lower
+        .split_once('~')
+        .map_or(lower.as_str(), |(base, _)| base);
+    let match_base = |raw: &str| match raw {
         "antigravity" | "agy" => Some(Tool::Antigravity),
         "codex" | "openai" => Some(Tool::Codex),
         "kimi" | "kimi-code" | "kimicode" => Some(Tool::KimiCode),
@@ -107,6 +113,48 @@ pub fn map_agent_id_to_tool(agent_id: &str) -> Option<Tool> {
         "dsh" => Some(Tool::Dsh),
         "cursor" | "grok" => Some(Tool::Cursor),
         _ => None,
+    };
+    match_base(candidate).or_else(|| {
+        let stripped =
+            candidate.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-' || c == '_');
+        (!stripped.is_empty() && stripped != candidate)
+            .then(|| match_base(stripped))
+            .flatten()
+    })
+}
+
+/// Derive the canonical tool key (`<base>` or `<base>@kettu:<slug>`) for a desktop host
+/// `agent_id`. Plain base IDs stay native; sandboxed instance IDs preserve their slug.
+#[must_use]
+pub fn host_agent_tool_key(tool: Tool, agent_id: &str) -> String {
+    let trimmed = agent_id.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let is_plain_base = matches!(
+        lower.as_str(),
+        "antigravity"
+            | "agy"
+            | "codex"
+            | "openai"
+            | "kimi"
+            | "kimi-code"
+            | "kimicode"
+            | "claude"
+            | "claude-code"
+            | "claudecode"
+            | "omp"
+            | "pi"
+            | "zcode"
+            | "dsh"
+            | "cursor"
+            | "grok"
+    );
+    if !is_plain_base
+        && map_agent_id_to_tool(trimmed) == Some(tool)
+        && dm_core::is_valid_kettu_slug(trimmed)
+    {
+        dm_core::format_tool_key(tool, Some(trimmed))
+    } else {
+        tool.id().to_owned()
     }
 }
 

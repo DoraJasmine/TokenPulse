@@ -29,7 +29,7 @@ const MAX_MODEL: usize = 512;
 const MAX_PATH: usize = 4096;
 
 type DayBuckets<T> = BTreeMap<String, BTreeMap<String, T>>;
-type CoverageKey<'a> = (NaiveDate, Tool, &'a str);
+type CoverageKey<'a> = (NaiveDate, &'a str, &'a str);
 
 #[derive(Default)]
 struct Coverage {
@@ -299,7 +299,7 @@ impl Request {
     fn valid(&self) -> bool {
         self.t > 0
             && instant(self.t).is_some()
-            && valid_text(&self.l, 64)
+            && valid_text(&self.l, 160)
             && valid_text(&self.m, MAX_MODEL)
             && optional_text(self.i.as_deref(), 200)
             && optional_text(self.mr.as_deref(), MAX_MODEL)
@@ -326,6 +326,8 @@ struct ToolMeta {
     id: String,
     available: bool,
     home: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
 }
 
 pub(super) struct PeerRow {
@@ -338,6 +340,10 @@ pub(super) struct PeerRow {
     pub(super) ttft: Option<(i64, i64, i64)>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Publishes complete sync summary snapshot across tools, workspaces, details, and quotas"
+)]
 pub(super) fn build(
     usage: &UsageState,
     settings: &SyncSettings,
@@ -364,6 +370,7 @@ pub(super) fn build(
         ..Summary::default()
     };
     let mut used_tools = [false; Tool::ALL.len()];
+    let mut used_kettu_tools = BTreeSet::new();
     if privacy.share_usage {
         let query = usage.query();
         let pricing = query.current_pricing()?;
@@ -384,6 +391,7 @@ pub(super) fn build(
             quota: BTreeMap::new(),
             slots: HashMap::new(),
             used_tools: &mut used_tools,
+            used_kettu_tools: &mut used_kettu_tools,
             ws_key: workspace_auth.as_ref(),
             ws_crypt: crypt.as_ref(),
             share_names: auto,
@@ -416,6 +424,7 @@ pub(super) fn build(
             });
         }
     }
+    let kettu_labels = crate::usage_paths::kettu_agent_labels();
     summary.tools = Tool::ALL
         .into_iter()
         .zip(used_tools)
@@ -435,9 +444,21 @@ pub(super) fn build(
                 id: tool.id().to_owned(),
                 available,
                 home,
+                label: None,
             }
         })
         .collect();
+    for (_, key) in crate::usage_paths::kettu_tool_keys_from_roots(&snapshot.source_roots) {
+        used_kettu_tools.insert(key);
+    }
+    for key in used_kettu_tools {
+        summary.tools.push(ToolMeta {
+            label: Some(crate::usage_paths::display_tool_label(&key, &kettu_labels)),
+            id: key,
+            available: true,
+            home: None,
+        });
+    }
     if privacy.share_quotas {
         summary.add_quotas(&snapshot.data_dir, now.to_utc());
     }
@@ -453,9 +474,10 @@ struct PublishRows<'a> {
     min_quota_time: i64,
     detail: BTreeMap<String, Option<Vec<Request>>>,
     detail_count: usize,
-    quota: BTreeMap<(i64, Tool, String, String), Cell>,
+    quota: BTreeMap<(i64, String, Option<String>, String, String), Cell>,
     slots: HashMap<String, String>,
     used_tools: &'a mut [bool; Tool::ALL.len()],
+    used_kettu_tools: &'a mut BTreeSet<String>,
     ws_key: Option<&'a hmac::Key>,
     ws_crypt: Option<&'a aead::LessSafeKey>,
     share_names: bool,
@@ -464,6 +486,10 @@ struct PublishRows<'a> {
 }
 
 impl PublishRows<'_> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Accumulates daily, workspace, detail, and quota usage bins from one record stream"
+    )]
     fn add(&mut self, record: &Record, cost: f64, unpriced: bool) -> Result<()> {
         let Some(day) = parse_day(&record.day) else {
             return Ok(());
@@ -483,7 +509,11 @@ impl PublishRows<'_> {
         if let Some(index) = Tool::ALL.iter().position(|tool| *tool == record.tool) {
             self.used_tools[index] = true;
         }
-        self.add_daily(record, model, resolved, cost, unpriced);
+        let tool_key = record.tool_key();
+        if record.metadata.tool_instance.is_some() {
+            self.used_kettu_tools.insert(tool_key.clone());
+        }
+        self.add_daily(record, &tool_key, model, resolved, cost, unpriced);
 
         let slot = if let Some(hmac) = self.ws_key {
             let key = record.workspace_key.as_str();
@@ -521,7 +551,7 @@ impl PublishRows<'_> {
                 .ws_daily
                 .entry(record.day.clone())
                 .or_default()
-                .entry(record.tool.id().to_owned())
+                .entry(tool_key.clone())
                 .or_insert_with(|| WorkspaceBuckets::BySlot(BTreeMap::new()));
             if let WorkspaceBuckets::BySlot(level) = level {
                 level
@@ -549,10 +579,17 @@ impl PublishRows<'_> {
                     .first_key_value()
                     .is_some_and(|(key, _)| key.0 == minute)
             {
+                let model_provider = record
+                    .metadata
+                    .model_provider
+                    .as_deref()
+                    .filter(|p| valid_text(p, 64))
+                    .map(str::to_owned);
                 self.quota
                     .entry((
                         minute,
-                        record.tool,
+                        tool_key.clone(),
+                        model_provider,
                         model.to_owned(),
                         resolved.unwrap_or(model).to_owned(),
                     ))
@@ -561,7 +598,7 @@ impl PublishRows<'_> {
             }
         }
         if detailed {
-            self.add_detail(record, model, resolved, cost, unpriced, slot);
+            self.add_detail(record, &tool_key, model, resolved, cost, unpriced, slot);
         }
         Ok(())
     }
@@ -569,6 +606,7 @@ impl PublishRows<'_> {
     fn add_daily(
         &mut self,
         record: &Record,
+        tool_key: &str,
         model: &str,
         resolved: Option<&str>,
         cost: Option<f64>,
@@ -579,7 +617,7 @@ impl PublishRows<'_> {
             .days
             .entry(record.day.clone())
             .or_default()
-            .entry(record.tool.id().to_owned())
+            .entry(tool_key.to_owned())
             .or_default()
             .entry(model.to_owned())
             .or_default();
@@ -600,9 +638,11 @@ impl PublishRows<'_> {
         daily.add(record, cost, unpriced);
     }
 
+    #[expect(clippy::too_many_arguments, reason = "internal detail row builder")]
     fn add_detail(
         &mut self,
         record: &Record,
+        tool_key: &str,
         model: &str,
         resolved: Option<&str>,
         cost: Option<f64>,
@@ -628,7 +668,7 @@ impl PublishRows<'_> {
         let request = Request {
             i: Some(request_id(record)),
             t: record.time,
-            l: record.tool.id().to_owned(),
+            l: tool_key.to_owned(),
             m: model.to_owned(),
             iv: record.tokens.input_other,
             amounts: Amounts::from_record(record, cost, unpriced),
@@ -676,10 +716,11 @@ impl PublishRows<'_> {
             .into_iter()
             .rev()
             .take(MAX_QUOTA_POINTS)
-            .filter_map(|((time, tool, model, resolved), cell)| {
+            .filter_map(|((time, tool, model_provider, model, resolved), cell)| {
                 Some(QuotaBin {
                     start: iso(instant(time)?),
-                    tool: tool.id().to_owned(),
+                    tool,
+                    model_provider,
                     model,
                     model_resolved: Some(resolved),
                     i: cell.i,
@@ -943,9 +984,9 @@ impl Summary {
         // 1. Prefer authentic per-request rows for all days covered by `self.requests`
         //    so CC Switch preserves exact hourly distribution, request count, and speed.
         for (idx, req) in self.requests.iter().enumerate() {
-            if Tool::from_id(&req.l).is_none() {
+            let Some(base_tool) = dm_core::base_tool_from_key(&req.l) else {
                 continue;
-            }
+            };
             let Some(day_date) = req.day() else {
                 continue;
             };
@@ -962,7 +1003,7 @@ impl Summary {
                 );
             rows.push(crate::ccswitch::BridgeRowInput {
                 device: device.clone(),
-                tool: req.l.clone(),
+                tool: base_tool.id().to_owned(),
                 model: resolved.to_owned(),
                 pricing_model: Some(resolved.to_owned()),
                 day,
@@ -986,9 +1027,9 @@ impl Summary {
                 continue;
             }
             for (tool, models) in tools {
-                if Tool::from_id(tool).is_none() {
+                let Some(base_tool) = dm_core::base_tool_from_key(tool) else {
                     continue;
-                }
+                };
                 for (model_key, cell) in models {
                     let model = cell.mr.as_deref().unwrap_or(model_key).to_owned();
                     let req_count = cell.req.unwrap_or(1).max(1);
@@ -998,7 +1039,7 @@ impl Summary {
                     let duration_ms = cell.dur.filter(|v| *v > 0).map(|sum| sum / req_count);
                     rows.push(crate::ccswitch::BridgeRowInput {
                         device: device.clone(),
-                        tool: tool.clone(),
+                        tool: base_tool.id().to_owned(),
                         model: model.clone(),
                         pricing_model: Some(model),
                         day: day.clone(),
@@ -1024,24 +1065,51 @@ impl Summary {
         let mut tools = std::collections::BTreeSet::new();
         for day_tools in self.days.values() {
             for tool_id in day_tools.keys() {
-                if let Some(tool) = Tool::from_id(tool_id) {
+                if let Some(tool) = dm_core::base_tool_from_key(tool_id) {
                     tools.insert(tool);
                 }
             }
         }
         for req in &self.requests {
-            if let Some(tool) = Tool::from_id(&req.l) {
+            if let Some(tool) = dm_core::base_tool_from_key(&req.l) {
                 tools.insert(tool);
             }
         }
         for meta in &self.tools {
             if meta.available {
-                if let Some(tool) = Tool::from_id(&meta.id) {
+                if let Some(tool) = dm_core::base_tool_from_key(&meta.id) {
                     tools.insert(tool);
                 }
             }
         }
         tools
+    }
+
+    pub(crate) fn peer_kettu_tool_keys(&self) -> Vec<String> {
+        self.tools
+            .iter()
+            .filter_map(|meta| {
+                dm_core::ToolKey::parse(&meta.id)
+                    .filter(dm_core::ToolKey::is_sandbox)
+                    .map(|k| k.as_wire())
+            })
+            .collect()
+    }
+
+    pub(crate) fn peer_tool_labels(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for meta in &self.tools {
+            if let Some((_, Some(slug))) = dm_core::parse_tool_key(&meta.id)
+                && let Some(label) = meta
+                    .label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                out.insert(slug.to_owned(), label.to_owned());
+            }
+        }
+        out
     }
 
     pub(super) fn rows(&self, filter: &Filter, workspace_secret: &str) -> Vec<PeerRow> {
@@ -1057,11 +1125,10 @@ impl Summary {
         let mut workspaces = Workspaces::new(self, workspace_secret);
         let mut detail = BTreeMap::<CoverageKey<'_>, Coverage>::new();
         for request in &self.requests {
-            if let Some(key) = request
-                .day()
-                .zip(Tool::from_id(&request.l))
-                .map(|(day, tool)| (day, tool, request.m.as_str()))
+            if dm_core::parse_tool_key(&request.l).is_some()
+                && let Some(day) = request.day()
             {
+                let key = (day, request.l.as_str(), request.m.as_str());
                 let coverage = detail.entry(key).or_default();
                 let tokens = &mut coverage.tokens;
                 let source = request.amounts.tokens(request.iv);
@@ -1080,12 +1147,12 @@ impl Summary {
         for (day, tools) in &self.days {
             let Some(date) = parse_day(day) else { continue };
             let Some(time) = day_noon(date) else { continue };
-            for (tool, models) in tools {
-                let Some(tool) = Tool::from_id(tool) else {
+            for (tool_key, models) in tools {
+                let Some((tool, instance)) = dm_core::parse_tool_key(tool_key) else {
                     continue;
                 };
                 for (model, cell) in models {
-                    let key = (date, tool, model.as_str());
+                    let key = (date, tool_key.as_str(), model.as_str());
                     if let Some(coverage) = detail.get_mut(&key) {
                         if coverage.tokens == cell.amounts.tokens(cell.i)
                             && cell.req.is_none_or(|req| req == coverage.requests)
@@ -1098,30 +1165,34 @@ impl Summary {
                         filter,
                         day,
                         time,
-                        tool,
+                        tool_key,
                         model,
                         resolved_model(model, cell.mr.as_deref()),
                         "",
                     ) {
-                        rows.push(workspaces.cell_row(day, time, tool, model, None, cell));
+                        rows.push(
+                            workspaces.cell_row(day, time, tool, instance, model, None, cell),
+                        );
                     }
                 }
             }
         }
         for request in &self.requests {
-            let Some((day, tool)) = request.day().zip(Tool::from_id(&request.l)) else {
+            let Some((day, (tool, instance))) =
+                request.day().zip(dm_core::parse_tool_key(&request.l))
+            else {
                 continue;
             };
             // A legacy sender may use a different timezone. Only add detail on top of a
             // populated daily ledger when replacing a matching aggregate.
             if !self.days.is_empty()
                 && !detail
-                    .get(&(day, tool, request.m.as_str()))
+                    .get(&(day, request.l.as_str(), request.m.as_str()))
                     .is_some_and(|coverage| coverage.replaces_day)
             {
                 continue;
             }
-            workspaces.push_request(&mut rows, filter, request, day, tool);
+            workspaces.push_request(&mut rows, filter, request, day, tool, instance);
         }
         rows
     }
@@ -1147,10 +1218,17 @@ impl Summary {
                 continue;
             }
             for (tool_id, models) in tools {
-                let Some(tool) = Tool::from_id(tool_id) else {
+                if dm_core::parse_tool_key(tool_id).is_none() {
                     continue;
-                };
-                if !filter.tool.is_empty() && !filter.tool.iter().any(|t| t == tool.id()) {
+                }
+                if !filter.tool.is_empty() && !filter.tool.iter().any(|t| t == tool_id) {
+                    continue;
+                }
+                if filter
+                    .excluded_device_tools
+                    .iter()
+                    .any(|(_, hidden)| hidden == tool_id)
+                {
                     continue;
                 }
                 for (model, cell) in models {
@@ -1175,8 +1253,10 @@ impl Summary {
         let mut workspaces = Workspaces::new(self, workspace_secret);
         let mut rows = Vec::new();
         for request in &self.requests {
-            if let Some((day, tool)) = request.day().zip(Tool::from_id(&request.l)) {
-                workspaces.push_request(&mut rows, filter, request, day, tool);
+            if let Some((day, (tool, instance))) =
+                request.day().zip(dm_core::parse_tool_key(&request.l))
+            {
+                workspaces.push_request(&mut rows, filter, request, day, tool, instance);
             }
         }
         rows
@@ -1201,31 +1281,35 @@ impl Summary {
                 for (key, level) in tools {
                     match level {
                         WorkspaceBuckets::BySlot(slots) => {
-                            let Some(tool) = Tool::from_id(key) else {
+                            let Some((tool, instance)) = dm_core::parse_tool_key(key) else {
                                 continue;
                             };
                             for (slot, cell) in slots {
-                                aggregates.insert((date, tool, slot.as_str()));
-                                legacy_slots.insert((tool, slot.as_str()));
+                                aggregates.insert((date, key.as_str(), slot.as_str()));
+                                legacy_slots.insert((key.as_str(), slot.as_str()));
                                 workspaces.push_workspace_cell(
                                     &mut rows,
                                     filter,
                                     (day, time),
                                     tool,
+                                    instance,
                                     slot,
                                     cell,
                                 );
                             }
                         }
                         WorkspaceBuckets::Flat(cell) => {
-                            if let Some(tool) = cell.tool.as_deref().and_then(Tool::from_id) {
-                                aggregates.insert((date, tool, key.as_str()));
-                                legacy_slots.insert((tool, key.as_str()));
+                            if let Some(tool_key) = cell.tool.as_deref()
+                                && let Some((tool, instance)) = dm_core::parse_tool_key(tool_key)
+                            {
+                                aggregates.insert((date, tool_key, key.as_str()));
+                                legacy_slots.insert((tool_key, key.as_str()));
                                 workspaces.push_workspace_cell(
                                     &mut rows,
                                     filter,
                                     (day, time),
                                     tool,
+                                    instance,
                                     key,
                                     cell,
                                 );
@@ -1239,13 +1323,15 @@ impl Summary {
             let Some(slot) = request.w.as_deref() else {
                 continue;
             };
-            let Some((day, tool)) = request.day().zip(Tool::from_id(&request.l)) else {
+            let Some((day, (tool, instance))) =
+                request.day().zip(dm_core::parse_tool_key(&request.l))
+            else {
                 continue;
             };
-            if !aggregates.contains(&(day, tool, slot))
-                && (request.d.is_some() || !legacy_slots.contains(&(tool, slot)))
+            if !aggregates.contains(&(day, request.l.as_str(), slot))
+                && (request.d.is_some() || !legacy_slots.contains(&(request.l.as_str(), slot)))
             {
-                workspaces.push_request(&mut rows, filter, request, day, tool);
+                workspaces.push_request(&mut rows, filter, request, day, tool, instance);
             }
         }
         rows
@@ -1325,12 +1411,15 @@ impl<'a> Workspaces<'a> {
         request: &Request,
         day: NaiveDate,
         tool: Tool,
+        instance: Option<&str>,
     ) {
         let day = day.to_string();
         let resolved = resolved_model(&request.m, request.mr.as_deref());
         let summary = self.summary;
         let (key, name) = self.identity(request.w.as_deref());
-        if selected(filter, &day, request.t, tool, &request.m, resolved, key) {
+        if selected(
+            filter, &day, request.t, &request.l, &request.m, resolved, key,
+        ) {
             let ttft_approx = request.ta.unwrap_or_default();
             rows.push(PeerRow {
                 record: Record {
@@ -1354,6 +1443,7 @@ impl<'a> Workspaces<'a> {
                     requests: 1,
                     metadata: RecordMetadata {
                         device: Some(summary.device.clone()),
+                        tool_instance: instance.map(str::to_owned),
                         reasoning_effort: request.re.clone(),
                         latency_ms: request.la,
                         first_token_ms: request.ft,
@@ -1379,26 +1469,31 @@ impl<'a> Workspaces<'a> {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "internal workspace cell helper")]
     fn push_workspace_cell(
         &mut self,
         rows: &mut Vec<PeerRow>,
         filter: &Filter,
         (day, time): (&str, i64),
         tool: Tool,
+        instance: Option<&str>,
         slot: &str,
         cell: &Cell,
     ) {
         let (key, _) = self.identity(Some(slot));
-        if selected(filter, day, time, tool, "unknown", "unknown", key) {
-            rows.push(self.cell_row(day, time, tool, "unknown", Some(slot), cell));
+        let tool_key = dm_core::format_tool_key(tool, instance);
+        if selected(filter, day, time, &tool_key, "unknown", "unknown", key) {
+            rows.push(self.cell_row(day, time, tool, instance, "unknown", Some(slot), cell));
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "internal peer cell row builder")]
     fn cell_row(
         &mut self,
         day: &str,
         time: i64,
         tool: Tool,
+        instance: Option<&str>,
         model: &str,
         slot: Option<&str>,
         cell: &Cell,
@@ -1425,6 +1520,7 @@ impl<'a> Workspaces<'a> {
                 requests: cell.req.unwrap_or(1),
                 metadata: RecordMetadata {
                     device: Some(summary.device.clone()),
+                    tool_instance: instance.map(str::to_owned),
                     latency_ms: cell.lat,
                     first_token_ms: cell.ft,
                     duration_ms: cell.dur,
@@ -1456,7 +1552,7 @@ fn selected(
     filter: &Filter,
     day: &str,
     time: i64,
-    tool: Tool,
+    tool_key: &str,
     model: &str,
     resolved: &str,
     workspace: &str,
@@ -1464,7 +1560,11 @@ fn selected(
     fn includes(values: &[String], key: &str) -> bool {
         values.is_empty() || values.iter().any(|value| value == key)
     }
-    includes(&filter.tool, tool.id())
+    includes(&filter.tool, tool_key)
+        && !filter
+            .excluded_device_tools
+            .iter()
+            .any(|(_, hidden)| hidden == tool_key)
         && includes(&filter.workspace, workspace)
         && (includes(&filter.model, model) || includes(&filter.model, resolved))
         && includes(&filter.resolved, resolved)
@@ -1615,6 +1715,8 @@ fn session_id(id: &str) -> bool {
 struct QuotaBin {
     start: String,
     tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_provider: Option<String>,
     model: String,
     model_resolved: Option<String>,
     #[serde(default)]
@@ -2058,11 +2160,13 @@ impl Summary {
                 if time < from || time >= to {
                     return None;
                 }
-                let tool = Tool::from_id(&bin.tool)?;
+                let (tool, _) = dm_core::parse_tool_key(&bin.tool)?;
                 Some(crate::quota::estimator::UsageEntry {
                     device: Some(self.device.clone()),
                     time,
                     tool,
+                    tool_key: bin.tool.clone(),
+                    model_provider: bin.model_provider.clone(),
                     model_resolved: bin
                         .model_resolved
                         .clone()
@@ -2765,6 +2869,7 @@ mod tests {
             ..Summary::default()
         };
         let mut used_tools = [false; Tool::ALL.len()];
+        let mut used_kettu_tools = BTreeSet::new();
         let salt = hmac_key("test");
         let mut publish = PublishRows {
             summary: &mut summary,
@@ -2776,6 +2881,7 @@ mod tests {
             quota: BTreeMap::new(),
             slots: HashMap::new(),
             used_tools: &mut used_tools,
+            used_kettu_tools: &mut used_kettu_tools,
             ws_key: Some(&salt),
             ws_crypt: None,
             share_names: true,

@@ -6,8 +6,7 @@ import {
   fmtPct,
   fmtSpeed,
   fmtTokensCompact,
-  seriesColor,
-  toolColor,
+  pickSeriesColor,
 } from "../lib/format";
 import { formatLocalYmd, formatShortCnDate, niceChartScale } from "../lib/visualStats";
 import { SingleSelect } from "./FilterDropdown";
@@ -223,9 +222,10 @@ export function PerformanceTrendChart({
       sampleCount: number;
     }> = [];
     const empty: string[] = [];
+    const usedColors = new Set<string>();
 
     series.forEach((item, idx) => {
-      const color = toolColor(item.key) ?? seriesColor(item.key, idx);
+      const color = pickSeriesColor(item.key, idx, usedColors);
       if (metric === "cache") {
         const cBuckets = item.perf?.cache.buckets ?? [];
         const fallback = item.valuesCache ?? [];

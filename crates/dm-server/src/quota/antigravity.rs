@@ -671,17 +671,127 @@ fn parse_agy_cli_usage_json(stdout: &str) -> Result<Vec<QuotaWindow>, CliError> 
     Ok(windows)
 }
 
+fn is_snapshot_stale(quota: &ProviderQuota) -> bool {
+    quota
+        .fetched_at
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .is_none_or(|dt| {
+            Utc::now()
+                .signed_duration_since(dt.with_timezone(&Utc))
+                .num_seconds()
+                >= AGY_CLI_FRESH_TTL_SECS
+        })
+}
+
+fn sandbox_label_for_account(
+    contexts: &[Context],
+    account_key: &str,
+    kettu_labels: &BTreeMap<String, String>,
+) -> Option<String> {
+    let mut slug: Option<String> = None;
+    for ctx in contexts {
+        if ctx.account != account_key {
+            continue;
+        }
+        match ctx.sandbox_slug() {
+            None => return None,
+            Some(found) if slug.is_none() => slug = Some(found),
+            Some(_) => {}
+        }
+    }
+    let slug = slug?;
+    let tool_key = dm_core::format_tool_key(dm_core::Tool::Antigravity, Some(&slug));
+    let display = crate::usage_paths::display_tool_label(&tool_key, kettu_labels);
+    if display.starts_with("Antigravity") {
+        Some(display)
+    } else {
+        Some(format!("Antigravity · {display}"))
+    }
+}
+
+fn apply_sandbox_labels(
+    providers: &mut [ProviderQuota],
+    contexts: &[Context],
+    kettu_labels: &BTreeMap<String, String>,
+) {
+    for quota in providers {
+        if quota.provider != "antigravity" || quota.device != "local" {
+            continue;
+        }
+        if let Some(label) = sandbox_label_for_account(contexts, &quota.account_key, kettu_labels) {
+            quota.label = label;
+        }
+    }
+}
+
+pub(super) fn resolve_contexts(data_dir: &Path, roots: &[PathBuf]) -> Vec<Context> {
+    Context::candidates(data_dir, roots)
+}
+
+pub(super) fn enrich_sandbox_labels_with_contexts(
+    providers: &mut [ProviderQuota],
+    contexts: &[Context],
+    kettu_labels: &BTreeMap<String, String>,
+) {
+    apply_sandbox_labels(providers, contexts, kettu_labels);
+}
+
+pub(super) fn enrich_sandbox_labels(
+    providers: &mut [ProviderQuota],
+    data_dir: &Path,
+    roots: &[PathBuf],
+    kettu_labels: &BTreeMap<String, String>,
+) {
+    let contexts = resolve_contexts(data_dir, roots);
+    apply_sandbox_labels(providers, &contexts, kettu_labels);
+}
+
+pub(super) fn sandbox_account_bindings_from_contexts(
+    contexts: &[Context],
+) -> BTreeMap<(String, String, String), String> {
+    let mut bindings = BTreeMap::new();
+    for ctx in contexts {
+        if !ctx.can_read_usage {
+            continue;
+        }
+        let slug = ctx.sandbox_slug();
+        let tool_key = dm_core::format_tool_key(dm_core::Tool::Antigravity, slug.as_deref());
+        bindings
+            .entry(("本机".to_owned(), tool_key, "antigravity".to_owned()))
+            .or_insert_with(|| ctx.account.clone());
+    }
+    bindings
+}
+
+fn sandbox_lane_id(ctx: &Context) -> String {
+    match ctx.sandbox_slug() {
+        Some(slug) => format!("kettu-sandbox:{slug}"),
+        None => format!("cli-context:{}", ctx.account),
+    }
+}
+
 async fn fetch_via_agy_cli(
     data_dir: &Path,
     roots: &[PathBuf],
     force: bool,
 ) -> Result<Vec<ProviderQuota>, CliError> {
-    let mut gate = agy_cli_gate().lock().await;
     let mut seen_accounts = BTreeSet::new();
     let contexts: Vec<Context> = Context::candidates(data_dir, roots)
         .into_iter()
         .filter(|c| c.can_read_usage && seen_accounts.insert(c.account.clone()))
         .collect();
+    let multi_context = contexts.len() > 1;
+    fetch_via_agy_cli_for_contexts(data_dir, &contexts, force, multi_context).await
+}
+
+async fn fetch_via_agy_cli_for_contexts(
+    data_dir: &Path,
+    contexts: &[Context],
+    force: bool,
+    multi_context: bool,
+) -> Result<Vec<ProviderQuota>, CliError> {
+    let mut gate = agy_cli_gate().lock().await;
     if contexts.is_empty() {
         return Err(CliError::NoIdentity);
     }
@@ -690,14 +800,13 @@ async fn fetch_via_agy_cli(
     } else {
         AGY_CLI_COOLDOWN
     };
-    let multi_context = contexts.len() > 1;
     let mut cards = Vec::with_capacity(contexts.len());
     let mut last_err = CliError::Unavailable;
     for ctx in contexts {
         if let Some((last, error)) = gate.get(&ctx.fingerprint)
             && last.elapsed() < min_interval
         {
-            if let Some(mut cached) = read_recent_agy_cli_cache(data_dir, &ctx) {
+            if let Some(mut cached) = read_recent_agy_cli_cache(data_dir, ctx) {
                 cached.reason = Some("stale".into());
                 cards.push(cached);
             } else {
@@ -705,7 +814,7 @@ async fn fetch_via_agy_cli(
             }
             continue;
         }
-        let result = probe_agy_cli(data_dir, &ctx, force, multi_context).await;
+        let result = probe_agy_cli(data_dir, ctx, force, multi_context).await;
         let reason = result
             .as_ref()
             .err()
@@ -799,19 +908,31 @@ pub(super) async fn fetch_all(
     enable_agy_cli: bool,
     force: bool,
 ) -> Vec<ProviderQuota> {
-    let (hubs, cached) = tokio::task::spawn_blocking({
+    let (hubs, cached, all_contexts, kettu_labels) = tokio::task::spawn_blocking({
         let data = data_dir.to_owned();
         let scan_roots = roots.clone();
         move || {
             (
                 hubs(daemon_folders(&scan_roots)),
                 read_all_antigravity_caches(&data),
+                Context::candidates(&data, &scan_roots),
+                crate::usage_paths::kettu_agent_labels(),
             )
         }
     })
     .await
     .unwrap_or_default();
-    fetch_from_hubs(data_dir, &hubs, cached, enable_agy_cli, force, &roots).await
+    fetch_from_hubs_with_context(
+        data_dir,
+        &hubs,
+        cached,
+        enable_agy_cli,
+        force,
+        &roots,
+        &all_contexts,
+        &kettu_labels,
+    )
+    .await
 }
 
 pub(crate) fn hub_cache_paths(data: &Path) -> Vec<PathBuf> {
@@ -909,18 +1030,98 @@ fn append_stale_missing_accounts(providers: &mut Vec<ProviderQuota>, cached: Vec
     }
 }
 
+#[cfg(test)]
 async fn fetch_from_hubs(
+    data_dir: &Path,
+    hubs: &[HubCandidate],
+    cached: Vec<ProviderQuota>,
+    enable_agy_cli: bool,
+    force: bool,
+    roots: &[PathBuf],
+) -> Vec<ProviderQuota> {
+    let all_contexts = Context::candidates(data_dir, roots);
+    let kettu_labels = crate::usage_paths::kettu_agent_labels();
+    fetch_from_hubs_with_context(
+        data_dir,
+        hubs,
+        cached,
+        enable_agy_cli,
+        force,
+        roots,
+        &all_contexts,
+        &kettu_labels,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+async fn fetch_from_hubs_with_context(
     data_dir: &Path,
     hubs: &[HubCandidate],
     mut cached: Vec<ProviderQuota>,
     enable_agy_cli: bool,
     force: bool,
     roots: &[PathBuf],
+    all_contexts: &[Context],
+    kettu_labels: &BTreeMap<String, String>,
 ) -> Vec<ProviderQuota> {
     if hubs.is_empty() && !cached.is_empty() {
+        if enable_agy_cli {
+            let explicit_homes: BTreeSet<PathBuf> = roots
+                .iter()
+                .filter_map(|root| Context::home_from_root(root))
+                .collect();
+            let mut seen_cli = BTreeSet::new();
+            let needs_cli: Vec<Context> = all_contexts
+                .iter()
+                .filter(|ctx| ctx.can_read_usage && seen_cli.insert(ctx.account.clone()))
+                .filter(|ctx| {
+                    force
+                        || (explicit_homes.contains(&ctx.home)
+                            && !cached.iter().any(|q| q.account_key == ctx.account))
+                        || cached
+                            .iter()
+                            .find(|q| q.account_key == ctx.account)
+                            .is_some_and(is_snapshot_stale)
+                })
+                .cloned()
+                .collect();
+            if !needs_cli.is_empty()
+                && let Ok(fresh_cards) = fetch_via_agy_cli_for_contexts(
+                    data_dir,
+                    &needs_cli,
+                    force,
+                    all_contexts.len() > 1,
+                )
+                .await
+            {
+                let refreshed: BTreeSet<String> = fresh_cards
+                    .iter()
+                    .map(|card| card.account_key.clone())
+                    .collect();
+                for card in fresh_cards {
+                    if let Some(existing) = cached
+                        .iter_mut()
+                        .find(|q| q.account_key == card.account_key)
+                    {
+                        *existing = card;
+                    } else {
+                        cached.push(card);
+                    }
+                }
+                for q in &mut cached {
+                    if !refreshed.contains(&q.account_key) {
+                        q.reason = Some("cached_hub_not_running".into());
+                    }
+                }
+                apply_sandbox_labels(&mut cached, all_contexts, kettu_labels);
+                return cached;
+            }
+        }
         for q in &mut cached {
             q.reason = Some("cached_hub_not_running".into());
         }
+        apply_sandbox_labels(&mut cached, all_contexts, kettu_labels);
         return cached;
     }
     let mut timed_out = false;
@@ -981,8 +1182,60 @@ async fn fetch_from_hubs(
     if !deduped.is_empty() {
         let mut providers = cache_probes(data_dir, deduped, &cached);
         if probe_errors {
-            append_stale_missing_accounts(&mut providers, cached);
+            append_stale_missing_accounts(&mut providers, cached.clone());
         }
+        // Keep active CLI / Kettu sandbox accounts uncovered by the live IDE hub
+        // from being demoted to historical `switched` cards.
+        let mut seen_uncovered = BTreeSet::new();
+        let uncovered: Vec<Context> = all_contexts
+            .iter()
+            .filter(|ctx| {
+                ctx.can_read_usage
+                    && !providers.iter().any(|p| p.account_key == ctx.account)
+                    && seen_uncovered.insert(ctx.account.clone())
+            })
+            .cloned()
+            .collect();
+        if !uncovered.is_empty() {
+            if enable_agy_cli
+                && let Ok(cli_cards) = fetch_via_agy_cli_for_contexts(
+                    data_dir,
+                    &uncovered,
+                    force,
+                    all_contexts.len() > 1,
+                )
+                .await
+            {
+                for card in cli_cards {
+                    if !providers.iter().any(|p| p.account_key == card.account_key) {
+                        providers.push(card);
+                    }
+                }
+            }
+            for ctx in &uncovered {
+                if providers.iter().any(|p| p.account_key == ctx.account) {
+                    continue;
+                }
+                if let Some(mut restored) = read_recent_agy_cli_cache(data_dir, ctx).or_else(|| {
+                    cached
+                        .iter()
+                        .find(|q| q.account_key == ctx.account)
+                        .cloned()
+                }) {
+                    restored.account_state = None;
+                    restored.reason = Some("stale".into());
+                    apply_sandbox_labels(
+                        std::slice::from_mut(&mut restored),
+                        all_contexts,
+                        kettu_labels,
+                    );
+                    let lane_id = sandbox_lane_id(ctx);
+                    super::store::retain_active_lane_snapshot(data_dir, &restored, &lane_id);
+                    providers.push(restored);
+                }
+            }
+        }
+        apply_sandbox_labels(&mut providers, all_contexts, kettu_labels);
         return providers;
     }
 
@@ -998,7 +1251,10 @@ async fn fetch_from_hubs(
     let mut source = "hub-rpc";
     if enable_agy_cli {
         match fetch_via_agy_cli(data_dir, roots, force).await {
-            Ok(cli_quotas) => return cli_quotas,
+            Ok(mut cli_quotas) => {
+                apply_sandbox_labels(&mut cli_quotas, all_contexts, kettu_labels);
+                return cli_quotas;
+            }
             Err(CliError::NoIdentity) => {}
             Err(error) => {
                 reason = error.reason();
@@ -1007,6 +1263,7 @@ async fn fetch_from_hubs(
         }
     }
     if !cached.is_empty() {
+        apply_sandbox_labels(&mut cached, all_contexts, kettu_labels);
         return cached;
     }
     vec![default_unavailable_quota(
@@ -1686,6 +1943,106 @@ mod tests {
         assert!(found[0].is_cli);
         assert_eq!(found[0].http_port, 58104);
         assert_eq!(found[0].https_port, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_ide_hub_preserves_uncovered_kettu_sandbox_account_as_active() -> anyhow::Result<()>
+    {
+        let data = tempfile::tempdir()?;
+        let dir = data.path();
+        let sandbox_home = dir.join(".kettu/agents/antigravity~agent");
+        let sandbox_cli = sandbox_home.join(".gemini/antigravity-cli");
+        fs::create_dir_all(&sandbox_cli)?;
+        fs::write(
+            sandbox_cli.join("antigravity-oauth-token"),
+            r#"{"id_token_email":"sandbox@example.com","refresh_token":"tok"}"#,
+        )?;
+        let sandbox_key = identity::account_key("sandbox@example.com").expect("sandbox key");
+        // Seed the sandbox account on the main `hub-rpc` lane (simulating pre-fix state)
+        // so that when the IDE hub reports another account on `hub-rpc`, the store marks
+        // the displaced account `switched` unless a persistent sandbox lane is established.
+        let mut initial_sandbox = trial_probe(&sandbox_key);
+        initial_sandbox.is_cli = false;
+        initial_sandbox.lane_id = "hub-rpc".into();
+        cache_probes(dir, vec![initial_sandbox], &[]);
+
+        let app = axum::Router::new().fallback(|request: axum::extract::Request| async move {
+            if request.uri().path().ends_with("RetrieveUserQuotaSummary") {
+                return (
+                    axum::http::StatusCode::OK,
+                    axum::Json(json!({
+                        "response": {"groups": [{
+                            "displayName": "Gemini",
+                            "buckets": [{
+                                "bucketId": "gemini-5h",
+                                "window": "5h",
+                                "remainingFraction": 0.80
+                            }]
+                        }]}
+                    })),
+                );
+            }
+            (
+                axum::http::StatusCode::OK,
+                axum::Json(json!({
+                    "userStatus": {
+                        "email": "ide@example.com",
+                        "userTier": { "id": "g1-ultra-lite-tier", "name": "Google AI Ultra" }
+                    }
+                })),
+            )
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let candidate = HubCandidate {
+            http_port: port,
+            https_port: 0,
+            csrf_token: "test".into(),
+            is_cli: false,
+            modified: SystemTime::now(),
+        };
+        let ide_key = identity::account_key("ide@example.com").expect("ide key");
+
+        // Run TWO consecutive rounds to prove round 2 does NOT demote the sandbox to `switched`.
+        for round in 1..=2 {
+            let cards = fetch_from_hubs(
+                dir,
+                std::slice::from_ref(&candidate),
+                read_all_antigravity_caches(dir),
+                false,
+                false,
+                std::slice::from_ref(&sandbox_cli),
+            )
+            .await;
+
+            assert!(
+                cards
+                    .iter()
+                    .any(|c| c.account_key == ide_key && c.available),
+                "round {round}: IDE card missing"
+            );
+            let sandbox_card = cards
+                .iter()
+                .find(|c| c.account_key == sandbox_key)
+                .unwrap_or_else(|| panic!("round {round}: uncovered Kettu sandbox missing"));
+            assert!(sandbox_card.available);
+            assert_eq!(
+                sandbox_card.account_state, None,
+                "round {round}: must stay current"
+            );
+            assert_eq!(sandbox_card.reason.as_deref(), Some("stale"));
+            let persisted = super::super::store::for_dir(dir)
+                .query_account("antigravity", &sandbox_key)?
+                .expect("persisted sandbox account");
+            assert_eq!(
+                persisted.lifecycle,
+                dm_store::quota_db::AccountLifecycle::Active,
+                "round {round}: database lifecycle must remain Active"
+            );
+        }
+        server.abort();
         Ok(())
     }
 }

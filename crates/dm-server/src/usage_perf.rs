@@ -79,8 +79,9 @@ fn format_bucket_labels(bucket_starts: &[i64], bucket_ms: i64) -> Vec<String> {
 )]
 pub(crate) fn build_perf_trend(
     samples: &[PerfSample],
-    model_displays: &BTreeMap<String, (String, std::collections::BTreeSet<dm_core::Tool>)>,
+    model_displays: &BTreeMap<String, (String, std::collections::BTreeSet<String>)>,
     pricing: &PriceSettings,
+    kettu_labels: &BTreeMap<String, String>,
 ) -> Option<Value> {
     let mut min_t = i64::MAX;
     let mut max_t = i64::MIN;
@@ -118,7 +119,7 @@ pub(crate) fn build_perf_trend(
     let count = bucket_starts.len();
     let labels = format_bucket_labels(&bucket_starts, bucket_ms);
 
-    let mut by_tool: BTreeMap<dm_core::Tool, SeriesAcc> = BTreeMap::new();
+    let mut by_tool: BTreeMap<&str, SeriesAcc> = BTreeMap::new();
     let mut by_model: BTreeMap<&str, SeriesAcc> = BTreeMap::new();
     for s in samples {
         if s.time < start {
@@ -129,7 +130,7 @@ pub(crate) fn build_perf_trend(
             continue;
         }
         by_tool
-            .entry(s.tool)
+            .entry(s.tool_key.as_str())
             .or_insert_with(|| SeriesAcc::new(count))
             .push(
                 idx,
@@ -156,10 +157,10 @@ pub(crate) fn build_perf_trend(
     tool_list.sort_by_key(|(_, acc)| std::cmp::Reverse(acc.cache_total.total()));
     let by_tool_json: Vec<Value> = tool_list
         .into_iter()
-        .map(|(tool, acc)| {
+        .map(|(tool_key, acc)| {
             json!({
-                "key": tool.id(),
-                "label": tool.label(),
+                "key": tool_key,
+                "label": crate::usage_paths::display_tool_label(tool_key, kettu_labels),
                 "values": [],
                 "valuesCost": [],
                 "perf": acc.into_json(),
@@ -452,7 +453,7 @@ pub(crate) fn attach_daily_perf(trend: &mut Value, dates: &[String], samples: &[
             continue;
         };
         by_tool
-            .entry(s.tool.id())
+            .entry(s.tool_key.as_str())
             .or_insert_with(|| SeriesAcc::new(dates.len()))
             .push(
                 idx,
@@ -500,7 +501,7 @@ pub(crate) fn attach_subday_perf(
             continue;
         }
         by_tool
-            .entry(p.tool.id())
+            .entry(p.tool_key.as_str())
             .or_insert_with(|| SeriesAcc::new(count))
             .push(
                 idx,

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A local usage source.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum Tool {
     /// Codex rollout logs.
@@ -81,6 +81,190 @@ impl Tool {
     }
 }
 
+/// Separator joining a base tool ID with a Kettu sandbox directory slug, e.g.
+/// `antigravity@kettu:antigravity~agent` or `kimi-code@kettu:kimi2`.
+pub const KETTU_TOOL_SEPARATOR: &str = "@kettu:";
+
+/// Validate a Kettu sandbox slug (leaf directory name under `~/.kettu/agents/<slug>`).
+#[must_use]
+pub fn is_valid_kettu_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 128
+        && slug.trim() == slug
+        && slug != "."
+        && slug != ".."
+        && !slug.contains("..")
+        && !slug.contains(['/', '\\', ':', '@'])
+        && !slug.chars().any(char::is_control)
+}
+
+/// Validated tool identifier value type separating base [`Tool`] and optional
+/// Kettu sandbox slug (`<base>` or `<base>@kettu:<slug>`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ToolKey {
+    base: Tool,
+    instance: Option<String>,
+}
+
+impl ToolKey {
+    /// Construct a native (non-sandbox) tool key.
+    #[must_use]
+    pub const fn native(base: Tool) -> Self {
+        Self {
+            base,
+            instance: None,
+        }
+    }
+
+    /// Construct a tool key with an optional Kettu sandbox slug (invalid slugs drop to native).
+    #[must_use]
+    pub fn new(base: Tool, instance: Option<&str>) -> Self {
+        let valid = instance
+            .map(str::trim)
+            .filter(|slug| is_valid_kettu_slug(slug))
+            .map(str::to_owned);
+        Self {
+            base,
+            instance: valid,
+        }
+    }
+
+    /// Parse a wire tool key (`antigravity` or `antigravity@kettu:antigravity~agent`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        if let Some((base, slug)) = raw.split_once(KETTU_TOOL_SEPARATOR) {
+            let tool = Tool::from_id(base)?;
+            is_valid_kettu_slug(slug).then(|| Self {
+                base: tool,
+                instance: Some(slug.to_owned()),
+            })
+        } else {
+            Tool::from_id(raw).map(Self::native)
+        }
+    }
+
+    #[must_use]
+    pub const fn base(&self) -> Tool {
+        self.base
+    }
+
+    #[must_use]
+    pub fn instance(&self) -> Option<&str> {
+        self.instance.as_deref()
+    }
+
+    #[must_use]
+    pub const fn is_sandbox(&self) -> bool {
+        self.instance.is_some()
+    }
+
+    #[must_use]
+    pub fn as_wire(&self) -> String {
+        match self.instance.as_deref() {
+            Some(slug) => format!("{}{KETTU_TOOL_SEPARATOR}{slug}", self.base.id()),
+            None => self.base.id().to_owned(),
+        }
+    }
+}
+
+impl std::fmt::Display for ToolKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.instance.as_deref() {
+            Some(slug) => write!(f, "{}{KETTU_TOOL_SEPARATOR}{slug}", self.base.id()),
+            None => f.write_str(self.base.id()),
+        }
+    }
+}
+
+impl std::str::FromStr for ToolKey {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or(())
+    }
+}
+
+impl Serialize for ToolKey {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.as_wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for ToolKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).ok_or_else(|| serde::de::Error::custom("invalid tool key"))
+    }
+}
+
+/// Format a canonical tool key for either a native tool or a Kettu sandbox instance.
+#[must_use]
+pub fn format_tool_key(tool: Tool, instance: Option<&str>) -> String {
+    ToolKey::new(tool, instance).as_wire()
+}
+
+/// Parse a tool key into `(base_tool, optional_kettu_slug)`.
+#[must_use]
+pub fn parse_tool_key(raw: &str) -> Option<(Tool, Option<&str>)> {
+    if let Some((base, slug)) = raw.split_once(KETTU_TOOL_SEPARATOR) {
+        let tool = Tool::from_id(base)?;
+        is_valid_kettu_slug(slug).then_some((tool, Some(slug)))
+    } else {
+        Tool::from_id(raw).map(|tool| (tool, None))
+    }
+}
+
+/// Extract the base `Tool` from either a bare tool ID or a Kettu sandbox tool key.
+#[must_use]
+pub fn base_tool_from_key(raw: &str) -> Option<Tool> {
+    ToolKey::parse(raw).map(|key| key.base())
+}
+
+/// Extract the Kettu sandbox slug from any path containing `.kettu/agents/<slug>`.
+#[must_use]
+pub fn kettu_slug_from_path(path: &str) -> Option<&str> {
+    let mut parts = path.split(['/', '\\']).filter(|seg| !seg.is_empty());
+    while let Some(seg) = parts.next() {
+        if seg.eq_ignore_ascii_case(".kettu")
+            && parts
+                .next()
+                .is_some_and(|next| next.eq_ignore_ascii_case("agents"))
+        {
+            return parts.next().filter(|slug| is_valid_kettu_slug(slug));
+        }
+    }
+    None
+}
+
+fn kettu_prefix_matches_tool(prefix: &str, base: Tool) -> bool {
+    let lower = prefix.trim().to_ascii_lowercase();
+    match base {
+        Tool::Antigravity => matches!(lower.as_str(), "antigravity" | "agy"),
+        Tool::KimiCode => matches!(lower.as_str(), "kimi" | "kimi-code" | "kimicode"),
+        Tool::Codex => matches!(lower.as_str(), "codex" | "openai"),
+        Tool::ClaudeCode => matches!(lower.as_str(), "claude" | "claude-code" | "claudecode"),
+        Tool::Omp => matches!(lower.as_str(), "omp" | "pi"),
+        Tool::Dsh => matches!(lower.as_str(), "dsh" | "deepseek"),
+        Tool::Zcode => matches!(lower.as_str(), "zcode" | "zhipu"),
+        Tool::Cursor => matches!(lower.as_str(), "cursor" | "grok"),
+    }
+}
+
+/// Default display label for a Kettu sandbox tool when Kettu's custom display name
+/// is not configured or unavailable:
+/// - `<tool>~<suffix>` (e.g. `antigravity~agent`) -> `<Base Label> · <suffix>` (`Antigravity · agent`)
+/// - plain directory names (e.g. `antigravity2`, `kimi2`) -> `<slug>` directly.
+#[must_use]
+pub fn default_kettu_tool_label(base: Tool, slug: &str) -> String {
+    if let Some((prefix, suffix)) = slug.split_once('~') {
+        let suffix = suffix.trim();
+        if !suffix.is_empty() && kettu_prefix_matches_tool(prefix, base) {
+            return format!("{} · {suffix}", base.label());
+        }
+    }
+    slug.to_owned()
+}
+
 /// Token categories used in the existing usage ledger.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
@@ -127,11 +311,27 @@ pub struct Record {
     pub rate_key: Option<String>,
 }
 
+impl Record {
+    /// Typed effective tool key separating base tool and validated Kettu sandbox slug.
+    #[must_use]
+    pub fn tool_key_typed(&self) -> ToolKey {
+        ToolKey::new(self.tool, self.metadata.tool_instance.as_deref())
+    }
+
+    /// Effective tool key: `<base>` for native roots or `<base>@kettu:<slug>` for Kettu sandboxes.
+    #[must_use]
+    pub fn tool_key(&self) -> String {
+        self.tool_key_typed().as_wire()
+    }
+}
+
 /// Attribution, timing, and estimation supplied by the source, not by pricing.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RecordMetadata {
     pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_instance: Option<String>,
     pub model_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -545,5 +745,52 @@ mod tests {
         );
         assert_eq!(normalize_reasoning_effort("orchestrator"), None);
         assert_eq!(normalize_reasoning_effort("default"), None);
+    }
+
+    #[test]
+    fn kettu_tool_key_parsing_path_extraction_and_labels() {
+        use super::{
+            Tool, default_kettu_tool_label, format_tool_key, kettu_slug_from_path, parse_tool_key,
+        };
+        assert_eq!(
+            format_tool_key(Tool::Antigravity, None),
+            "antigravity".to_owned()
+        );
+        assert_eq!(
+            format_tool_key(Tool::Antigravity, Some("antigravity~agent")),
+            "antigravity@kettu:antigravity~agent".to_owned()
+        );
+        assert_eq!(
+            parse_tool_key("antigravity@kettu:antigravity~agent"),
+            Some((Tool::Antigravity, Some("antigravity~agent")))
+        );
+        assert_eq!(parse_tool_key("kimi-code"), Some((Tool::KimiCode, None)));
+        assert_eq!(parse_tool_key("kimi-code@kettu:../evil"), None);
+        assert_eq!(parse_tool_key("unknown@kettu:foo"), None);
+
+        assert_eq!(
+            kettu_slug_from_path(
+                r"\\?\C:\Users\doras\.kettu\agents\antigravity~agent\.gemini\antigravity-cli\brain"
+            ),
+            Some("antigravity~agent")
+        );
+        assert_eq!(
+            kettu_slug_from_path("/home/dora/.kettu/agents/kimi2/.kimi-code/sessions"),
+            Some("kimi2")
+        );
+        assert_eq!(
+            kettu_slug_from_path(r"C:\Users\doras\.gemini\antigravity-cli"),
+            None
+        );
+
+        assert_eq!(
+            default_kettu_tool_label(Tool::Antigravity, "antigravity~agent"),
+            "Antigravity · agent"
+        );
+        assert_eq!(
+            default_kettu_tool_label(Tool::Antigravity, "antigravity2"),
+            "antigravity2"
+        );
+        assert_eq!(default_kettu_tool_label(Tool::KimiCode, "kimi2"), "kimi2");
     }
 }

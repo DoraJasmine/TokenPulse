@@ -305,6 +305,7 @@ export interface SessionListResponse {
   items: SessionListItem[];
   total: number;
   toolCounts?: Record<string, number>;
+  toolLabels?: Record<string, string>;
   limit: number;
   offset: number;
 }

@@ -4,6 +4,7 @@ import type {
   QuotaConsumptionItem,
   QuotaWindow,
   ResetCredits,
+  ToolUsageShare,
 } from "./quota.ts";
 import { hasQuotaIdentity } from "./quotaIdentity.ts";
 
@@ -135,8 +136,13 @@ export interface ConsumptionAccountGroup {
   planType: string | null;
   devices: string[];
   windows: QuotaConsumptionItem[];
+  secondaryWindows: QuotaConsumptionItem[];
   maxDelta: number;
   hasActivity: boolean;
+  selectedUsageShare: number | null;
+  selectedUsageTokens: number | null;
+  totalUsageTokens: number | null;
+  contributingTools: ToolUsageShare[];
 }
 
 /**
@@ -223,6 +229,12 @@ function isThirdPartyQuotaWindow(kind: string): boolean {
 function isKimiMonthlyCodeBucket(kind: string): boolean {
   const lower = kind.toLowerCase();
   return lower === "bucket:month-code" || lower === "bucket:month_code";
+}
+
+function isRetiredConsumptionWindow(provider: string, kind: string): boolean {
+  if (provider.toLowerCase() !== "kimi") return false;
+  const lower = kind.toLowerCase();
+  return lower === "weekly" || lower === "7d";
 }
 
 export function quotaWindowSortRank(kind: string): number {
@@ -449,7 +461,10 @@ export function groupQuotaConsumption(
 } {
   const map = new Map<string, ConsumptionAccountGroup>();
   for (const item of items) {
-    if (isAccountHidden(hiddenQuotaCards, item.provider, item.tool, item.accountKey)) {
+    if (
+      isRetiredConsumptionWindow(item.provider, item.window) ||
+      isAccountHidden(hiddenQuotaCards, item.provider, item.tool, item.accountKey)
+    ) {
       continue;
     }
     const gKey = `${item.provider}::${item.accountKey}`;
@@ -463,8 +478,13 @@ export function groupQuotaConsumption(
         planType: item.planType ?? null,
         devices: [],
         windows: [],
+        secondaryWindows: [],
         maxDelta: -1,
         hasActivity: false,
+        selectedUsageShare: null,
+        selectedUsageTokens: null,
+        totalUsageTokens: null,
+        contributingTools: [],
       };
       map.set(gKey, grp);
     }
@@ -495,9 +515,16 @@ export function groupQuotaConsumption(
       const sorted = [...grp.windows].sort(
         (a, b) => quotaWindowSortRank(a.window) - quotaWindowSortRank(b.window),
       );
+      const hasMonthly = sorted.some((w) => w.window.toLowerCase() === "monthly");
       const visible = sorted.filter(
-        (w) => isPrimaryQuotaWindow(w.window) || (w.deltaPercent ?? 0) > 0.05,
+        (w) =>
+          !(hasMonthly && isKimiMonthlyCodeBucket(w.window)) &&
+          (isPrimaryQuotaWindow(w.window) || (w.deltaPercent ?? 0) > 0.05),
       );
+      const secondaryWindows =
+        visible.length > 0
+          ? sorted.filter((w) => hasMonthly && isKimiMonthlyCodeBucket(w.window))
+          : [];
       let maxDelta = -1;
       let hasActivity = false;
       for (const w of sorted) {
@@ -505,11 +532,84 @@ export function groupQuotaConsumption(
         if (d > maxDelta) maxDelta = d;
         if ((w.deltaPercent ?? 0) > 0.05) hasActivity = true;
       }
+      // Aggregate per-tool usage shares once per independent quota pool so overlapping
+      // windows (e.g. 5h + weekly of the same pool) are never double-counted, while
+      // Antigravity's disjoint Gemini and 3P Claude pools combine cleanly.
+      const poolRepresentatives = new Map<string, QuotaConsumptionItem>();
+      for (const w of sorted) {
+        const hasPoolUsage =
+          (w.totalUsageTokens ?? 0) > 0 || (w.contributingTools?.length ?? 0) > 0;
+        if (!hasPoolUsage) continue;
+        const poolKey =
+          grp.tool === "antigravity"
+            ? isThirdPartyQuotaWindow(w.window)
+              ? "3p"
+              : "gemini"
+            : "all";
+        if (!poolRepresentatives.has(poolKey)) {
+          poolRepresentatives.set(poolKey, w);
+        }
+      }
+      let totalTok = 0;
+      let totalCost = 0;
+      let selTok = 0;
+      let selCost = 0;
+      let hasSelected = false;
+      const toolTotals = new Map<string, { tool: string; label: string; tokens: number; costCny: number }>();
+      for (const rep of poolRepresentatives.values()) {
+        totalTok += rep.totalUsageTokens ?? 0;
+        totalCost += rep.totalUsageCostCny ?? 0;
+        if (rep.selectedUsageTokens != null || rep.selectedUsageShare != null) {
+          hasSelected = true;
+          selTok += rep.selectedUsageTokens ?? 0;
+          selCost += rep.selectedUsageCostCny ?? 0;
+        }
+        for (const entry of rep.contributingTools ?? []) {
+          const prev = toolTotals.get(entry.tool);
+          if (prev) {
+            prev.tokens += entry.tokens;
+            prev.costCny += entry.costCny;
+          } else {
+            toolTotals.set(entry.tool, {
+              tool: entry.tool,
+              label: entry.label,
+              tokens: entry.tokens,
+              costCny: entry.costCny,
+            });
+          }
+        }
+      }
+      const shareOf = (tokens: number, cost: number): number => {
+        if (totalCost > 1e-9) return Math.min(1, Math.max(0, cost / totalCost));
+        if (totalTok > 0) return Math.min(1, Math.max(0, tokens / totalTok));
+        return 0;
+      };
+      const contributingTools: ToolUsageShare[] = [...toolTotals.values()]
+        .filter((entry) => entry.tokens > 0)
+        .map((entry) => ({
+          ...entry,
+          share: Number(shareOf(entry.tokens, entry.costCny).toFixed(4)),
+        }))
+        .sort(
+          (a, b) =>
+            b.share - a.share ||
+            b.tokens - a.tokens ||
+            a.tool.localeCompare(b.tool),
+        );
+      const selectedUsageShare =
+        hasSelected && totalTok > 0
+          ? Number(shareOf(selTok, selCost).toFixed(4))
+          : null;
       return {
         ...grp,
         maxDelta,
         hasActivity,
+        selectedUsageShare,
+        selectedUsageTokens: hasSelected && totalTok > 0 ? Math.round(selTok) : null,
+        totalUsageTokens: totalTok > 0 ? Math.round(totalTok) : null,
+        contributingTools,
         windows: visible.length > 0 ? visible : sorted,
+        secondaryWindows,
       };
     })
     .sort(

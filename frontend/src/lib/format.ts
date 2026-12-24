@@ -30,8 +30,25 @@ export const TOKEN_TYPE_COLORS = {
   output: "var(--token-output)",
 } as const;
 
+export function baseToolId(toolId: string): string {
+  const idx = toolId.indexOf("@kettu:");
+  return idx > 0 ? toolId.slice(0, idx) : toolId;
+}
+
 export function toolColor(toolId: string): string | undefined {
-  return TOOL_COLORS[toolId];
+  return TOOL_COLORS[toolId] ?? TOOL_COLORS[baseToolId(toolId)];
+}
+
+export function pickSeriesColor(key: string, index: number, used: Set<string>): string {
+  const preferred = toolColor(key);
+  if (preferred && !used.has(preferred)) {
+    used.add(preferred);
+    return preferred;
+  }
+  const fallback =
+    CHART_FALLBACK_COLORS.find((color) => !used.has(color)) ?? seriesColor(key, index);
+  used.add(fallback);
+  return fallback;
 }
 
 export function seriesColor(key: string, index: number): string {

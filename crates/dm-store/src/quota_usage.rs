@@ -43,13 +43,27 @@ impl Reader {
             return Ok(());
         }
         let connection = self.connection()?;
-        let (clause, values) =
-            filter.sql("model_resolved", self.has_device, self.has_session_identity);
+        let (clause, values) = filter.sql(
+            "model_resolved",
+            self.has_device,
+            self.has_session_identity,
+            self.has_tool_instance,
+        );
         let credits = if self.has_credits { "credits" } else { "0.0" };
         let device = if self.has_device { "device" } else { "NULL" };
+        let model_provider = if self.has_device {
+            "model_provider"
+        } else {
+            "NULL"
+        };
+        let tool_instance = if self.has_tool_instance {
+            "COALESCE(tool_instance, '')"
+        } else {
+            "''"
+        };
         let mut statement = connection.prepare_cached(&format!(
             "SELECT tool, time, '', model, '', model_resolved, '', '', NULL, NULL,
-                    i, o, cr, cc, cs, cl, req, rate_key, {credits}, {device}
+                    i, o, cr, cc, cs, cl, req, rate_key, {credits}, {device}, {model_provider}, {tool_instance}
              FROM usage_records {clause}"
         ))?;
         let mut rows = statement.query(params_from_iter(values))?;
@@ -58,6 +72,11 @@ impl Reader {
             let mut item = record(row)?;
             item.metadata.credits = row.get(18)?;
             item.metadata.device = row.get(19)?;
+            item.metadata.model_provider = row.get(20)?;
+            let instance: String = row.get(21)?;
+            if !instance.is_empty() {
+                item.metadata.tool_instance = Some(instance);
+            }
             let cost = pricer.quote(&item).cost_cny;
             visit(item, cost);
         }

@@ -592,36 +592,76 @@ pub(super) async fn meta(State(state): State<Arc<super::routes::AppState>>) -> J
     let usage = &state.usage;
     let status = usage.status();
     let query = usage.query.clone();
-    let (fx_rate, session_counts, hidden_tools, devices) = tokio::task::spawn_blocking(move || {
-        let (fx, sessions, hidden) = query.meta_details()?;
-        Ok::<_, anyhow::Error>((fx, sessions, hidden, query.devices()))
-    })
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .unwrap_or_else(|| {
-        (
-            6.67,
-            BTreeMap::new(),
-            Vec::new(),
-            vec![json!({"id": "local", "label": "Local"})],
-        )
-    });
-    let session_total: u64 = session_counts.values().copied().sum();
-    let sessions_by_tool: BTreeMap<&str, u64> = session_counts
-        .iter()
-        .map(|(tool, count)| (tool.id(), *count))
-        .collect();
-    let tools: Vec<_> = SOURCES.iter().map(|source| {
-        let tool = source.tool;
-        json!({
-            "id": tool.id(),
-            "tool": tool.id(),
-            "label": tool.label(),
-            "status": if usage.legacy { "read-only" } else { status.tools.get(&tool).copied().unwrap_or("pending") },
-            "sessions": session_counts.get(&tool).copied().unwrap_or(0),
+    let data_dir = usage.snapshot().data_dir;
+    let (fx_rate, session_counts, hidden_tools, devices, kettu_labels, peer_kettu_keys) =
+        tokio::task::spawn_blocking(move || {
+            let (fx, sessions, hidden) = query.meta_details()?;
+            let devices = query.devices();
+            let mut labels = crate::usage_paths::kettu_agent_labels();
+            let mut peer_keys = std::collections::BTreeSet::new();
+            if let Some(cache) = query.peer_cache() {
+                let app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
+                for peer in cache.snapshot(&app.sync).iter() {
+                    for (slug, label) in peer.peer_tool_labels() {
+                        labels.entry(slug).or_insert(label);
+                    }
+                    for key in peer.peer_kettu_tool_keys() {
+                        peer_keys.insert(key);
+                    }
+                }
+            }
+            Ok::<_, anyhow::Error>((fx, sessions, hidden, devices, labels, peer_keys))
         })
-    }).collect();
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| {
+            (
+                6.67,
+                BTreeMap::new(),
+                Vec::new(),
+                vec![json!({"id": "local", "label": "Local"})],
+                BTreeMap::new(),
+                std::collections::BTreeSet::new(),
+            )
+        });
+    let session_total: u64 = session_counts.values().copied().sum();
+    let sessions_by_tool: BTreeMap<String, u64> = session_counts.clone();
+    let mut tools: Vec<Value> = SOURCES
+        .iter()
+        .map(|source| {
+            let tool = source.tool;
+            json!({
+                "id": tool.id(),
+                "tool": tool.id(),
+                "label": tool.label(),
+                "status": if usage.legacy { "read-only" } else { status.tools.get(&tool).copied().unwrap_or("pending") },
+                "sessions": session_counts.get(tool.id()).copied().unwrap_or(0),
+            })
+        })
+        .collect();
+    let mut extra_keys: std::collections::BTreeSet<String> =
+        crate::usage_paths::kettu_tool_keys_from_roots(&usage.snapshot().source_roots)
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect();
+    extra_keys.extend(peer_kettu_keys);
+    for key in session_counts.keys() {
+        if key.contains(dm_core::KETTU_TOOL_SEPARATOR) {
+            extra_keys.insert(key.clone());
+        }
+    }
+    for key in extra_keys {
+        if let Some((base, _)) = dm_core::parse_tool_key(&key) {
+            tools.push(json!({
+                "id": key,
+                "tool": key,
+                "label": crate::usage_paths::display_tool_label(&key, &kettu_labels),
+                "status": if usage.legacy { "read-only" } else { status.tools.get(&base).copied().unwrap_or("pending") },
+                "sessions": session_counts.get(&key).copied().unwrap_or(0),
+            }));
+        }
+    }
     Json(json!({
         "storeEnabled": true,
         "readOnly": usage.legacy,
@@ -807,7 +847,7 @@ async fn apply_app_settings_patch(
         }
 
         usage.query.invalidate_cache();
-        let sources = serialize_sources(&updated_roots);
+        let sources = serialize_sources(&updated_roots, &usage.query, &app);
         Ok(json!({
             "ok": true,
             "reloaded": needs_reload,
@@ -818,11 +858,42 @@ async fn apply_app_settings_patch(
     .await
 }
 
-fn serialize_sources(roots: &BTreeMap<Tool, Vec<String>>) -> Vec<Value> {
-    SOURCES
+fn serialize_sources(
+    roots: &BTreeMap<Tool, Vec<String>>,
+    query: &LocalUsage,
+    app: &AppSettings,
+) -> Vec<Value> {
+    let crate::usage_paths::SplitSourceRoots {
+        native: native_roots,
+        sandboxes: sandbox_roots,
+    } = crate::usage_paths::split_source_roots_by_kettu(roots);
+    let mut kettu_labels = crate::usage_paths::kettu_agent_labels();
+    let mut extra_kettu_keys = std::collections::BTreeSet::new();
+    if let Some(cache) = query.peer_cache() {
+        for peer in cache.snapshot(&app.sync).iter() {
+            for (slug, label) in peer.peer_tool_labels() {
+                kettu_labels.entry(slug).or_insert(label);
+            }
+            for key in peer.peer_kettu_tool_keys() {
+                extra_kettu_keys.insert(key);
+            }
+        }
+    }
+    for key in sandbox_roots.keys() {
+        extra_kettu_keys.insert(key.clone());
+    }
+    for entry in &app.hidden_tools {
+        if let Some((_, tool)) = crate::app_settings::split_device_tool_entry(entry)
+            && tool.contains(dm_core::KETTU_TOOL_SEPARATOR)
+        {
+            extra_kettu_keys.insert(tool.to_owned());
+        }
+    }
+
+    let mut out: Vec<Value> = SOURCES
         .iter()
         .map(|source| {
-            let list = roots.get(&source.tool).cloned().unwrap_or_default();
+            let list = native_roots.get(&source.tool).cloned().unwrap_or_default();
             let installed = list.iter().any(|p| Path::new(p).exists());
             json!({
                 "id": source.tool.id(),
@@ -832,7 +903,22 @@ fn serialize_sources(roots: &BTreeMap<Tool, Vec<String>>) -> Vec<Value> {
                 "installed": installed,
             })
         })
-        .collect()
+        .collect();
+    for key in extra_kettu_keys {
+        let list = sandbox_roots
+            .get(&key)
+            .map(|(_, paths)| paths.clone())
+            .unwrap_or_default();
+        let installed = list.iter().any(|p| Path::new(p).exists());
+        out.push(json!({
+            "id": key,
+            "label": crate::usage_paths::display_tool_label(&key, &kettu_labels),
+            "overrideEnv": "",
+            "roots": list,
+            "installed": installed,
+        }));
+    }
+    out
 }
 
 pub(super) async fn settings_get(State(state): State<Arc<super::routes::AppState>>) -> Response {
@@ -842,7 +928,7 @@ pub(super) async fn settings_get(State(state): State<Arc<super::routes::AppState
     blocking(move || {
         let pricing = query.current_pricing()?;
         let app = AppSettings::load_from_dir(&snap.data_dir).unwrap_or_default();
-        let sources = serialize_sources(&snap.source_roots);
+        let sources = serialize_sources(&snap.source_roots, &query, &app);
         Ok(json!({
             "dataDir": snap.data_dir.display().to_string(),
             "pricingFile": snap.pricing_file.as_ref().map(|p| p.display().to_string()),

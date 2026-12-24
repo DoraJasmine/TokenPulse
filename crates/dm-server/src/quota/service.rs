@@ -169,8 +169,16 @@ impl QuotaService {
         let snap = self.usage.snapshot();
         tokio::task::spawn_blocking(move || {
             let disk = load_disk_cached_providers(&snap.data_dir);
+            let agy_roots: Vec<PathBuf> = snap
+                .source_roots
+                .get(&Tool::Antigravity)
+                .into_iter()
+                .flatten()
+                .map(PathBuf::from)
+                .collect();
+            let kettu_labels = crate::usage_paths::kettu_agent_labels();
             if providers.is_empty() {
-                let current = disk
+                let mut current: Vec<ProviderQuota> = disk
                     .iter()
                     .filter(|quota| {
                         quota.account_state.is_none()
@@ -178,6 +186,12 @@ impl QuotaService {
                     })
                     .cloned()
                     .collect();
+                antigravity::enrich_sandbox_labels(
+                    &mut current,
+                    &snap.data_dir,
+                    &agy_roots,
+                    &kettu_labels,
+                );
                 return (current, disk);
             }
             let placeholder = |p: &ProviderQuota| {
@@ -197,13 +211,6 @@ impl QuotaService {
                 }
                 // CLI snapshots must still match the current credential fingerprint.
                 if p.source.as_deref() == Some("agy-cli") && p.available {
-                    let agy_roots: Vec<PathBuf> = snap
-                        .source_roots
-                        .get(&Tool::Antigravity)
-                        .into_iter()
-                        .flatten()
-                        .map(PathBuf::from)
-                        .collect();
                     let Some(current) = antigravity::cached_cli_for_account(
                         &snap.data_dir,
                         &agy_roots,
@@ -235,6 +242,12 @@ impl QuotaService {
                     }
                 }
             }
+            antigravity::enrich_sandbox_labels(
+                &mut providers,
+                &snap.data_dir,
+                &agy_roots,
+                &kettu_labels,
+            );
             (providers, disk)
         })
         .await

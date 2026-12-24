@@ -1,4 +1,4 @@
-import { toolColor } from "../lib/format";
+import { baseToolId, toolColor } from "../lib/format";
 import { KubaiDuotoneIcon } from "./Icons";
 
 const TOOL_ASSETS: Record<string, string> = {
@@ -48,8 +48,9 @@ export function ProviderMark({
     return <KubaiDuotoneIcon kind="shared" size={size} className={className} />;
   }
 
-  const asset = TOOL_ASSETS[tool];
-  const path = TOOL_PATHS[tool];
+  const base = baseToolId(tool);
+  const asset = TOOL_ASSETS[tool] ?? TOOL_ASSETS[base];
+  const path = TOOL_PATHS[tool] ?? TOOL_PATHS[base];
   const fill = toolColor(tool);
   const tip = title ?? label ?? tool;
 

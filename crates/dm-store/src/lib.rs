@@ -268,8 +268,8 @@ macro_rules! ttft_approx_count_sql {
     };
 }
 
-// The V12 backfill and dirty-day refresh must produce identical buckets.
-macro_rules! insert_rollups_sql {
+// The V12/V15/V16 migrations run before V18 adds `tool_instance`.
+macro_rules! insert_rollups_sql_pre_v18 {
     ($predicate:literal) => {
         concat!(
             "INSERT INTO usage_daily_rollups (
@@ -304,12 +304,48 @@ macro_rules! insert_rollups_sql {
     };
 }
 
+// The V18 backfill and dirty-day refresh must produce identical buckets.
+macro_rules! insert_rollups_sql {
+    ($predicate:literal) => {
+        concat!(
+            "INSERT INTO usage_daily_rollups (
+               device, day, tool, tool_instance, min_time, max_time, workspace_key, workspace_name,
+               model, model_display, model_resolved, rate_key, has_credits, anomaly_row_id,
+               req, i, o, cr, cc, cs, cl, credits, speed_output, speed_duration_ms,
+               ttft_sum_ms, ttft_count, ttft_approx_count
+             )
+             SELECT
+               COALESCE(device, 'local'), day, tool, COALESCE(tool_instance, ''), MIN(time), MAX(time), workspace_key, workspace_name,
+               model, model_display, model_resolved, rate_key,
+               CASE WHEN credits > 0 THEN 1 ELSE 0 END,
+               COALESCE(CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END, 0),
+               SUM(req), SUM(i), SUM(o), SUM(cr), SUM(cc), SUM(cs), SUM(cl), COALESCE(SUM(credits), 0.0), ",
+            speed_output_sum_sql!(),
+            ", ",
+            speed_duration_sum_sql!(),
+            ", ",
+            ttft_sum_sql!(),
+            ", ",
+            ttft_count_sql!(),
+            ", ",
+            ttft_approx_count_sql!(),
+            " FROM usage_records ",
+            $predicate,
+            " GROUP BY
+                COALESCE(device, 'local'), tool, COALESCE(tool_instance, ''), day, model, model_display, model_resolved,
+                workspace_key, workspace_name, rate_key,
+                CASE WHEN rate_key IS NULL OR COALESCE(cs, 0) + COALESCE(cl, 0) > cc THEN id END,
+                CASE WHEN credits > 0 THEN 1 ELSE 0 END"
+        )
+    };
+}
+
 const TTFT_ROLLUP_V12: &str = concat!(
     "ALTER TABLE usage_daily_rollups ADD COLUMN ttft_sum_ms INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE usage_daily_rollups ADD COLUMN ttft_count INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE usage_daily_rollups ADD COLUMN ttft_approx_count INTEGER NOT NULL DEFAULT 0;
      DELETE FROM usage_daily_rollups;",
-    insert_rollups_sql!(""),
+    insert_rollups_sql_pre_v18!(""),
     ";"
 );
 
@@ -329,13 +365,13 @@ CREATE INDEX idx_session_links_parent ON session_links(host_session_id);";
 
 const SPEED_ROLLUP_V15: &str = concat!(
     "DELETE FROM usage_daily_rollups;",
-    insert_rollups_sql!(""),
+    insert_rollups_sql_pre_v18!(""),
     ";"
 );
 
 const SPEED_ROLLUP_V16: &str = concat!(
     "DELETE FROM usage_daily_rollups;",
-    insert_rollups_sql!(""),
+    insert_rollups_sql_pre_v18!(""),
     ";"
 );
 
@@ -344,6 +380,19 @@ CREATE INDEX IF NOT EXISTS idx_session_parent ON session_index(parent_session_id
 WHERE parent_session_id IS NOT NULL AND TRIM(parent_session_id) != '';
 CREATE INDEX IF NOT EXISTS idx_session_links_parent_host ON session_links(host_instance_id, parent_host_session_id)
 WHERE parent_host_session_id IS NOT NULL AND TRIM(parent_host_session_id) != '';";
+
+const TOOL_INSTANCE_V18: &str = "
+ALTER TABLE usage_records ADD COLUMN tool_instance TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_daily_rollups ADD COLUMN tool_instance TEXT NOT NULL DEFAULT '';
+ALTER TABLE session_index ADD COLUMN tool_instance TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_usage_tool_instance_day ON usage_records(tool, tool_instance, day);
+CREATE INDEX IF NOT EXISTS idx_rollups_tool_instance_day ON usage_daily_rollups(tool, tool_instance, day);
+DROP VIEW IF EXISTS visible_sessions;
+CREATE VIEW visible_sessions AS
+    SELECT s.* FROM session_index s WHERE NOT EXISTS (
+        SELECT 1 FROM session_aliases a
+        WHERE a.tool=s.tool AND a.alias_scope=s.scope AND a.session_id=s.session_id
+    );";
 
 const MIGRATIONS: &[&str] = &[
     SCHEMA_V1,
@@ -363,6 +412,7 @@ const MIGRATIONS: &[&str] = &[
     SPEED_ROLLUP_V15,
     SPEED_ROLLUP_V16,
     SESSION_PARENT_INDEX_V17,
+    TOOL_INSTANCE_V18,
 ];
 
 const READER_POOL_CAPACITY: usize = 2;
@@ -385,6 +435,7 @@ pub struct Reader {
     has_time_index: bool,
     has_credits: bool,
     has_device: bool,
+    has_tool_instance: bool,
     has_session_identity: bool,
     has_rollups: bool,
     has_rollup_speed: bool,
@@ -501,6 +552,8 @@ impl Writer {
                 transaction.execute_batch(sql)?;
                 if index + 1 == 10 {
                     sessions::backfill_aliases(&transaction)?;
+                } else if index + 1 == 18 {
+                    backfill_tool_instances(&transaction)?;
                 }
                 transaction.pragma_update(None, "user_version", index + 1)?;
             }
@@ -627,11 +680,15 @@ impl Writer {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Upsert statement binds all 33 usage_records columns atomically"
+)]
 fn sync_usage(transaction: &Transaction<'_>, tool: &str, rows: &[UsageRow]) -> Result<bool> {
     static UPSERT: LazyLock<String> = LazyLock::new(|| {
         let fields = concat!(
             "time,day,workspace_key,workspace_name,model,model_display,model_resolved,rate_key,",
-            "i,o,cr,cc,cs,cl,req,session,native_id,device,model_provider,reasoning_effort,latency_ms,",
+            "i,o,cr,cc,cs,cl,req,session,native_id,device,tool_instance,model_provider,reasoning_effort,latency_ms,",
             "first_token_ms,duration_ms,ttft_approx,credits,est_req,cost_estimated,latency_approx",
             ",session_scope,session_id",
         );
@@ -666,6 +723,17 @@ fn sync_usage(transaction: &Transaction<'_>, tool: &str, rows: &[UsageRow]) -> R
         let tokens = record.tokens;
         let metadata = &record.metadata;
         let device = metadata.device.as_deref().unwrap_or("local");
+        let tool_instance = metadata
+            .tool_instance
+            .as_deref()
+            .filter(|s| dm_core::is_valid_kettu_slug(s))
+            .or_else(|| {
+                session_key
+                    .as_ref()
+                    .and_then(|sk| std::str::from_utf8(&sk.scope).ok())
+                    .and_then(dm_core::kettu_slug_from_path)
+            })
+            .unwrap_or("");
         let previous = existing.remove(key.as_slice());
         let affected = upsert.execute(params![
             tool,
@@ -688,6 +756,7 @@ fn sync_usage(transaction: &Transaction<'_>, tool: &str, rows: &[UsageRow]) -> R
             record.session,
             record.native_id,
             device,
+            tool_instance,
             metadata.model_provider,
             metadata.reasoning_effort,
             metadata.latency_ms,
@@ -758,6 +827,84 @@ fn existing_usage_days(
         }
     }
     Ok((existing, stale_ids, dirty_days))
+}
+
+fn backfill_tool_instances(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    if tx.table_exists(None, "source_files")? {
+        let mut updates = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT file_id, path FROM source_files")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let file_id: i64 = row.get(0)?;
+                let raw_path: Vec<u8> = row.get(1)?;
+                if let Ok(path_str) = std::str::from_utf8(&raw_path)
+                    && let Some(slug) = dm_core::kettu_slug_from_path(path_str)
+                {
+                    updates.push((file_id, slug.to_owned()));
+                }
+            }
+        }
+        let mut upd = tx.prepare_cached(
+            "UPDATE usage_records SET tool_instance = ?1 WHERE source_file_id = ?2 AND tool_instance = ''",
+        )?;
+        for (file_id, slug) in updates {
+            upd.execute(params![slug, file_id])?;
+        }
+    }
+    {
+        let mut scopes = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT session_scope FROM usage_records
+                 WHERE tool_instance = '' AND session_scope IS NOT NULL",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let raw: Vec<u8> = row.get(0)?;
+                let slug = std::str::from_utf8(&raw)
+                    .ok()
+                    .and_then(dm_core::kettu_slug_from_path)
+                    .map(str::to_owned);
+                if let Some(slug) = slug {
+                    scopes.push((raw, slug));
+                }
+            }
+        }
+        let mut upd = tx.prepare_cached(
+            "UPDATE usage_records SET tool_instance = ?1
+             WHERE session_scope = ?2 AND tool_instance = ''",
+        )?;
+        for (raw, slug) in scopes {
+            upd.execute(params![slug, raw])?;
+        }
+    }
+    if tx.table_exists(None, "session_index")? {
+        let mut scopes = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT DISTINCT scope FROM session_index")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let raw: Vec<u8> = row.get(0)?;
+                let slug = std::str::from_utf8(&raw)
+                    .ok()
+                    .and_then(dm_core::kettu_slug_from_path)
+                    .map(str::to_owned);
+                if let Some(slug) = slug {
+                    scopes.push((raw, slug));
+                }
+            }
+        }
+        let mut upd = tx.prepare_cached(
+            "UPDATE session_index SET tool_instance = ?1 WHERE scope = ?2 AND tool_instance = ''",
+        )?;
+        for (raw, slug) in scopes {
+            upd.execute(params![slug, raw])?;
+        }
+    }
+    tx.execute("DELETE FROM usage_daily_rollups", [])?;
+    tx.execute(insert_rollups_sql!(""), [])?;
+    Ok(())
 }
 
 fn refresh_rollups(
@@ -898,6 +1045,7 @@ impl Reader {
                 )?,
             has_credits: names.contains("credits"),
             has_device: names.contains("device"),
+            has_tool_instance: names.contains("tool_instance"),
             has_session_identity: names.contains("session_id") && names.contains("session_scope"),
             has_rollups,
             has_rollup_speed: has_rollups && has_rollup_speed(connection)?,
@@ -1013,8 +1161,12 @@ impl Reader {
         pricer: &mut Pricer<'_>,
         target: &mut UsageTarget<'_>,
     ) -> Result<()> {
-        let (day_clause, day_values) =
-            filter.sql_without_time("model_resolved", self.has_device, self.has_session_identity);
+        let (day_clause, day_values) = filter.sql_without_time(
+            "model_resolved",
+            self.has_device,
+            self.has_session_identity,
+            self.has_tool_instance,
+        );
         let speed_cols = if self.has_rollup_speed {
             "speed_output, speed_duration_ms"
         } else {
@@ -1024,6 +1176,11 @@ impl Reader {
             "ttft_sum_ms, ttft_count, ttft_approx_count"
         } else {
             "0, 0, 0"
+        };
+        let tool_instance_col = if self.has_tool_instance {
+            "COALESCE(tool_instance, '')"
+        } else {
+            "''"
         };
         // For millisecond bounds [from, to), any day that has a rollup bucket
         // crossing a boundary falls back to usage_records; completely contained
@@ -1072,7 +1229,7 @@ impl Reader {
             let mut select = snapshot.prepare(&format!(
                 "SELECT tool, min_time, day, model, model_display, model_resolved, workspace_key,
                         workspace_name, NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, credits,
-                        device, {speed_cols}, {ttft_cols}
+                        device, {speed_cols}, {ttft_cols}, {tool_instance_col}
                  FROM usage_daily_rollups {clause}
                  ORDER BY tool, day, model, model_display, model_resolved, workspace_key,
                           workspace_name, rate_key, anomaly_row_id, has_credits"
@@ -1096,8 +1253,12 @@ impl Reader {
         pricer: &mut Pricer<'_>,
         target: &mut UsageTarget<'_>,
     ) -> Result<()> {
-        let (mut clause, mut values) =
-            filter.sql("model_resolved", self.has_device, self.has_session_identity);
+        let (mut clause, mut values) = filter.sql(
+            "model_resolved",
+            self.has_device,
+            self.has_session_identity,
+            self.has_tool_instance,
+        );
         if let Some(days) = only_days {
             let placeholders = vec!["?"; days.len()].join(",");
             let _ = write!(clause, " AND day IN ({placeholders})");
@@ -1108,13 +1269,19 @@ impl Reader {
         } else {
             ("0.0", usage_group!())
         };
-        let (device_expr, group) = if self.has_device {
+        let (device_expr, mut group) = if self.has_device {
             (
                 "COALESCE(device, 'local')",
                 format!("{base_group}, COALESCE(device, 'local')"),
             )
         } else {
             ("'local'", base_group.to_owned())
+        };
+        let tool_instance_expr = if self.has_tool_instance {
+            group.push_str(", COALESCE(tool_instance, '')");
+            "COALESCE(tool_instance, '')"
+        } else {
+            "''"
         };
         let (speed_out_expr, speed_dur_expr) = if self.has_timing {
             (speed_output_sum_sql!(), speed_duration_sum_sql!())
@@ -1137,7 +1304,7 @@ impl Reader {
             "SELECT tool, MIN(time), day, model, model_display, model_resolved, workspace_key,
                     workspace_name, NULL, NULL, SUM(i), SUM(o), SUM(cr), SUM(cc),
                     SUM(cs), SUM(cl), SUM(req), rate_key, {credits}, {device_expr},
-                    {speed_out_expr}, {speed_dur_expr}, {ttft_cols}
+                    {speed_out_expr}, {speed_dur_expr}, {ttft_cols}, {tool_instance_expr}
              FROM usage_records {clause}
              GROUP BY {group}
              ORDER BY {group}"
@@ -1156,33 +1323,47 @@ impl Reader {
     /// # Errors
     ///
     /// Returns a SQLite error if `usage_records` cannot be queried.
-    pub fn session_counts_for_filter(&self, filter: &Filter) -> Result<BTreeMap<Tool, u64>> {
+    pub fn session_counts_for_filter(&self, filter: &Filter) -> Result<BTreeMap<String, u64>> {
         if filter.empty {
             return Ok(BTreeMap::new());
         }
         let connection = self.connection()?;
-        let (clause, values) =
-            filter.sql("model_resolved", self.has_device, self.has_session_identity);
+        let (clause, values) = filter.sql(
+            "model_resolved",
+            self.has_device,
+            self.has_session_identity,
+            self.has_tool_instance,
+        );
         let session_expr = if self.has_session_identity {
             "COALESCE(NULLIF(session_id, ''), NULLIF(session, ''))"
         } else {
             "NULLIF(session, '')"
         };
+        let instance_expr = if self.has_tool_instance {
+            "COALESCE(tool_instance, '')"
+        } else {
+            "''"
+        };
         let mut stmt = connection.prepare_cached(&format!(
-            "SELECT tool, COUNT(DISTINCT {session_expr})
+            "SELECT tool, {instance_expr}, COUNT(DISTINCT {session_expr})
              FROM usage_records {clause}
                AND {session_expr} IS NOT NULL
-             GROUP BY tool"
+             GROUP BY tool, {instance_expr}"
         ))?;
         let mut rows = stmt.query(params_from_iter(values))?;
         let mut counts = BTreeMap::new();
         while let Some(row) = rows.next()? {
             let tool_id: String = row.get(0)?;
-            let count: i64 = row.get(1)?;
+            let instance: String = row.get(1)?;
+            let count: i64 = row.get(2)?;
             let n = u64::try_from(count.max(0)).unwrap_or(0);
             if n > 0 {
                 if let Some(tool) = Tool::from_id(&tool_id) {
-                    counts.insert(tool, n);
+                    let key = dm_core::format_tool_key(
+                        tool,
+                        (!instance.is_empty()).then_some(instance.as_str()),
+                    );
+                    counts.insert(key, n);
                 }
             }
         }
@@ -1192,7 +1373,7 @@ impl Reader {
     /// # Errors
     ///
     /// Returns a SQLite error if `session_index` cannot be queried.
-    pub fn session_counts(&self) -> Result<BTreeMap<Tool, u64>> {
+    pub fn session_counts(&self) -> Result<BTreeMap<String, u64>> {
         self.session_counts_excluding(&[])
     }
 
@@ -1203,12 +1384,13 @@ impl Reader {
     pub fn session_counts_excluding(
         &self,
         excluded_distros: &[String],
-    ) -> Result<BTreeMap<Tool, u64>> {
+    ) -> Result<BTreeMap<String, u64>> {
         let connection = self.connection()?;
         if !connection.table_exists(None, "session_index")? {
             return Ok(BTreeMap::new());
         }
         let table = sessions::session_table(&connection)?;
+        let has_inst = sessions::has_tool_instance_column(&connection);
         let (clause, bound) = sessions::build_session_where(
             &SessionListFilter {
                 excluded_distros,
@@ -1217,17 +1399,28 @@ impl Reader {
             table,
             false,
             false,
+            has_inst,
         );
+        let inst_expr = if has_inst {
+            "COALESCE(s.tool_instance, '')"
+        } else {
+            "''"
+        };
         let mut stmt = connection.prepare(&format!(
-            "SELECT s.tool, COUNT(*) FROM {table} s{clause} GROUP BY s.tool"
+            "SELECT s.tool, {inst_expr}, COUNT(*) FROM {table} s{clause} GROUP BY s.tool, {inst_expr}"
         ))?;
         let mut rows = stmt.query(params_from_iter(bound))?;
         let mut counts = BTreeMap::new();
         while let Some(row) = rows.next()? {
             let tool_id: String = row.get(0)?;
-            let count: i64 = row.get(1)?;
+            let instance: String = row.get(1)?;
+            let count: i64 = row.get(2)?;
             if let Some(tool) = Tool::from_id(&tool_id) {
-                counts.insert(tool, u64::try_from(count.max(0)).unwrap_or(0));
+                let key = dm_core::format_tool_key(
+                    tool,
+                    (!instance.is_empty()).then_some(instance.as_str()),
+                );
+                counts.insert(key, u64::try_from(count.max(0)).unwrap_or(0));
             }
         }
         Ok(counts)
@@ -1250,17 +1443,26 @@ impl Reader {
             return Ok(Vec::new());
         }
         let connection = self.connection()?;
-        let (clause, values) =
-            filter.sql("model_resolved", self.has_device, self.has_session_identity);
+        let (clause, values) = filter.sql(
+            "model_resolved",
+            self.has_device,
+            self.has_session_identity,
+            self.has_tool_instance,
+        );
         let credits = if self.has_credits { "credits" } else { "0.0" };
         let timing = if self.has_timing {
             "latency_ms, first_token_ms, duration_ms, est_req"
         } else {
             "NULL, NULL, NULL, 0"
         };
+        let tool_instance = if self.has_tool_instance {
+            "COALESCE(tool_instance, '')"
+        } else {
+            "''"
+        };
         let mut select = connection.prepare_cached(&format!(
             "SELECT tool, time, '', model, model_display, model_resolved, '',
-                    '', NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, {credits}, {timing}
+                    '', NULL, NULL, i, o, cr, cc, cs, cl, req, rate_key, {credits}, {timing}, {tool_instance}
              FROM usage_records {clause}"
         ))?;
         let mut rows = select.query(params_from_iter(values))?;
@@ -1273,6 +1475,11 @@ impl Reader {
             rec.metadata.first_token_ms = row.get(20)?;
             rec.metadata.duration_ms = row.get(21)?;
             rec.metadata.estimated_requests = row.get(22)?;
+            let instance: String = row.get(23)?;
+            if !instance.is_empty() {
+                rec.metadata.tool_instance = Some(instance);
+            }
+            let tool_key = rec.tool_key();
             let quote = pricer.quote(&rec);
             let speed = dm_core::speed_contribution(
                 rec.tokens.output,
@@ -1287,6 +1494,7 @@ impl Reader {
             points.push(TimedPoint {
                 time: rec.time,
                 tool: rec.tool,
+                tool_key,
                 model: rec.model_resolved,
                 model_display: rec.model_display,
                 tokens: rec.tokens.total(),
@@ -1317,8 +1525,12 @@ impl Reader {
             return Ok(Vec::new());
         }
         let connection = self.connection()?;
-        let (mut clause, mut values) =
-            filter.sql("model_resolved", self.has_device, self.has_session_identity);
+        let (mut clause, mut values) = filter.sql(
+            "model_resolved",
+            self.has_device,
+            self.has_session_identity,
+            self.has_tool_instance,
+        );
         if let Some(day) = min_day {
             if clause.is_empty() {
                 clause.push_str(" WHERE day >= ?");
@@ -1332,8 +1544,13 @@ impl Reader {
         } else {
             "NULL, NULL, NULL, 0"
         };
+        let tool_instance = if self.has_tool_instance {
+            "COALESCE(tool_instance, '')"
+        } else {
+            "''"
+        };
         let mut select = connection.prepare_cached(&format!(
-            "SELECT tool, time, day, model_resolved, i, o, cr, cc, req, {timing}
+            "SELECT tool, time, day, model_resolved, i, o, cr, cc, req, {timing}, {tool_instance}
              FROM usage_records {clause}"
         ))?;
         let mut rows = select.query(params_from_iter(values))?;
@@ -1354,12 +1571,16 @@ impl Reader {
             let first_token_ms: Option<i64> = row.get(10)?;
             let duration_ms: Option<i64> = row.get(11)?;
             let est_req: i64 = row.get(12)?;
+            let instance: String = row.get(13)?;
+            let tool_key =
+                dm_core::format_tool_key(tool, (!instance.is_empty()).then_some(instance.as_str()));
             let speed =
                 dm_core::speed_contribution(output, duration_ms, latency_ms, first_token_ms);
             let ttft_ms = dm_core::ttft_contribution(first_token_ms, req, est_req, false)
                 .map(|(ms, _, _)| ms);
             out.push(PerfSample {
                 tool,
+                tool_key,
                 time,
                 day,
                 model,
@@ -1389,8 +1610,12 @@ impl Reader {
             return Ok(());
         }
         let connection = self.connection()?;
-        let (clause, values) =
-            filter.sql("model_resolved", self.has_device, self.has_session_identity);
+        let (clause, values) = filter.sql(
+            "model_resolved",
+            self.has_device,
+            self.has_session_identity,
+            self.has_tool_instance,
+        );
         let credits = if self.has_credits { "credits" } else { "0.0" };
         // Pricing only needs the resolved model, timing and token fields. Borrow
         // the day directly from SQLite rather than allocating it per request.
@@ -1462,8 +1687,12 @@ impl Reader {
     ) -> Result<Page> {
         let mut connection = self.connection()?;
         let snapshot = connection.transaction()?;
-        let (mut clause, mut values) =
-            filter.sql("model_resolved", self.has_device, self.has_session_identity);
+        let (mut clause, mut values) = filter.sql(
+            "model_resolved",
+            self.has_device,
+            self.has_session_identity,
+            self.has_tool_instance,
+        );
         let count_clause_len = clause.len();
         let count_params_len = values.len();
         let offset = match position {
@@ -1548,6 +1777,10 @@ impl Reader {
     /// # Errors
     ///
     /// Returns a SQLite error if the database cannot be queried.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Routes Kettu sandbox event filtering to per-file counts while keeping base-tool fast path"
+    )]
     pub fn event_counts(&self, filter: &Filter) -> Result<Vec<(String, i64)>> {
         if filter.empty {
             return Ok(Vec::new());
@@ -1561,17 +1794,118 @@ impl Reader {
         if !connection.table_exists(None, "event_counts")? {
             return Ok(Vec::new());
         }
+        let selected_keys: BTreeSet<String> = filter
+            .tool
+            .iter()
+            .filter_map(|raw| dm_core::ToolKey::parse(raw).map(|k| k.as_wire()))
+            .collect();
+        if !filter.tool.is_empty() && selected_keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let excluded_local_keys: BTreeSet<String> = filter
+            .excluded_device_tools
+            .iter()
+            .filter(|(dev, _)| dev == "local")
+            .filter_map(|(_, raw)| dm_core::ToolKey::parse(raw).map(|k| k.as_wire()))
+            .collect();
+        let has_sandbox_filter = selected_keys
+            .iter()
+            .chain(excluded_local_keys.iter())
+            .any(|k| k.contains(dm_core::KETTU_TOOL_SEPARATOR));
+        let has_file_events = connection.table_exists(None, "file_event_counts")?
+            && connection.table_exists(None, "source_files")?
+            && connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM file_event_counts LIMIT 1)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?;
+        let use_file_events = has_file_events
+            && (has_sandbox_filter
+                || connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM source_files
+                     WHERE instr(lower(CAST(path AS TEXT)), '.kettu') > 0 LIMIT 1)",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?);
+        if use_file_events {
+            let mut clauses: Vec<String> = Vec::new();
+            let mut values: Vec<Value> = Vec::new();
+            if !selected_keys.is_empty() {
+                let base_tools: BTreeSet<&str> = selected_keys
+                    .iter()
+                    .filter_map(|raw| dm_core::base_tool_from_key(raw).map(Tool::id))
+                    .collect();
+                let placeholders = vec!["?"; base_tools.len()].join(",");
+                clauses.push(format!("s.tool IN ({placeholders})"));
+                values.extend(base_tools.into_iter().map(|id| Value::from(id.to_owned())));
+            }
+            if let Some(start) = &filter.start {
+                clauses.push("f.day >= ?".to_owned());
+                values.push(Value::from(start.clone()));
+            }
+            if let Some(end) = &filter.end {
+                clauses.push("f.day <= ?".to_owned());
+                values.push(Value::from(end.clone()));
+            }
+            let where_sql = if clauses.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", clauses.join(" AND "))
+            };
+            let sql = format!(
+                "SELECT s.tool, s.path, f.name, SUM(f.count)
+                 FROM file_event_counts f
+                 JOIN source_files s ON s.file_id = f.source_file_id{where_sql}
+                 GROUP BY s.tool, s.path, f.name"
+            );
+            let mut stmt = connection.prepare(&sql)?;
+            let mut totals: BTreeMap<String, i64> = BTreeMap::new();
+            let mut rows = stmt.query(params_from_iter(values))?;
+            while let Some(row) = rows.next()? {
+                let tool_str: String = row.get(0)?;
+                let Some(base) = Tool::from_id(&tool_str) else {
+                    continue;
+                };
+                let raw_path: Vec<u8> = row.get(1)?;
+                let slug = std::str::from_utf8(&raw_path)
+                    .ok()
+                    .and_then(dm_core::kettu_slug_from_path);
+                let tool_key = dm_core::format_tool_key(base, slug);
+                if !selected_keys.is_empty() && !selected_keys.contains(&tool_key) {
+                    continue;
+                }
+                if selected_keys.is_empty() && excluded_local_keys.contains(&tool_key) {
+                    continue;
+                }
+                let name: String = row.get(2)?;
+                let count: i64 = row.get(3)?;
+                *totals.entry(name).or_default() += count;
+            }
+            let mut ranked: Vec<(String, i64)> = totals.into_iter().collect();
+            ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            ranked.truncate(30);
+            return Ok(ranked);
+        }
+        if has_sandbox_filter {
+            // Do not mix base-tool `event_counts` totals when a specific Kettu sandbox
+            // was requested or hidden and per-file event rows are unavailable.
+            return Ok(Vec::new());
+        }
         let mut clauses: Vec<String> = Vec::new();
         let mut values: Vec<Value> = Vec::new();
-        if !filter.tool.is_empty() {
-            let placeholders = vec!["?"; filter.tool.len()].join(",");
+        if !selected_keys.is_empty() {
+            let base_tools: BTreeSet<&str> = selected_keys
+                .iter()
+                .filter_map(|raw| dm_core::base_tool_from_key(raw).map(Tool::id))
+                .collect();
+            let placeholders = vec!["?"; base_tools.len()].join(",");
             clauses.push(format!("tool IN ({placeholders})"));
-            values.extend(filter.tool.iter().cloned().map(Value::from));
+            values.extend(base_tools.into_iter().map(|id| Value::from(id.to_owned())));
         }
-        for (device, tool) in &filter.excluded_device_tools {
-            if device == "local" {
+        for tool in &excluded_local_keys {
+            if let Some((base, None)) = dm_core::parse_tool_key(tool) {
                 clauses.push("tool != ?".to_owned());
-                values.push(Value::from(tool.clone()));
+                values.push(Value::from(base.id().to_owned()));
             }
         }
         if let Some(start) = &filter.start {
@@ -1726,6 +2060,10 @@ impl UsageTarget<'_> {
         }
         let speed = (row.get(20)?, row.get(21)?);
         let ttft = (row.get(22)?, row.get(23)?, row.get(24)?);
+        let tool_instance: String = row.get(25)?;
+        if !tool_instance.is_empty() {
+            record.metadata.tool_instance = Some(tool_instance);
+        }
         self.add(
             &record,
             &pricer.quote(&record),
@@ -1793,6 +2131,8 @@ fn columns(names: &HashSet<String>) -> String {
     projection.push_str(optional("extra", "NULL"));
     projection.push_str(", ");
     projection.push_str(optional("reasoning_effort", "NULL"));
+    projection.push_str(", ");
+    projection.push_str(optional("tool_instance", "''"));
     projection
 }
 
@@ -1802,8 +2142,10 @@ fn read_metadata(row: &Row<'_>) -> rusqlite::Result<RecordMetadata> {
         .as_deref()
         .and_then(|json| serde_json::from_str(json).ok())
         .unwrap_or_default();
+    let tool_instance: Option<String> = row.get(30)?;
     Ok(RecordMetadata {
         device: row.get(18)?,
+        tool_instance: tool_instance.filter(|s| !s.is_empty()),
         model_provider: row.get(19)?,
         reasoning_effort: row.get(29)?,
         latency_ms: row.get(20)?,
@@ -1892,8 +2234,9 @@ impl Filter {
         resolved_column: &str,
         has_device: bool,
         has_session_identity: bool,
+        has_tool_instance: bool,
     ) -> (String, Vec<Value>) {
-        let (mut clause, mut values) = self.sql_common(resolved_column);
+        let (mut clause, mut values) = self.sql_common(resolved_column, has_tool_instance);
         if has_device {
             if !self.local_device.is_empty() {
                 let placeholders = vec!["?"; self.local_device.len()].join(",");
@@ -1901,9 +2244,13 @@ impl Filter {
                 values.extend(self.local_device.iter().cloned().map(Value::from));
             }
             for (device, tool) in &self.excluded_device_tools {
-                clause.push_str(" AND NOT (COALESCE(device, 'local') = ? AND tool = ?)");
-                values.push(Value::from(device.clone()));
-                values.push(Value::from(tool.clone()));
+                append_excluded_tool_clause(
+                    &mut clause,
+                    &mut values,
+                    Some(device),
+                    tool,
+                    has_tool_instance,
+                );
             }
         } else {
             if !self.local_device.is_empty()
@@ -1913,8 +2260,13 @@ impl Filter {
             }
             for (device, tool) in &self.excluded_device_tools {
                 if device == "local" {
-                    clause.push_str(" AND tool != ?");
-                    values.push(Value::from(tool.clone()));
+                    append_excluded_tool_clause(
+                        &mut clause,
+                        &mut values,
+                        None,
+                        tool,
+                        has_tool_instance,
+                    );
                 }
             }
         }
@@ -1940,17 +2292,16 @@ impl Filter {
     }
 
     fn legacy_sql(&self) -> (String, Vec<Value>) {
-        let (mut clause, mut values) = self.sql_common("pricing_key");
+        let (mut clause, mut values) = self.sql_common("pricing_key", false);
         for (device, tool) in &self.excluded_device_tools {
             if device == "local" {
-                clause.push_str(" AND tool != ?");
-                values.push(Value::from(tool.clone()));
+                append_excluded_tool_clause(&mut clause, &mut values, None, tool, false);
             }
         }
         (clause, values)
     }
 
-    fn sql_common(&self, resolved_column: &str) -> (String, Vec<Value>) {
+    fn sql_common(&self, resolved_column: &str, has_tool_instance: bool) -> (String, Vec<Value>) {
         let placeholders = vec!["?"; Tool::ALL.len()].join(",");
         let mut clause = format!("WHERE tool IN ({placeholders})");
         let mut values: Vec<_> = Tool::ALL
@@ -1960,8 +2311,8 @@ impl Filter {
         if self.empty {
             clause.push_str(" AND 0");
         }
+        append_tool_filter(&mut clause, &mut values, &self.tool, has_tool_instance);
         for (column, choices) in [
-            ("tool", &self.tool),
             ("workspace_key", &self.workspace),
             (resolved_column, &self.resolved),
         ] {
@@ -1998,9 +2349,14 @@ impl Filter {
         resolved_column: &str,
         has_device: bool,
         has_session_identity: bool,
+        has_tool_instance: bool,
     ) -> (String, Vec<Value>) {
-        let (mut clause, mut values) =
-            self.sql_without_time(resolved_column, has_device, has_session_identity);
+        let (mut clause, mut values) = self.sql_without_time(
+            resolved_column,
+            has_device,
+            has_session_identity,
+            has_tool_instance,
+        );
         for (predicate, value) in [
             (" AND time >= ?", self.from.map(Value::from)),
             (" AND time < ?", self.to.map(Value::from)),
@@ -2011,6 +2367,93 @@ impl Filter {
             }
         }
         (clause, values)
+    }
+}
+
+fn append_tool_filter(
+    clause: &mut String,
+    values: &mut Vec<Value>,
+    choices: &[String],
+    has_tool_instance: bool,
+) {
+    if choices.is_empty() {
+        return;
+    }
+    let mut parts = Vec::with_capacity(choices.len());
+    for raw in choices {
+        match dm_core::parse_tool_key(raw) {
+            Some((base, Some(slug))) if has_tool_instance => {
+                parts.push("(tool = ? AND COALESCE(tool_instance, '') = ?)");
+                values.push(Value::from(base.id().to_owned()));
+                values.push(Value::from(slug.to_owned()));
+            }
+            Some((_base, Some(_))) => {
+                parts.push("0");
+            }
+            Some((base, None)) if has_tool_instance => {
+                parts.push("(tool = ? AND COALESCE(tool_instance, '') = '')");
+                values.push(Value::from(base.id().to_owned()));
+            }
+            Some((base, None)) => {
+                parts.push("tool = ?");
+                values.push(Value::from(base.id().to_owned()));
+            }
+            None => {
+                parts.push("0");
+            }
+        }
+    }
+    let _ = write!(clause, " AND ({})", parts.join(" OR "));
+}
+
+fn append_excluded_tool_clause(
+    clause: &mut String,
+    values: &mut Vec<Value>,
+    device: Option<&str>,
+    tool: &str,
+    has_tool_instance: bool,
+) {
+    let Some((base, slug)) = dm_core::parse_tool_key(tool) else {
+        return;
+    };
+    if slug.is_some() && !has_tool_instance {
+        return;
+    }
+    match (device, slug, has_tool_instance) {
+        (Some(dev), Some(slug), true) => {
+            clause.push_str(
+                " AND NOT (COALESCE(device, 'local') = ? AND tool = ? AND COALESCE(tool_instance, '') = ?)",
+            );
+            values.push(Value::from(dev.to_owned()));
+            values.push(Value::from(base.id().to_owned()));
+            values.push(Value::from(slug.to_owned()));
+        }
+        (Some(dev), None, true) => {
+            clause.push_str(
+                " AND NOT (COALESCE(device, 'local') = ? AND tool = ? AND COALESCE(tool_instance, '') = '')",
+            );
+            values.push(Value::from(dev.to_owned()));
+            values.push(Value::from(base.id().to_owned()));
+        }
+        (Some(dev), None, false) => {
+            clause.push_str(" AND NOT (COALESCE(device, 'local') = ? AND tool = ?)");
+            values.push(Value::from(dev.to_owned()));
+            values.push(Value::from(base.id().to_owned()));
+        }
+        (None, Some(slug), true) => {
+            clause.push_str(" AND NOT (tool = ? AND COALESCE(tool_instance, '') = ?)");
+            values.push(Value::from(base.id().to_owned()));
+            values.push(Value::from(slug.to_owned()));
+        }
+        (None, None, true) => {
+            clause.push_str(" AND NOT (tool = ? AND COALESCE(tool_instance, '') = '')");
+            values.push(Value::from(base.id().to_owned()));
+        }
+        (None, None, false) => {
+            clause.push_str(" AND tool != ?");
+            values.push(Value::from(base.id().to_owned()));
+        }
+        (_, Some(_), false) => {}
     }
 }
 
@@ -2123,6 +2566,7 @@ impl PerfBucket {
 #[derive(Debug, Clone)]
 pub struct PerfSample {
     pub tool: Tool,
+    pub tool_key: String,
     pub time: i64,
     pub day: String,
     pub model: String,
@@ -2137,6 +2581,7 @@ pub struct PerfSample {
 pub struct TimedPoint {
     pub time: i64,
     pub tool: Tool,
+    pub tool_key: String,
     pub model: String,
     pub model_display: String,
     pub tokens: i64,
@@ -2279,14 +2724,14 @@ impl Totals {
 pub struct Usage {
     pub totals: Totals,
     pub daily: BTreeMap<String, Totals>,
-    pub tools: BTreeMap<Tool, Totals>,
+    pub tools: BTreeMap<String, Totals>,
     pub models: BTreeMap<String, Totals>,
-    pub model_meta: BTreeMap<String, (String, BTreeSet<Tool>)>,
+    pub model_meta: BTreeMap<String, (String, BTreeSet<String>)>,
     pub workspaces: BTreeMap<String, (String, Totals)>,
-    pub workspace_meta: BTreeMap<String, (BTreeSet<String>, BTreeSet<Tool>)>,
-    pub daily_by_tool: BTreeMap<(String, Tool), (i64, f64)>,
+    pub workspace_meta: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
+    pub daily_by_tool: BTreeMap<(String, String), (i64, f64)>,
     pub daily_by_model: BTreeMap<(String, String), (i64, f64)>,
-    pub daily_perf_by_tool: BTreeMap<(String, Tool), PerfBucket>,
+    pub daily_perf_by_tool: BTreeMap<(String, String), PerfBucket>,
     pub daily_perf_by_model: BTreeMap<(String, String), PerfBucket>,
 }
 
@@ -2320,13 +2765,14 @@ impl Usage {
         speed: Option<(i64, i64)>,
         ttft: Option<(i64, i64, i64)>,
     ) {
+        let tool_key = record.tool_key();
         self.totals.add(record, quote, speed, ttft);
         self.daily
             .entry(record.day.clone())
             .or_default()
             .add(record, quote, speed, ttft);
         self.tools
-            .entry(record.tool)
+            .entry(tool_key.clone())
             .or_default()
             .add(record, quote, speed, ttft);
         self.models
@@ -2337,19 +2783,19 @@ impl Usage {
             .model_meta
             .entry(record.model_resolved.clone())
             .or_insert_with(|| (record.model_display.clone(), BTreeSet::new()));
-        meta.1.insert(record.tool);
+        meta.1.insert(tool_key.clone());
         let tokens_total = record.tokens.total();
         let input_total = record.tokens.input_other
             + record.tokens.input_cache_read
             + record.tokens.input_cache_creation;
         let tool_cell = self
             .daily_by_tool
-            .entry((record.day.clone(), record.tool))
+            .entry((record.day.clone(), tool_key.clone()))
             .or_default();
         tool_cell.0 = tool_cell.0.saturating_add(tokens_total);
         tool_cell.1 += quote.cost_cny;
         self.daily_perf_by_tool
-            .entry((record.day.clone(), record.tool))
+            .entry((record.day.clone(), tool_key))
             .or_default()
             .add(speed, ttft, record.tokens.input_cache_read, input_total);
         let model_cell = self
@@ -2402,7 +2848,7 @@ impl Usage {
             .entry(record.workspace_key.clone())
             .or_default();
         meta.0.insert(device.to_owned());
-        meta.1.insert(record.tool);
+        meta.1.insert(record.tool_key());
     }
 }
 

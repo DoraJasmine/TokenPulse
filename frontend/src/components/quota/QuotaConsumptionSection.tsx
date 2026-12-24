@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from "react";
-import { fmtInt, fmtPct } from "../../lib/format";
+import { fmtInt, fmtPct, fmtTokensCompact } from "../../lib/format";
 import type { QuotaConsumptionItem } from "../../lib/quota";
 import {
   type ConsumptionAccountGroup,
@@ -21,6 +21,7 @@ interface QuotaConsumptionSectionProps {
   animate: boolean;
   updating: boolean;
   items: QuotaConsumptionItem[];
+  filteredByTools?: boolean;
   hiddenQuotaCards?: string[];
   onOpenQuota?: () => void;
 }
@@ -29,6 +30,7 @@ export const QuotaConsumptionSection = memo(function QuotaConsumptionSection({
   animate,
   updating,
   items,
+  filteredByTools = false,
   hiddenQuotaCards,
   onOpenQuota,
 }: QuotaConsumptionSectionProps) {
@@ -38,7 +40,30 @@ export const QuotaConsumptionSection = memo(function QuotaConsumptionSection({
     [items, hiddenQuotaCards],
   );
 
-  if (groups.length === 0) return null;
+  if (groups.length === 0) {
+    if (!filteredByTools) return null;
+    return (
+      <section className="space-y-2" aria-label="本区间官方额度消耗">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-baseline gap-2">
+            <h2 className="text-sm font-semibold text-foreground">本区间官方额度消耗</h2>
+            {updating ? (
+              <span role="status" className="t-caption">额度更新中…</span>
+            ) : (
+              <span className="t-caption">
+                当前所选工具在此区间暂无可关联的官方额度账号
+              </span>
+            )}
+          </div>
+          {onOpenQuota ? (
+            <Button size="sm" onClick={onOpenQuota} className="font-medium text-primary">
+              查看完整额度 →
+            </Button>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
 
   const idleGroups = groups.filter((g) => !g.hasActivity);
   const visibleGroups = showIdle || activeGroups.length === 0 ? groups : activeGroups;
@@ -54,6 +79,9 @@ export const QuotaConsumptionSection = memo(function QuotaConsumptionSection({
           <span className="t-caption num">
             {fmtInt(activeGroups.length)} 个活跃账号 · {fmtInt(groups.length - activeGroups.length)} 个无消耗
           </span>
+          {filteredByTools ? (
+            <span className="t-caption">已按所选工具关联筛选 · 展示账号总消耗</span>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           {idleCount > 0 && (showIdle || !showIdleTile) ? (
@@ -76,6 +104,7 @@ export const QuotaConsumptionSection = memo(function QuotaConsumptionSection({
       <QuotaConsumptionGrid
         animate={animate}
         groups={visibleGroups}
+        filteredByTools={filteredByTools}
         scaleByFamily={scaleByFamily}
         idleTile={
           showIdleTile ? (
@@ -94,6 +123,7 @@ export const QuotaConsumptionSection = memo(function QuotaConsumptionSection({
 interface QuotaConsumptionGridProps {
   animate: boolean;
   groups: ConsumptionAccountGroup[];
+  filteredByTools?: boolean;
   scaleByFamily: ReturnType<typeof groupQuotaConsumption>["scaleByFamily"];
   idleTile?: React.ReactNode;
 }
@@ -174,6 +204,7 @@ function ConsumptionMeter({ delta, scaleMax, label, animate }: {
 export function QuotaConsumptionGrid({
   animate,
   groups,
+  filteredByTools = false,
   scaleByFamily,
   idleTile,
 }: QuotaConsumptionGridProps) {
@@ -196,6 +227,16 @@ export function QuotaConsumptionGrid({
           status: hoverWindowStatus(item),
           scaleMax: scaleByFamily[windowScaleFamily(item.window)],
         }));
+        const hoverWindows = [
+          ...windows,
+          ...group.secondaryWindows.map((item) => ({
+            item,
+            fullLabel: formatConsumptionWindowLabel(item.tool, item.window),
+            val: consumptionValue(item),
+            status: hoverWindowStatus(item),
+            scaleMax: scaleByFamily[windowScaleFamily(item.window)],
+          })),
+        ];
 
         return (
           <HoverCard
@@ -217,7 +258,7 @@ export function QuotaConsumptionGrid({
                       <dd className="break-all text-right">{devices}</dd>
                     </>
                   ) : null}
-                  {windows.map(({ item, fullLabel, val, status, scaleMax }) => (
+                  {hoverWindows.map(({ item, fullLabel, val, status, scaleMax }) => (
                     <div key={item.window} className="contents">
                       <dt className="text-muted-foreground">{fullLabel}</dt>
                       <dd className="text-right">
@@ -232,6 +273,38 @@ export function QuotaConsumptionGrid({
                     </div>
                   ))}
                 </dl>
+                {group.contributingTools.length > 0 ? (
+                  <div className="space-y-1 border-t border-border/50 pt-2">
+                    <div className="text-[10.5px] font-medium text-muted-foreground">
+                      本区间用量来源
+                    </div>
+                    <div className="space-y-1">
+                      {group.contributingTools.map((entry) => (
+                        <div
+                          key={entry.tool}
+                          className="flex items-center justify-between gap-3"
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <ProviderMark tool={entry.tool} label={entry.label} size={13} />
+                            <span className="truncate text-foreground">{entry.label}</span>
+                          </span>
+                          <span className="num shrink-0 text-right text-muted-foreground">
+                            <span className="font-medium text-foreground">
+                              {fmtPct(entry.share)}
+                            </span>
+                            {" · "}
+                            {fmtTokensCompact(entry.tokens)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    {filteredByTools ? (
+                      <p className="pt-0.5 text-[10.5px] text-muted-foreground">
+                        官方额度百分比为账号总消耗，按工具拆分展示本区间用量占比。
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             }
             trigger={
@@ -281,6 +354,20 @@ export function QuotaConsumptionGrid({
                     </div>
                   ))}
                 </div>
+                {filteredByTools &&
+                group.selectedUsageShare != null &&
+                (group.selectedUsageTokens ?? 0) > 0 ? (
+                  <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/50 pt-2 text-[11px] text-muted-foreground">
+                    <span className="truncate">所选工具用量占比</span>
+                    <span className="num shrink-0 whitespace-nowrap">
+                      <span className="font-medium text-foreground">
+                        {fmtPct(group.selectedUsageShare)}
+                      </span>
+                      {" · "}
+                      {fmtTokensCompact(group.selectedUsageTokens)}
+                    </span>
+                  </div>
+                ) : null}
               </div>
             }
           />

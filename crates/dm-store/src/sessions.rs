@@ -45,19 +45,36 @@ CREATE VIEW IF NOT EXISTS visible_sessions AS
 
 const UPSERT: &str = "INSERT INTO session_index
     (tool,scope,session_id,workspace_key,workspace_name,title,created_at,updated_at,archived,
-     parent_session_id,session_origin,thread_source)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+     parent_session_id,session_origin,thread_source,tool_instance)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(tool,scope,session_id) DO UPDATE SET
         (workspace_key,workspace_name,title,created_at,updated_at,archived,
-         parent_session_id,session_origin,thread_source) =
+         parent_session_id,session_origin,thread_source,tool_instance) =
         (excluded.workspace_key,excluded.workspace_name,excluded.title,excluded.created_at,
          excluded.updated_at,excluded.archived,excluded.parent_session_id,
-         excluded.session_origin,excluded.thread_source)
+         excluded.session_origin,excluded.thread_source,excluded.tool_instance)
     WHERE (workspace_key,workspace_name,title,created_at,updated_at,archived,
-           parent_session_id,session_origin,thread_source) IS NOT
+           parent_session_id,session_origin,thread_source,tool_instance) IS NOT
         (excluded.workspace_key,excluded.workspace_name,excluded.title,excluded.created_at,
          excluded.updated_at,excluded.archived,excluded.parent_session_id,
-         excluded.session_origin,excluded.thread_source)";
+         excluded.session_origin,excluded.thread_source,excluded.tool_instance)";
+
+fn scope_tool_instance(scope: &[u8]) -> &str {
+    std::str::from_utf8(scope)
+        .ok()
+        .and_then(dm_core::kettu_slug_from_path)
+        .unwrap_or("")
+}
+
+pub(super) fn has_tool_instance_column(connection: &rusqlite::Connection) -> bool {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_index') WHERE name = 'tool_instance')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap_or(false)
+}
 
 pub(super) const MIGRATION: &str = "
 ALTER TABLE usage_records ADD COLUMN session_scope BLOB;
@@ -100,6 +117,7 @@ pub enum SessionHierarchyFilter {
 pub struct SessionListFilter<'a> {
     pub tool: Option<Tool>,
     pub tools: &'a [Tool],
+    pub tool_keys: &'a [String],
     pub excluded_distros: &'a [String],
     pub workspace: Option<&'a str>,
     pub parent_session_id: Option<&'a str>,
@@ -114,6 +132,9 @@ pub struct SessionListFilter<'a> {
 
 impl SessionListFilter<'_> {
     fn includes_tool(&self, id: &str) -> bool {
+        if !self.tool_keys.is_empty() {
+            return self.tool_keys.iter().any(|key| key == id);
+        }
         if self.tools.is_empty() {
             self.tool.is_none_or(|tool| tool.id() == id)
         } else {
@@ -126,6 +147,7 @@ impl SessionListFilter<'_> {
 #[derive(Debug)]
 pub struct SessionListItem {
     pub tool: Tool,
+    pub tool_key: String,
     pub session: IndexedSession,
     pub tokens: Tokens,
     pub requests: i64,
@@ -176,6 +198,7 @@ pub(super) fn sync(tx: &Transaction<'_>, tool: &str, sessions: &[IndexedSession]
                 row.relation.parent_session_id,
                 row.relation.session_origin,
                 row.relation.thread_source,
+                scope_tool_instance(&row.key.scope),
             ])?;
         }
     }
@@ -273,6 +296,7 @@ pub(super) fn merge_dirty(
                 merged.relation.parent_session_id,
                 merged.relation.session_origin,
                 merged.relation.thread_source,
+                scope_tool_instance(&merged.key.scope),
             ])?;
         } else {
             delete.execute(params![tool, scope, session_id])?;
@@ -405,13 +429,20 @@ impl Reader {
             });
         }
         let table = session_table(&connection)?;
+        let has_inst = has_tool_instance_column(&connection);
         let has_links = connection.table_exists(None, "session_links")?
             && connection.query_row("SELECT EXISTS(SELECT 1 FROM session_links)", [], |row| {
                 row.get::<_, bool>(0)
             })?;
         let has_link_archived = has_links && host_links::has_archived_column(&connection);
-        let mut tool_counts =
-            query_tool_counts(&connection, filter, table, has_links, has_link_archived)?;
+        let mut tool_counts = query_tool_counts(
+            &connection,
+            filter,
+            table,
+            has_links,
+            has_link_archived,
+            has_inst,
+        )?;
         // The facets already apply every predicate except tool selection.
         let native_total: usize = tool_counts
             .iter()
@@ -420,7 +451,13 @@ impl Reader {
             .sum();
 
         let (host_only_items, host_counts) = if has_links {
-            host_links::load_host_only_items(&connection, filter, table, has_link_archived)?
+            host_links::load_host_only_items(
+                &connection,
+                filter,
+                table,
+                has_link_archived,
+                has_inst,
+            )?
         } else {
             (Vec::new(), BTreeMap::new())
         };
@@ -442,13 +479,14 @@ impl Reader {
         let skip = filter.offset - native_offset;
         let mut items = if native_offset < native_total {
             let (where_sql, bound) =
-                build_session_where(filter, table, has_links, has_link_archived);
+                build_session_where(filter, table, has_links, has_link_archived, has_inst);
             query_native_session_page(
                 &connection,
                 filter,
                 &where_sql,
                 &bound,
                 table,
+                has_inst,
                 skip.saturating_add(limit),
                 native_offset,
             )?
@@ -497,12 +535,17 @@ impl Reader {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal session page query helper"
+)]
 fn query_native_session_page(
     connection: &rusqlite::Connection,
     filter: &SessionListFilter<'_>,
     where_sql: &str,
     bound: &[Value],
     table: &str,
+    has_tool_instance: bool,
     limit: usize,
     offset: usize,
 ) -> Result<Vec<SessionListItem>> {
@@ -510,17 +553,34 @@ fn query_native_session_page(
         Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)),
         Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)),
     ];
-    let page_sql = session_page_sql(filter, where_sql, table);
+    let page_sql = session_page_sql(filter, where_sql, table, has_tool_instance);
     let mut stmt = connection.prepare_cached(&page_sql)?;
     let items: Vec<SessionListItem> = stmt
         .query_map(params_from_iter(bound.iter().chain(&pagination)), |row| {
             let tool_id: String = row.get(0)?;
             let tool = Tool::from_id(&tool_id).unwrap_or(Tool::Codex);
+            let scope: Vec<u8> = row.get(1)?;
+            let instance: String = row.get(12)?;
+            let tool_key = if has_tool_instance {
+                dm_core::format_tool_key(
+                    tool,
+                    if instance.is_empty() {
+                        std::str::from_utf8(&scope)
+                            .ok()
+                            .and_then(dm_core::kettu_slug_from_path)
+                    } else {
+                        Some(instance.as_str())
+                    },
+                )
+            } else {
+                tool.id().to_owned()
+            };
             Ok(SessionListItem {
                 tool,
+                tool_key,
                 session: IndexedSession {
                     key: SessionKey {
-                        scope: row.get(1)?,
+                        scope,
                         id: row.get(2)?,
                     },
                     workspace: Workspace {
@@ -535,10 +595,10 @@ fn query_native_session_page(
                 },
                 tokens: if filter.sort_by == Some("tokens") {
                     Tokens {
-                        input_other: row.get(12)?,
-                        output: row.get(13)?,
-                        input_cache_read: row.get(14)?,
-                        input_cache_creation: row.get(15)?,
+                        input_other: row.get(13)?,
+                        output: row.get(14)?,
+                        input_cache_read: row.get(15)?,
+                        input_cache_creation: row.get(16)?,
                     }
                 } else {
                     Tokens::default()
@@ -584,7 +644,12 @@ fn sort_session_items(items: &mut [SessionListItem], sort_by: Option<&str>, orde
     });
 }
 
-fn session_page_sql(filter: &SessionListFilter<'_>, where_sql: &str, table: &str) -> String {
+fn session_page_sql(
+    filter: &SessionListFilter<'_>,
+    where_sql: &str,
+    table: &str,
+    has_tool_instance: bool,
+) -> String {
     let direction = if filter.order.is_some_and(|o| o.eq_ignore_ascii_case("asc")) {
         "ASC"
     } else {
@@ -598,9 +663,16 @@ fn session_page_sql(filter: &SessionListFilter<'_>, where_sql: &str, table: &str
         _ => "COALESCE(s.updated_at,s.created_at,0)",
     };
     let order = format!("ORDER BY {sort} {direction},s.tool,s.session_id,s.scope");
-    let fields = "s.tool,s.scope,s.session_id,s.workspace_key,s.workspace_name,s.title,
+    let inst_col = if has_tool_instance {
+        "COALESCE(s.tool_instance,'')"
+    } else {
+        "''"
+    };
+    let fields = format!(
+        "s.tool,s.scope,s.session_id,s.workspace_key,s.workspace_name,s.title,
                   s.created_at,s.updated_at,s.archived,
-                  s.parent_session_id,s.session_origin,s.thread_source";
+                  s.parent_session_id,s.session_origin,s.thread_source,{inst_col}"
+    );
     if filter.sort_by == Some("tokens") {
         return format!(
             "SELECT {fields}, COALESCE(SUM(u.i),0),COALESCE(SUM(u.o),0),
@@ -621,10 +693,12 @@ fn query_tool_counts(
     table: &str,
     has_links: bool,
     has_link_archived: bool,
+    has_tool_instance: bool,
 ) -> Result<BTreeMap<String, usize>> {
     let count_filter = SessionListFilter {
         tool: None,
         tools: &[],
+        tool_keys: &[],
         excluded_distros: filter.excluded_distros,
         workspace: filter.workspace,
         parent_session_id: filter.parent_session_id,
@@ -636,17 +710,38 @@ fn query_tool_counts(
         limit: 0,
         offset: 0,
     };
-    let (tc_where, tc_bound) =
-        build_session_where(&count_filter, table, has_links, has_link_archived);
-    let tc_sql = format!("SELECT s.tool, COUNT(*) FROM {table} s{tc_where} GROUP BY s.tool");
+    let (tc_where, tc_bound) = build_session_where(
+        &count_filter,
+        table,
+        has_links,
+        has_link_archived,
+        has_tool_instance,
+    );
+    let inst_expr = if has_tool_instance {
+        "COALESCE(s.tool_instance, '')"
+    } else {
+        "''"
+    };
+    let tc_sql = format!(
+        "SELECT s.tool, {inst_expr}, COUNT(*) FROM {table} s{tc_where} GROUP BY s.tool, {inst_expr}"
+    );
     let mut tc_stmt = connection.prepare_cached(&tc_sql)?;
     let tc_rows = tc_stmt.query_map(params_from_iter(&tc_bound), |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
     })?;
     let mut tool_counts = BTreeMap::new();
-    for pair in tc_rows {
-        let (t, c) = pair?;
-        tool_counts.insert(t, usize::try_from(c.max(0)).unwrap_or(0));
+    for entry in tc_rows {
+        let (t, inst, c) = entry?;
+        let key = if let Some(base) = Tool::from_id(&t) {
+            dm_core::format_tool_key(base, (!inst.is_empty()).then_some(inst.as_str()))
+        } else {
+            t
+        };
+        *tool_counts.entry(key).or_default() += usize::try_from(c.max(0)).unwrap_or(0);
     }
     Ok(tool_counts)
 }
@@ -798,11 +893,33 @@ pub(super) fn build_session_where(
     table: &str,
     has_links: bool,
     has_link_archived: bool,
+    has_tool_instance: bool,
 ) -> (String, Vec<Value>) {
     let mut clauses: Vec<String> = Vec::new();
     let mut bound: Vec<Value> = Vec::new();
     append_excluded_distro_clauses(&mut clauses, &mut bound, "s", filter.excluded_distros);
-    if !filter.tools.is_empty() {
+    if !filter.tool_keys.is_empty() {
+        let mut parts = Vec::with_capacity(filter.tool_keys.len());
+        for raw in filter.tool_keys {
+            match dm_core::parse_tool_key(raw) {
+                Some((base, Some(slug))) if has_tool_instance => {
+                    parts.push("(s.tool = ? AND COALESCE(s.tool_instance, '') = ?)");
+                    bound.push(Value::Text(base.id().to_owned()));
+                    bound.push(Value::Text(slug.to_owned()));
+                }
+                Some((base, None)) if has_tool_instance => {
+                    parts.push("(s.tool = ? AND COALESCE(s.tool_instance, '') = '')");
+                    bound.push(Value::Text(base.id().to_owned()));
+                }
+                Some((base, None)) => {
+                    parts.push("s.tool = ?");
+                    bound.push(Value::Text(base.id().to_owned()));
+                }
+                Some((_, Some(_))) | None => parts.push("0"),
+            }
+        }
+        clauses.push(format!("({})", parts.join(" OR ")));
+    } else if !filter.tools.is_empty() {
         let placeholders = vec!["?"; filter.tools.len()].join(",");
         clauses.push(format!("s.tool IN ({placeholders})"));
         for tool in filter.tools {

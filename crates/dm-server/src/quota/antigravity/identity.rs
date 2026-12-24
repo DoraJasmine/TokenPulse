@@ -297,7 +297,7 @@ fn latest_log(dir: &Path, prefix: &str) -> Option<Observation> {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Context {
+pub(in crate::quota) struct Context {
     pub home: PathBuf,
     pub account: String,
     pub fingerprint: String,
@@ -307,6 +307,10 @@ pub(super) struct Context {
 }
 
 impl Context {
+    pub(super) fn sandbox_slug(&self) -> Option<String> {
+        dm_core::kettu_slug_from_path(&self.home.to_string_lossy()).map(str::to_owned)
+    }
+
     pub fn for_home(home: &Path, data: &Path) -> Self {
         let forced = std::env::var_os(FORCE_FILE).as_deref() == Some(std::ffi::OsStr::new("1"));
         Self::resolve(home.to_path_buf(), super::cli_key(data), forced)
@@ -372,7 +376,18 @@ impl Context {
             .as_ref()
             .filter(|_| file_mode && usable && !conflict);
         let can_authenticate = probe_identity.is_some();
-        let account = probe_identity.unwrap_or(&device).clone();
+        let fallback_account =
+            if let Some(slug) = dm_core::kettu_slug_from_path(&home.to_string_lossy()) {
+                let mut h = Sha256::new();
+                h.update(device.as_bytes());
+                h.update(b":kettu:");
+                h.update(slug.as_bytes());
+                let digest = hex::encode(h.finalize());
+                format!("{}:{digest:.16}", super::AGY_CLI_ACCOUNT_KEY)
+            } else {
+                device.clone()
+            };
+        let account = probe_identity.cloned().unwrap_or(fallback_account);
         let can_read_usage = usable && file_mode || (!file_mode && observed_default.is_some());
         let mut hash = Sha256::new();
         hash.update(dir.as_os_str().as_encoded_bytes());
@@ -547,5 +562,35 @@ mod tests {
         );
         let unc = Path::new(r"\\wsl.localhost\Ubuntu\home\user\.gemini\antigravity-cli");
         assert_eq!(Context::home_from_root(unc), None);
+    }
+
+    #[test]
+    fn keyring_only_kettu_sandboxes_get_distinct_fallback_accounts() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home_a = tmp.path().join(".kettu/agents/antigravity~agent");
+        let home_b = tmp.path().join(".kettu/agents/antigravity2");
+        for home in [&home_a, &home_b] {
+            let log_dir = home.join(".gemini/antigravity-cli/log");
+            fs::create_dir_all(&log_dir).expect("log dir");
+            fs::write(
+                log_dir.join("cli-20261215_200409.log"),
+                concat!(
+                    "I1215 20:04:09.873804 301 keyring.go:51] keyringAuth: loaded unified token (scopeSet=consumer), expired=false\n",
+                    "I1215 20:04:09.873804 1 auth.go:187] ChainedAuth: authenticated via keyring (effective: keyring)\n",
+                    "I1215 20:04:09.873804 1 server_oauth.go:322] applyAuthResult: email=pro@example.com, authMethod=consumer, quotaProject=\n"
+                ),
+            )
+            .expect("cli log");
+        }
+        let device = "antigravity:cli:0123456789abcdef".to_owned();
+        let ctx_a = Context::resolve(home_a, device.clone(), false);
+        let ctx_b = Context::resolve(home_b, device.clone(), false);
+        assert_eq!(ctx_a.sandbox_slug().as_deref(), Some("antigravity~agent"));
+        assert_eq!(ctx_b.sandbox_slug().as_deref(), Some("antigravity2"));
+        assert_ne!(ctx_a.account, device);
+        assert_ne!(ctx_b.account, device);
+        assert_ne!(ctx_a.account, ctx_b.account);
+        assert!(ctx_a.account.starts_with("antigravity:cli:"));
+        assert!(ctx_b.account.starts_with("antigravity:cli:"));
     }
 }

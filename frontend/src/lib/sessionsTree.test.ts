@@ -175,3 +175,29 @@ test("groupOrphanThreadedEntries groups sibling orphans sharing a missing parent
   }
   assert.equal(grouped[1]!.kind, "thread");
 });
+
+test("buildThreadedSessionEntries links cross-tool child when parent is a Kettu sandbox tool key", () => {
+  const sandboxParent = makeSession({
+    tool: "antigravity@kettu:antigravity~agent",
+    toolLabel: "学生号",
+    sessionId: "p-sandbox",
+    sessionScope: "C:\\Users\\u\\.kettu\\agents\\antigravity~agent\\.gemini\\antigravity-cli",
+    title: "Sandbox Root",
+  });
+  const childWithBaseParentTool = makeSession({
+    tool: "omp",
+    sessionId: "c-omp-1",
+    parentSessionId: "p-sandbox",
+    parentTool: "antigravity",
+    hostLinked: true,
+    sessionOrigin: "subsession",
+    title: "Cross-tool Child",
+  });
+  const tree = buildThreadedSessionEntries([sandboxParent, childWithBaseParentTool]);
+  assert.equal(tree.length, 1);
+  assert.equal(tree[0]!.row.sessionId, "p-sandbox");
+  assert.deepEqual(
+    tree[0]!.children.map((c) => c.sessionId),
+    ["c-omp-1"],
+  );
+});

@@ -538,6 +538,7 @@ fn write_replace_contribution(
                 delta.tool,
                 existing_id,
                 file_id,
+                &contrib.checkpoint,
                 row,
                 row_seq,
                 &old_device,
@@ -593,12 +594,33 @@ fn write_replace_contribution(
     write_sidecars(tx, file_id, delta.tool.id(), contrib, false, tracker)
 }
 
+fn row_tool_instance<'a>(checkpoint: &'a SourceFileCheckpoint, row: &'a UsageRow) -> &'a str {
+    row.record
+        .metadata
+        .tool_instance
+        .as_deref()
+        .filter(|s| dm_core::is_valid_kettu_slug(s))
+        .or_else(|| {
+            std::str::from_utf8(&checkpoint.path)
+                .ok()
+                .and_then(dm_core::kettu_slug_from_path)
+        })
+        .or_else(|| {
+            row.session_key
+                .as_ref()
+                .and_then(|sk| std::str::from_utf8(&sk.scope).ok())
+                .and_then(dm_core::kettu_slug_from_path)
+        })
+        .unwrap_or("")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_owned_row_if_changed(
     tx: &Transaction<'_>,
     tool_enum: Tool,
     existing_id: i64,
     file_id: i64,
+    checkpoint: &SourceFileCheckpoint,
     row: &UsageRow,
     row_seq: i64,
     old_device: &str,
@@ -609,7 +631,7 @@ fn update_owned_row_if_changed(
     static DIFF_UPDATE_SQL: LazyLock<String> = LazyLock::new(|| {
         let fields = concat!(
             "time,day,workspace_key,workspace_name,model,model_display,model_resolved,rate_key,",
-            "i,o,cr,cc,cs,cl,req,session,native_id,device,model_provider,reasoning_effort,latency_ms,",
+            "i,o,cr,cc,cs,cl,req,session,native_id,device,tool_instance,model_provider,reasoning_effort,latency_ms,",
             "first_token_ms,duration_ms,ttft_approx,credits,est_req,cost_estimated,latency_approx,",
             "session_scope,session_id,source_file_id,row_seq,extra",
         );
@@ -628,6 +650,7 @@ fn update_owned_row_if_changed(
     let tokens = rec.tokens;
     let metadata = &rec.metadata;
     let device = metadata.device.as_deref().unwrap_or("local");
+    let tool_instance = row_tool_instance(checkpoint, row);
     let extra_json = if metadata.extra.is_empty() {
         None
     } else {
@@ -657,6 +680,7 @@ fn update_owned_row_if_changed(
         rec.session,
         rec.native_id,
         device,
+        tool_instance,
         metadata.model_provider,
         metadata.reasoning_effort,
         metadata.latency_ms,
@@ -985,6 +1009,7 @@ fn upsert_usage_row(
         tx,
         tool,
         file_id,
+        checkpoint,
         row,
         row_seq,
         device,
@@ -1006,6 +1031,7 @@ fn insert_usage_row(
     tx: &Transaction<'_>,
     tool: &str,
     file_id: i64,
+    checkpoint: &SourceFileCheckpoint,
     row: &UsageRow,
     row_seq: i64,
     device: &str,
@@ -1015,7 +1041,7 @@ fn insert_usage_row(
     static INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
         let fields = concat!(
             "time,day,workspace_key,workspace_name,model,model_display,model_resolved,rate_key,",
-            "i,o,cr,cc,cs,cl,req,session,native_id,device,model_provider,reasoning_effort,latency_ms,",
+            "i,o,cr,cc,cs,cl,req,session,native_id,device,tool_instance,model_provider,reasoning_effort,latency_ms,",
             "first_token_ms,duration_ms,ttft_approx,credits,est_req,cost_estimated,latency_approx,",
             "session_scope,session_id,source_file_id,row_seq,extra",
         );
@@ -1025,6 +1051,7 @@ fn insert_usage_row(
     let rec = &row.record;
     let tokens = rec.tokens;
     let metadata = &rec.metadata;
+    let tool_instance = row_tool_instance(checkpoint, row);
     tx.prepare_cached(&INSERT_SQL)?.execute(params![
         tool,
         row.key,
@@ -1046,6 +1073,7 @@ fn insert_usage_row(
         rec.session,
         rec.native_id,
         device,
+        tool_instance,
         metadata.model_provider,
         metadata.reasoning_effort,
         metadata.latency_ms,
@@ -1085,6 +1113,7 @@ static UPDATE_SQL: LazyLock<String> = LazyLock::new(|| {
         "session",
         "native_id",
         "device",
+        "tool_instance",
         "model_provider",
         "reasoning_effort",
         "latency_ms",
@@ -1135,6 +1164,7 @@ fn resolve_usage_conflict(
                 delta.tool,
                 existing_id,
                 file_id,
+                checkpoint,
                 row,
                 row_seq,
                 &old_device,
@@ -1154,6 +1184,7 @@ fn resolve_usage_conflict(
             existing_id,
             file_id,
             delta.tool,
+            checkpoint,
             row,
             row_seq,
             device,
@@ -1210,6 +1241,7 @@ fn resolve_usage_conflict(
             existing_id,
             file_id,
             delta.tool,
+            checkpoint,
             row,
             row_seq,
             device,
@@ -1232,6 +1264,7 @@ fn claim_row_and_mark_dirty(
     existing_id: i64,
     file_id: i64,
     tool: Tool,
+    checkpoint: &SourceFileCheckpoint,
     row: &UsageRow,
     row_seq: i64,
     device: &str,
@@ -1246,6 +1279,7 @@ fn claim_row_and_mark_dirty(
         &UPDATE_SQL,
         existing_id,
         file_id,
+        checkpoint,
         row,
         row_seq,
         device,
@@ -1270,6 +1304,7 @@ fn update_usage_row_by_id(
     sql: &str,
     existing_id: i64,
     file_id: i64,
+    checkpoint: &SourceFileCheckpoint,
     row: &UsageRow,
     row_seq: i64,
     device: &str,
@@ -1279,6 +1314,7 @@ fn update_usage_row_by_id(
     let rec = &row.record;
     let tokens = rec.tokens;
     let metadata = &rec.metadata;
+    let tool_instance = row_tool_instance(checkpoint, row);
     tx.prepare_cached(sql)?.execute(params![
         rec.time,
         rec.day,
@@ -1298,6 +1334,7 @@ fn update_usage_row_by_id(
         rec.session,
         rec.native_id,
         device,
+        tool_instance,
         metadata.model_provider,
         metadata.reasoning_effort,
         metadata.latency_ms,

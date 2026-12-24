@@ -401,14 +401,20 @@ export function SessionsPage({
 
       let page: SessionListResponse;
       let legacy = false;
+      const hasKettuTool = selectedTools.some((t) => t.includes("@kettu:"));
       try {
         page = await fetchPage(offset, count, toolParam, hierarchyParam);
       } catch (err) {
-        if (
-          !peerDevice ||
-          (selectedTools.length < 2 && !hierarchyParam) ||
-          controller.signal.aborted
-        ) {
+        if (controller.signal.aborted) {
+          throw err;
+        }
+        const errText = err instanceof Error ? err.message : String(err);
+        if (peerDevice && hasKettuTool && errText.includes("invalid_tool")) {
+          // Older remote peers do not recognize `@kettu:` tool keys yet; avoid
+          // misreporting the whole device as offline or masquerading base rows.
+          return { items: [], total: 0, toolCounts: {}, toolLabels: {}, offset, limit: count };
+        }
+        if (!peerDevice || (selectedTools.length < 2 && !hierarchyParam)) {
           throw err;
         }
         legacy = true;
@@ -457,6 +463,7 @@ export function SessionsPage({
         if (controller.signal.aborted) return;
         const mergedItems: SessionListItem[] = [];
         const mergedToolCounts: Record<string, number> = {};
+        const mergedToolLabels: Record<string, string> = {};
         let mergedTotal = 0;
 
         for (const t of targets) {
@@ -466,6 +473,9 @@ export function SessionsPage({
           mergedTotal += res.total ?? 0;
           for (const [k, v] of Object.entries(res.toolCounts ?? {})) {
             mergedToolCounts[k] = (mergedToolCounts[k] ?? 0) + v;
+          }
+          for (const [k, label] of Object.entries(res.toolLabels ?? {})) {
+            if (!mergedToolLabels[k]) mergedToolLabels[k] = label;
           }
         }
 
@@ -489,6 +499,7 @@ export function SessionsPage({
                 items: mergedItems.slice(sliceWindow.start, sliceWindow.start + sliceWindow.size),
                 total: mergedTotal,
                 toolCounts: mergedToolCounts,
+                toolLabels: mergedToolLabels,
                 limit: sliceWindow.size,
                 offset: sliceWindow.start,
               }
@@ -496,6 +507,7 @@ export function SessionsPage({
                 items: mergedItems,
                 total: mergedTotal,
                 toolCounts: mergedToolCounts,
+                toolLabels: mergedToolLabels,
                 limit: mergedItems.length,
                 offset: 0,
               };
@@ -901,19 +913,33 @@ export function SessionsPage({
 
   const toolOptions = useMemo<FilterOption[]>(() => {
     const counts = data?.toolCounts ?? {};
+    const labels = data?.toolLabels ?? {};
     const list: FilterOption[] = [];
+    const seen = new Set<string>();
     for (const item of meta?.tools ?? []) {
       if (item.id === "cursor") continue;
+      seen.add(item.id);
       const c = counts[item.id] ?? 0;
+      const label = labels[item.id] || item.label;
       list.push({
         value: item.id,
-        label: item.label,
+        label,
         rightText: fmtInt(c),
-        icon: <ProviderMark tool={item.id} label={item.label} size={14} />,
+        icon: <ProviderMark tool={item.id} label={label} size={14} />,
+      });
+    }
+    for (const [id, c] of Object.entries(counts)) {
+      if (id === "cursor" || seen.has(id)) continue;
+      const label = labels[id] || id;
+      list.push({
+        value: id,
+        label,
+        rightText: fmtInt(c),
+        icon: <ProviderMark tool={id} label={label} size={14} />,
       });
     }
     return list;
-  }, [meta, data?.toolCounts]);
+  }, [meta, data?.toolCounts, data?.toolLabels]);
 
   const isGroupOpen = (key: string, index: number) => {
     if (debouncedSearch.trim().length > 0 || hierarchyFilter !== "all") {

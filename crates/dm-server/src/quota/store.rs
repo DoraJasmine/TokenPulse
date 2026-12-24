@@ -219,6 +219,38 @@ pub(super) fn write_cached_provider_with_lane(data_dir: &Path, quota: &ProviderQ
     let _ = apply_provider_with_lane(data_dir, quota, &[], lane);
 }
 
+/// Bind a dedicated persistent lane to an active-but-uncovered account (such as a Kettu
+/// sandbox whose CLI daemon is idle while the IDE hub reports another account) so its
+/// persisted lifecycle remains `Active` with `ProbeHealth::Stale` across subsequent rounds
+/// without overwriting `last_fresh_at` or writing synthetic samples.
+pub(super) fn retain_active_lane_snapshot(data_dir: &Path, quota: &ProviderQuota, lane_id: &str) {
+    let Ok(store) = try_for_dir(data_dir) else {
+        return;
+    };
+    let lane = LaneId {
+        provider: quota.provider.clone(),
+        device_id: "local".to_owned(),
+        lane_id: lane_id.to_owned(),
+    };
+    let observed_at_ms = Utc::now().timestamp_millis();
+    let _ = store.apply_probe(ProbeUpdate::Valid(ValidProbe {
+        lane: lane.clone(),
+        canonical_key: quota.account_key.clone(),
+        identity_kind: identity_kind(quota),
+        origin: lane_id.to_owned(),
+        display_label: quota.label.clone(),
+        plan_type: quota.plan_type.clone(),
+        observed_at_ms,
+        fresh: None,
+    }));
+    let _ = store.apply_probe(ProbeUpdate::Unavailable(UnavailableProbe {
+        lane,
+        reason: UnavailableReason::HubNotRunning,
+        message: Some("stale".to_owned()),
+        observed_at_ms,
+    }));
+}
+
 pub(super) fn archive_provider(data_dir: &Path, quota: &ProviderQuota) {
     let store = for_dir(data_dir);
     let lane = lane_for_provider(quota);

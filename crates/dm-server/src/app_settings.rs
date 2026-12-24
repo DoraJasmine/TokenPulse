@@ -686,25 +686,44 @@ pub fn sanitize_hidden_quota_tools(raw: &[String]) -> Vec<String> {
     out
 }
 
-/// Sanitize `hiddenTools`, accepting both bare `<tool>` and device-scoped `<device>:<tool>`.
+/// Split a `hiddenTools` entry into `(optional_device_prefix, tool_key)`.
+/// Supports both bare tool keys (`antigravity`, `antigravity@kettu:antigravity~agent`)
+/// and device-scoped entries (`local:...`, `wsl:<distro>:...`, `wsl:<distro>:<user>:...`,
+/// `peer:<id>:...`).
+#[must_use]
+pub fn split_device_tool_entry(raw: &str) -> Option<(Option<&str>, &str)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if dm_core::parse_tool_key(trimmed).is_some() {
+        return Some((None, trimmed));
+    }
+    let split_at = if let Some(kettu_pos) = trimmed.find(dm_core::KETTU_TOOL_SEPARATOR) {
+        trimmed.get(..kettu_pos)?.rfind(':')
+    } else {
+        trimmed.rfind(':')
+    }?;
+    let device = trimmed.get(..split_at)?.trim();
+    let tool = trimmed.get(split_at + 1..)?.trim();
+    if !device.is_empty() && dm_core::parse_tool_key(tool).is_some() {
+        Some((Some(device), tool))
+    } else {
+        None
+    }
+}
+
+/// Sanitize `hiddenTools`, accepting both bare `<tool_key>` and device-scoped `<device>:<tool_key>`.
 #[must_use]
 pub fn sanitize_hidden_tools(raw: &[String]) -> Vec<String> {
     let mut out: Vec<String> = raw
         .iter()
         .filter_map(|entry| {
-            let trimmed = entry.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            if let Some((device, tool)) = trimmed.rsplit_once(':') {
-                let d = device.trim();
-                let t = tool.trim();
-                if !d.is_empty() && dm_core::Tool::from_id(t).is_some() {
-                    return Some(format!("{d}:{t}"));
-                }
-                return None;
-            }
-            dm_core::Tool::from_id(trimmed).map(|_| trimmed.to_owned())
+            let (device, tool) = split_device_tool_entry(entry)?;
+            Some(match device {
+                Some(dev) => format!("{dev}:{tool}"),
+                None => tool.to_owned(),
+            })
         })
         .collect();
     out.sort();

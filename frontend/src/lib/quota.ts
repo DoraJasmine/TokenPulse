@@ -145,6 +145,14 @@ export interface QuotaSnapshot {
   sampleError?: string | null;
 }
 
+export interface ToolUsageShare {
+  tool: string;
+  label: string;
+  tokens: number;
+  costCny: number;
+  share: number;
+}
+
 export interface QuotaConsumptionItem {
   provider: string;
   tool: string;
@@ -166,6 +174,12 @@ export interface QuotaConsumptionItem {
   sampleCoverage: "full" | "partial" | "none";
   usageTokens: number | null;
   usageCostCny: number | null;
+  selectedUsageTokens?: number | null;
+  selectedUsageCostCny?: number | null;
+  selectedUsageShare?: number | null;
+  totalUsageTokens?: number | null;
+  totalUsageCostCny?: number | null;
+  contributingTools?: ToolUsageShare[];
   devices?: string[];
   planType?: string | null;
 }
@@ -173,6 +187,7 @@ export interface QuotaConsumptionItem {
 export interface QuotaConsumptionResponse {
   from: number;
   to: number;
+  filteredByTools?: boolean;
   items: QuotaConsumptionItem[];
 }
 
@@ -237,6 +252,7 @@ export function fetchQuotaConsumption(
     from?: number;
     to?: number;
     provider?: string;
+    tools?: string[];
   },
   signal?: AbortSignal,
 ): Promise<QuotaConsumptionResponse> {
@@ -246,6 +262,7 @@ export function fetchQuotaConsumption(
   if (params.from != null) sp.set("from", String(params.from));
   if (params.to != null) sp.set("to", String(params.to));
   if (params.provider) sp.set("provider", params.provider);
+  if (params.tools && params.tools.length > 0) sp.set("tools", params.tools.join(","));
   if (params.device && params.device !== "all") sp.set("device", params.device);
   const qs = sp.toString();
   return fetchJson<QuotaConsumptionResponse>(`/api/quota/consumption${qs ? `?${qs}` : ""}`, {

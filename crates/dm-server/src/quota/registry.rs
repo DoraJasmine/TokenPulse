@@ -28,6 +28,11 @@ pub(crate) struct QuotaProviderDef {
     pub mode: ProviderMode,
     /// Whether interval usage attribution is defined for this provider.
     pub supports_attribution: bool,
+    /// Normalized `model_provider` prefixes/names recorded by multi-provider tools
+    /// (such as Oh My Pi, Kimi Code, dsh) that spend this provider's quota.
+    pub provider_aliases: &'static [&'static str],
+    /// Normalized `model_resolved` hints used when `model_provider` is absent.
+    pub model_hints: &'static [&'static str],
     /// Whether this build exposes a dedicated configuration section for it.
     pub configurable: bool,
 }
@@ -49,6 +54,8 @@ const PROVIDERS: &[QuotaProviderDef] = &[
         label: "Codex (OpenAI)",
         mode: ProviderMode::ActiveWindow,
         supports_attribution: true,
+        provider_aliases: &["openai", "openai-codex", "codex", "chatgpt"],
+        model_hints: &["gpt-", "gpt5", "gpt4", "codex", "o1", "o3", "o4"],
         configurable: true,
     },
     QuotaProviderDef {
@@ -57,6 +64,8 @@ const PROVIDERS: &[QuotaProviderDef] = &[
         label: "Kimi Code",
         mode: ProviderMode::ActiveWindow,
         supports_attribution: true,
+        provider_aliases: &["kimi", "kimi-code", "moonshot", "moonshotai"],
+        model_hints: &["kimi", "moonshot"],
         configurable: true,
     },
     QuotaProviderDef {
@@ -65,6 +74,8 @@ const PROVIDERS: &[QuotaProviderDef] = &[
         label: "Antigravity",
         mode: ProviderMode::ActiveWindow,
         supports_attribution: true,
+        provider_aliases: &["antigravity", "google-antigravity"],
+        model_hints: &[],
         configurable: true,
     },
     QuotaProviderDef {
@@ -73,6 +84,16 @@ const PROVIDERS: &[QuotaProviderDef] = &[
         label: "ZCode",
         mode: ProviderMode::PassiveWindow,
         supports_attribution: false,
+        provider_aliases: &[
+            "zhipu",
+            "zhipu-coding-plan",
+            "zhipuai",
+            "bigmodel",
+            "glm",
+            "zai",
+            "z-ai",
+        ],
+        model_hints: &["glm-"],
         configurable: false,
     },
     // Its quota is a balance rather than a window.
@@ -82,6 +103,8 @@ const PROVIDERS: &[QuotaProviderDef] = &[
         label: "DeepSeek",
         mode: ProviderMode::ActiveBalance,
         supports_attribution: false,
+        provider_aliases: &["deepseek", "deepseek-official", "deepseek-account"],
+        model_hints: &["deepseek"],
         configurable: false,
     },
     // No CLI of its own spends this plan on this machine; the cards come from
@@ -92,6 +115,8 @@ const PROVIDERS: &[QuotaProviderDef] = &[
         label: "Google AI",
         mode: ProviderMode::PassiveWindow,
         supports_attribution: false,
+        provider_aliases: &["google", "google-ai", "google-gemini", "gemini", "vertex"],
+        model_hints: &["gemini"],
         configurable: false,
     },
 ];
@@ -118,7 +143,112 @@ pub(crate) fn provider_matches_tool(provider: &str, tool: &str) -> bool {
     if tool.is_empty() || tool == "all" {
         return true;
     }
-    provider == tool || provider_for_tool(tool).is_some_and(|def| def.id == provider)
+    let normalized = match dm_core::base_tool_from_key(tool) {
+        Some(base) => base.id(),
+        None => tool,
+    };
+    provider == normalized || provider_for_tool(normalized).is_some_and(|def| def.id == provider)
+}
+
+fn provider_alias_matches(normalized_provider: &str, alias: &str) -> bool {
+    normalized_provider == alias
+        || normalized_provider
+            .strip_prefix(alias)
+            .is_some_and(|rest| rest.starts_with(['-', '_', '/', ':', '.']))
+}
+
+fn model_hint_matches(model_lower: &str, hint: &str) -> bool {
+    let leaf = model_lower.rsplit('/').next().unwrap_or(model_lower);
+    match hint {
+        "o1" | "o3" | "o4" => {
+            leaf == hint
+                || leaf
+                    .strip_prefix(hint)
+                    .is_some_and(|rest| rest.starts_with(['-', '_', '.']))
+        }
+        other => leaf.contains(other) || model_lower.contains(other),
+    }
+}
+
+/// Infer which registered quota provider a usage record spends.
+///
+/// Resolution order is intentionally universal and extensible across any tool:
+/// 1. Native `Antigravity` records default to `"antigravity"` (covering both
+///    Gemini and 3P Claude buckets) unless `model_provider` explicitly names a
+///    different registered non-Google provider.
+/// 2. Explicit `model_provider` matched against declarative `PROVIDERS[*].provider_aliases`.
+/// 3. `model_resolved` matched against declarative `PROVIDERS[*].model_hints`
+///    (handles tools like `kimi-code` or `omp` calling Gemini/OpenAI/etc. even
+///    when `model_provider` is omitted).
+/// 4. Fallback to `provider_for_tool(base_tool.id())` only when `model_provider`
+///    was not set to an explicitly foreign provider.
+pub(crate) fn infer_usage_provider(
+    base_tool: Tool,
+    model_provider: Option<&str>,
+    model_resolved: &str,
+) -> Option<&'static str> {
+    let raw_provider = model_provider
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    if base_tool == Tool::Antigravity {
+        if let Some(mp) = raw_provider.as_deref() {
+            if provider_alias_matches(mp, "antigravity")
+                || provider_alias_matches(mp, "google")
+                || provider_alias_matches(mp, "gemini")
+                || provider_alias_matches(mp, "anthropic")
+                || provider_alias_matches(mp, "claude")
+            {
+                return Some("antigravity");
+            }
+            for def in PROVIDERS {
+                if def.id != "google"
+                    && def
+                        .provider_aliases
+                        .iter()
+                        .any(|alias| provider_alias_matches(mp, alias))
+                {
+                    return Some(def.id);
+                }
+            }
+            // An explicit third-party proxy (e.g. openrouter, bailian) must not be
+            // attributed to an official Antigravity quota account.
+            return None;
+        }
+        return Some("antigravity");
+    }
+
+    if let Some(mp) = raw_provider.as_deref() {
+        for def in PROVIDERS {
+            if def
+                .provider_aliases
+                .iter()
+                .any(|alias| provider_alias_matches(mp, alias))
+            {
+                return Some(def.id);
+            }
+        }
+        // An explicit non-empty `model_provider` that matches no registered official
+        // provider alias (e.g. `openrouter`, `bailian`, `together`) is an external API
+        // or proxy; fail closed instead of guessing from `model_resolved`.
+        return None;
+    }
+
+    let model_lower = model_resolved.trim().to_ascii_lowercase();
+    if !model_lower.is_empty() {
+        for def in PROVIDERS {
+            if def
+                .model_hints
+                .iter()
+                .any(|hint| model_hint_matches(&model_lower, hint))
+            {
+                return Some(def.id);
+            }
+        }
+    }
+
+    provider_for_tool(base_tool.id()).map(|def| def.id)
 }
 
 /// What the account id that Oh My Pi stores for a vendor is.
@@ -215,5 +345,92 @@ mod tests {
         assert_eq!(omp_vendor("google-gemini"), None);
         assert_eq!(omp_vendor("google-ai"), None);
         assert_eq!(omp_vendor(""), None);
+    }
+
+    #[test]
+    fn infer_usage_provider_handles_multi_provider_tools_universally() {
+        // Kimi Code spending both native Kimi and external Gemini quota.
+        assert_eq!(
+            infer_usage_provider(Tool::KimiCode, Some("kimi-code"), "kimi-for-coding"),
+            Some("kimi")
+        );
+        assert_eq!(
+            infer_usage_provider(Tool::KimiCode, Some("gemini"), "gemini-2.5-pro"),
+            Some("google")
+        );
+        assert_eq!(
+            infer_usage_provider(Tool::KimiCode, None, "gemini-2.5-flash"),
+            Some("google")
+        );
+        assert_eq!(
+            infer_usage_provider(Tool::KimiCode, None, "k2p5"),
+            Some("kimi")
+        );
+
+        // Oh My Pi spending multiple upstream providers.
+        assert_eq!(
+            infer_usage_provider(Tool::Omp, Some("openai-codex"), "gpt-5.3-codex"),
+            Some("openai")
+        );
+        assert_eq!(
+            infer_usage_provider(Tool::Omp, Some("kimi-code"), "k2p5"),
+            Some("kimi")
+        );
+        assert_eq!(
+            infer_usage_provider(Tool::Omp, Some("google-ai-ultra"), "gemini-2.5-pro"),
+            Some("google")
+        );
+        assert_eq!(
+            infer_usage_provider(Tool::Omp, Some("google-antigravity"), "gemini-2.5-pro"),
+            Some("antigravity")
+        );
+        assert_eq!(
+            infer_usage_provider(Tool::Omp, Some("zhipu-coding-plan"), "glm-4.7"),
+            Some("zhipu")
+        );
+
+        // Antigravity keeps both Gemini and 3P Claude under antigravity.
+        assert_eq!(
+            infer_usage_provider(Tool::Antigravity, Some("anthropic"), "claude-opus-4-6"),
+            Some("antigravity")
+        );
+        assert_eq!(
+            infer_usage_provider(Tool::Antigravity, None, "gemini-3-pro"),
+            Some("antigravity")
+        );
+
+        // dsh spending DeepSeek or Gemini.
+        assert_eq!(
+            infer_usage_provider(Tool::Dsh, Some("deepseek-account"), "deepseek-chat"),
+            Some("deepseek")
+        );
+        assert_eq!(
+            infer_usage_provider(Tool::Dsh, Some("gemini"), "gemini-2.5-pro"),
+            Some("google")
+        );
+
+        // Claude Code on Anthropic has no registered quota provider; o3/sonnet don't false-match.
+        assert_eq!(
+            infer_usage_provider(Tool::ClaudeCode, Some("anthropic"), "claude-sonnet-4-6"),
+            None
+        );
+        assert_eq!(
+            infer_usage_provider(Tool::Omp, None, "o3-mini"),
+            Some("openai")
+        );
+
+        // Explicit external proxies must fail closed and never be attributed to official plans.
+        assert_eq!(
+            infer_usage_provider(Tool::Omp, Some("openrouter"), "gpt-5"),
+            None
+        );
+        assert_eq!(
+            infer_usage_provider(Tool::KimiCode, Some("bailian"), "gemini-2.5-pro"),
+            None
+        );
+        assert_eq!(
+            infer_usage_provider(Tool::Antigravity, Some("openrouter"), "gemini-2.5-pro"),
+            None
+        );
     }
 }

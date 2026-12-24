@@ -606,6 +606,191 @@ fn child_directories(parent: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+/// Candidate paths for Kettu's desktop `settings.json` on the current platform.
+fn kettu_settings_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            out.push(PathBuf::from(appdata).join("Kettu").join("settings.json"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            out.push(
+                PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("Kettu")
+                    .join("settings.json"),
+            );
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+            out.push(PathBuf::from(xdg).join("Kettu").join("settings.json"));
+        } else if let Some(home) = std::env::var_os("HOME") {
+            out.push(
+                PathBuf::from(home)
+                    .join(".config")
+                    .join("Kettu")
+                    .join("settings.json"),
+            );
+        }
+    }
+    out
+}
+
+#[derive(Default)]
+struct KettuLabelsCache {
+    stamp: Vec<(PathBuf, Option<(u64, u128)>)>,
+    labels: BTreeMap<String, String>,
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some((meta.len(), modified))
+}
+
+/// Read custom display names for Kettu sandboxed agents from Kettu's local `settings.json`
+/// (`addedAgents: [{ id, name, configDir }]`), keyed by sandbox slug (e.g. `antigravity~agent`).
+/// Cached by `(path, size, mtime)` so hot request paths avoid redundant disk reads and JSON parses.
+pub(crate) fn kettu_agent_labels() -> BTreeMap<String, String> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<KettuLabelsCache>> =
+        std::sync::OnceLock::new();
+    let paths = kettu_settings_paths();
+    let stamp: Vec<(PathBuf, Option<(u64, u128)>)> = paths
+        .iter()
+        .map(|path| (path.clone(), file_stamp(path)))
+        .collect();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(KettuLabelsCache::default()));
+    if let Ok(guard) = cache.lock()
+        && guard.stamp == stamp
+    {
+        return guard.labels.clone();
+    }
+
+    let mut labels = BTreeMap::new();
+    for path in &paths {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Some(added) = doc.get("addedAgents").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        for item in added {
+            let Some(name) = item
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if let Some(id) = item
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| dm_core::is_valid_kettu_slug(s))
+            {
+                labels
+                    .entry(id.to_owned())
+                    .or_insert_with(|| name.to_owned());
+            }
+            if let Some(dir) = item
+                .get("configDir")
+                .and_then(serde_json::Value::as_str)
+                .and_then(dm_core::kettu_slug_from_path)
+            {
+                labels
+                    .entry(dir.to_owned())
+                    .or_insert_with(|| name.to_owned());
+            }
+        }
+    }
+    if let Ok(mut guard) = cache.lock() {
+        guard.stamp = stamp;
+        guard.labels.clone_from(&labels);
+    }
+    labels
+}
+
+pub(crate) struct SplitSourceRoots {
+    pub native: BTreeMap<Tool, Vec<String>>,
+    pub sandboxes: BTreeMap<String, (Tool, Vec<String>)>,
+}
+
+/// Partition `source_roots` into native base-tool roots and per-sandbox Kettu tool roots.
+pub(crate) fn split_source_roots_by_kettu(
+    source_roots: &BTreeMap<Tool, Vec<String>>,
+) -> SplitSourceRoots {
+    let mut native: BTreeMap<Tool, Vec<String>> = BTreeMap::new();
+    let mut sandboxes: BTreeMap<String, (Tool, Vec<String>)> = BTreeMap::new();
+    for (&tool, roots) in source_roots {
+        for root in roots {
+            if let Some(slug) = dm_core::kettu_slug_from_path(root) {
+                let key = dm_core::format_tool_key(tool, Some(slug));
+                sandboxes
+                    .entry(key)
+                    .or_insert_with(|| (tool, Vec::new()))
+                    .1
+                    .push(root.clone());
+            } else {
+                native.entry(tool).or_default().push(root.clone());
+            }
+        }
+    }
+    SplitSourceRoots { native, sandboxes }
+}
+
+/// Resolve the display label for any tool key (`antigravity` or `antigravity@kettu:antigravity~agent`).
+/// Priority:
+/// 1. Native tool -> `base.label()`
+/// 2. Kettu sandbox -> custom name from Kettu `settings.json` (e.g. `学生号`)
+/// 3. Fallback -> `dm_core::default_kettu_tool_label(base, slug)` (`Antigravity · agent`, `antigravity2`, `kimi2`).
+pub(crate) fn display_tool_label(
+    tool_key: &str,
+    kettu_labels: &BTreeMap<String, String>,
+) -> String {
+    match dm_core::parse_tool_key(tool_key) {
+        Some((base, Some(slug))) => kettu_labels
+            .get(slug)
+            .cloned()
+            .unwrap_or_else(|| dm_core::default_kettu_tool_label(base, slug)),
+        Some((base, None)) => base.label().to_owned(),
+        None => tool_key.to_owned(),
+    }
+}
+
+/// Extract distinct Kettu sandbox tool keys present across discovered `source_roots`.
+pub(crate) fn kettu_tool_keys_from_roots(
+    source_roots: &BTreeMap<Tool, Vec<String>>,
+) -> Vec<(Tool, String)> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for (&tool, roots) in source_roots {
+        for root in roots {
+            if let Some(slug) = dm_core::kettu_slug_from_path(root) {
+                let key = dm_core::format_tool_key(tool, Some(slug));
+                if seen.insert(key.clone()) {
+                    out.push((tool, key));
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(not(windows))]
 pub(crate) fn probe_wsl_distros(peers: &[Arc<Summary>]) -> Vec<WslDistroInfo> {
     let _ = peers;

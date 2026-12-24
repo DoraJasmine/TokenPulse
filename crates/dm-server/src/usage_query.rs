@@ -685,7 +685,7 @@ impl LocalUsage {
         devices
     }
 
-    pub(super) fn meta_details(&self) -> Result<(f64, BTreeMap<Tool, u64>, Vec<String>)> {
+    pub(super) fn meta_details(&self) -> Result<(f64, BTreeMap<String, u64>, Vec<String>)> {
         let pricing = self.pricing()?;
         let (ui, visibility) = self.query_settings();
         let sessions = self
@@ -709,10 +709,10 @@ impl LocalUsage {
     }
 
     pub(super) fn session_preview(&self, params: &SessionPreviewQuery) -> Result<Value> {
-        let tool = params
+        let (tool, _) = params
             .tool
             .as_deref()
-            .and_then(Tool::from_id)
+            .and_then(dm_core::parse_tool_key)
             .ok_or(InvalidQuery("invalid_tool"))?;
         let session_id = params
             .session_id
@@ -835,7 +835,7 @@ impl LocalUsage {
     }
 
     pub(super) fn sessions(&self, params: &SessionQuery) -> Result<Value> {
-        let mut tools = Vec::new();
+        let mut tool_keys = Vec::new();
         if let Some(raw_tool) = params.tool.as_deref().map(str::trim) {
             if !raw_tool.is_empty() && raw_tool != "all" {
                 for part in raw_tool.split(',') {
@@ -843,9 +843,9 @@ impl LocalUsage {
                     if id.is_empty() || id == "all" {
                         continue;
                     }
-                    let parsed = Tool::from_id(id).ok_or(InvalidQuery("invalid_tool"))?;
-                    if !tools.contains(&parsed) {
-                        tools.push(parsed);
+                    let _ = dm_core::parse_tool_key(id).ok_or(InvalidQuery("invalid_tool"))?;
+                    if !tool_keys.iter().any(|existing| existing == id) {
+                        tool_keys.push(id.to_owned());
                     }
                 }
             }
@@ -861,10 +861,12 @@ impl LocalUsage {
         let pricing = self.pricing()?;
         let (ui, visibility) = self.query_settings();
         let excluded_distros = visibility.excluded_distros();
+        let kettu_labels = crate::usage_paths::kettu_agent_labels();
         let filter = SessionListFilter {
             excluded_distros: &excluded_distros,
             tool: None,
-            tools: &tools,
+            tools: &[],
+            tool_keys: &tool_keys,
             workspace: params.workspace.as_deref(),
             parent_session_id: params.parent_session_id.as_deref(),
             hierarchy,
@@ -879,11 +881,22 @@ impl LocalUsage {
         let items: Vec<Value> = page
             .items
             .into_iter()
-            .map(|item| session_item_to_json(&item, &ui))
+            .map(|item| session_item_to_json(&item, &ui, &kettu_labels))
+            .collect();
+        let tool_labels: BTreeMap<String, String> = page
+            .tool_counts
+            .keys()
+            .map(|key| {
+                (
+                    key.clone(),
+                    crate::usage_paths::display_tool_label(key, &kettu_labels),
+                )
+            })
             .collect();
         let mut result = json!({
             "total": page.total,
             "toolCounts": page.tool_counts,
+            "toolLabels": tool_labels,
             "limit": limit.clamp(1, 2000),
             "offset": offset,
         });
@@ -891,6 +904,10 @@ impl LocalUsage {
         Ok(result)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Assembles usage summary payload, subday points, events, and peer session counts"
+    )]
     fn compute_summary(
         &self,
         ctx: &SummaryContext<'_>,
@@ -924,7 +941,14 @@ impl LocalUsage {
             Vec::new()
         };
 
-        let mut payload = summary_payload(&dates, &result, pricing, ctx.ui, event_rows);
+        let mut kettu_labels = crate::usage_paths::kettu_agent_labels();
+        if let Some(peers) = peers {
+            for (slug, label) in peers.tool_labels() {
+                kettu_labels.entry(slug).or_insert(label);
+            }
+        }
+        let mut payload =
+            summary_payload(&dates, &result, pricing, ctx.ui, event_rows, &kettu_labels);
         let mut session_counts = if run_sql {
             self.reader
                 .session_counts_for_filter(sql_filter)
@@ -941,10 +965,7 @@ impl LocalUsage {
             includes_peers = peer_complete;
         }
         let total_sessions: u64 = session_counts.values().sum();
-        let sessions_by_tool: BTreeMap<&'static str, u64> = session_counts
-            .into_iter()
-            .map(|(tool, count)| (tool.id(), count))
-            .collect();
+        let sessions_by_tool: BTreeMap<String, u64> = session_counts;
         payload["sessions"] = json!({
             "total": total_sessions,
             "byTool": sessions_by_tool,
@@ -956,17 +977,25 @@ impl LocalUsage {
                 coverage.status,
                 "partial_requests" | "aggregate_only"
             ));
-            payload["trend"] = build_subday_trend(&points, window, pricing);
+            payload["trend"] = build_subday_trend(&points, window, pricing, &kettu_labels);
             if run_sql
                 && let Ok(samples) = self.reader.perf_samples(sql_filter, None)
-                && let Some(perf_trend) =
-                    crate::usage_perf::build_perf_trend(&samples, &result.model_meta, pricing)
+                && let Some(perf_trend) = crate::usage_perf::build_perf_trend(
+                    &samples,
+                    &result.model_meta,
+                    pricing,
+                    &kettu_labels,
+                )
             {
                 payload["perfTrend"] = perf_trend;
             }
             if include_hourly {
-                payload["hourlyByTool"] =
-                    build_hourly_tool_series(&points, ctx.now, filter.from.is_some());
+                payload["hourlyByTool"] = build_hourly_tool_series(
+                    &points,
+                    ctx.now,
+                    filter.from.is_some(),
+                    &kettu_labels,
+                );
             }
         } else {
             let slice_start = dates.len().saturating_sub(90);
@@ -987,9 +1016,12 @@ impl LocalUsage {
                 let min_day = recent_dates.first().map(String::as_str);
                 if let Ok(samples) = self.reader.perf_samples(sql_filter, min_day) {
                     crate::usage_perf::attach_daily_perf(&mut trend, recent_dates, &samples);
-                    if let Some(perf_trend) =
-                        crate::usage_perf::build_perf_trend(&samples, &result.model_meta, pricing)
-                    {
+                    if let Some(perf_trend) = crate::usage_perf::build_perf_trend(
+                        &samples,
+                        &result.model_meta,
+                        pricing,
+                        &kettu_labels,
+                    ) {
                         payload["perfTrend"] = perf_trend;
                     }
                 }
@@ -1076,8 +1108,9 @@ impl LocalUsage {
             let next_offset = offset.saturating_add(u32::try_from(rows.len()).unwrap_or(0));
             let next_cursor = (u64::from(next_offset) < total && !rows.is_empty())
                 .then(|| format!("m:{next_offset}"));
+            let json_rows = priced_rows_to_json(&rows)?;
             return Ok(json!({
-                "rows": rows,
+                "rows": json_rows,
                 "total": total,
                 "limit": limit,
                 "offset": offset,
@@ -1111,7 +1144,9 @@ impl LocalUsage {
                 }
             }
         }
-        Ok(serde_json::to_value(page)?)
+        let mut value = serde_json::to_value(&page)?;
+        value["rows"] = Value::Array(priced_rows_to_json(&page.rows)?);
+        Ok(value)
     }
 
     fn pricing(&self) -> Result<PriceSettings> {
@@ -1224,17 +1259,31 @@ fn build_sql_filter(
     if filter.tool.is_empty() {
         let mut excluded = BTreeSet::new();
         for entry in &ui.hidden_tools {
-            if let Some((device, tool)) = entry.rsplit_once(':') {
-                if device == "local" || device.starts_with("wsl:") {
+            match crate::app_settings::split_device_tool_entry(entry) {
+                Some((Some(device), tool)) if device == "local" || device.starts_with("wsl:") => {
                     excluded.insert((device.to_owned(), tool.to_owned()));
                 }
-            } else if Tool::from_id(entry).is_some() {
-                excluded.insert(("local".to_owned(), entry.clone()));
+                Some((None, tool)) => {
+                    excluded.insert(("local".to_owned(), tool.to_owned()));
+                }
+                _ => {}
             }
         }
         filter.excluded_device_tools = excluded.into_iter().collect();
     }
     filter
+}
+
+fn priced_rows_to_json(rows: &[dm_store::PricedRecord]) -> Result<Vec<Value>> {
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut value = serde_json::to_value(row)?;
+        if row.record.metadata.tool_instance.is_some() {
+            value["tool"] = Value::String(row.record.tool_key());
+        }
+        out.push(value);
+    }
+    Ok(out)
 }
 
 fn summary_payload(
@@ -1243,6 +1292,7 @@ fn summary_payload(
     pricing: &PriceSettings,
     ui: &UiSettings,
     event_rows: Vec<(String, i64)>,
+    kettu_labels: &BTreeMap<String, String>,
 ) -> Value {
     let daily: Vec<_> = result
         .daily
@@ -1252,9 +1302,12 @@ fn summary_payload(
     let tools: Vec<_> = result
         .tools
         .iter()
-        .map(|(tool, totals)| {
-            let mut value = ranked("tool", tool.id(), totals);
-            value["label"] = json!(tool.label());
+        .map(|(tool_key, totals)| {
+            let mut value = ranked("tool", tool_key, totals);
+            value["label"] = json!(crate::usage_paths::display_tool_label(
+                tool_key,
+                kettu_labels
+            ));
             value
         })
         .collect();
@@ -1266,7 +1319,7 @@ fn summary_payload(
             if let Some((display, via)) = result.model_meta.get(model) {
                 value["modelDisplay"] =
                     json!(pricing.display_alias(model).unwrap_or(display.as_str()));
-                value["tools"] = json!(via.iter().map(|tool| tool.id()).collect::<Vec<_>>());
+                value["tools"] = json!(via.iter().collect::<Vec<_>>());
             }
             value
         })
@@ -1279,7 +1332,7 @@ fn summary_payload(
             value["workspaceName"] = json!(ui.display_workspace(key, name));
             if let Some((devices, via)) = result.workspace_meta.get(key) {
                 value["devices"] = json!(devices.iter().collect::<Vec<_>>());
-                value["tools"] = json!(via.iter().map(|tool| tool.id()).collect::<Vec<_>>());
+                value["tools"] = json!(via.iter().collect::<Vec<_>>());
             } else {
                 value["devices"] = json!([]);
                 value["tools"] = json!([]);
@@ -1298,7 +1351,7 @@ fn summary_payload(
     payload["tools"] = Value::Array(tools);
     payload["models"] = Value::Array(models);
     payload["workspaces"] = Value::Array(workspaces);
-    payload["dailyByTool"] = build_daily_tool_series(dates, result);
+    payload["dailyByTool"] = build_daily_tool_series(dates, result, kettu_labels);
     payload["dailyByModel"] = build_daily_model_series(dates, result, pricing);
     payload["toolEvents"]["byName"] = Value::Array(event_by_name);
     payload
@@ -1411,23 +1464,27 @@ fn recent_series(series: &Value, start: usize) -> Value {
     )
 }
 
-fn build_daily_tool_series(dates: &[String], usage: &dm_store::Usage) -> Value {
-    let mut active_tools: Vec<Tool> = usage.tools.keys().copied().collect();
+fn build_daily_tool_series(
+    dates: &[String],
+    usage: &dm_store::Usage,
+    kettu_labels: &BTreeMap<String, String>,
+) -> Value {
+    let mut active_tools: Vec<&String> = usage.tools.keys().collect();
     active_tools.sort_by(|left, right| {
-        let l = usage.tools.get(left).map_or(0, |t| t.total_tokens);
-        let r = usage.tools.get(right).map_or(0, |t| t.total_tokens);
+        let l = usage.tools.get(*left).map_or(0, |t| t.total_tokens);
+        let r = usage.tools.get(*right).map_or(0, |t| t.total_tokens);
         r.cmp(&l)
     });
     let series: Vec<Value> = active_tools
         .into_iter()
-        .map(|tool| {
+        .map(|tool_key| {
             let mut values = Vec::with_capacity(dates.len());
             let mut values_cost = Vec::with_capacity(dates.len());
             let mut perf_buckets = Vec::with_capacity(dates.len());
             for day in dates {
                 let (tokens, cost) = usage
                     .daily_by_tool
-                    .get(&(day.clone(), tool))
+                    .get(&(day.clone(), tool_key.clone()))
                     .copied()
                     .unwrap_or((0, 0.0));
                 values.push(tokens);
@@ -1435,15 +1492,15 @@ fn build_daily_tool_series(dates: &[String], usage: &dm_store::Usage) -> Value {
                 perf_buckets.push(
                     usage
                         .daily_perf_by_tool
-                        .get(&(day.clone(), tool))
+                        .get(&(day.clone(), tool_key.clone()))
                         .copied()
                         .unwrap_or_default(),
                 );
             }
             let (values_speed, values_ttft, values_cache) = perf_series_arrays(&perf_buckets);
             json!({
-                "key": tool.id(),
-                "label": tool.label(),
+                "key": tool_key,
+                "label": crate::usage_paths::display_tool_label(tool_key, kettu_labels),
                 "values": values,
                 "valuesCost": values_cost,
                 "valuesSpeed": values_speed,
@@ -1678,12 +1735,13 @@ fn build_subday_trend(
     points: &[TimedPoint],
     window: SubdayWindow,
     pricing: &PriceSettings,
+    kettu_labels: &BTreeMap<String, String>,
 ) -> Value {
     let bucket_starts = subday_bucket_starts(window);
     let count = bucket_starts.len();
     let labels = subday_bucket_labels(&bucket_starts, window.start_ms);
 
-    let mut tool_buckets: BTreeMap<Tool, ToolTrend> = BTreeMap::new();
+    let mut tool_buckets: BTreeMap<&str, ToolTrend> = BTreeMap::new();
     let mut model_buckets: BTreeMap<&str, ModelTrend<'_>> = BTreeMap::new();
 
     for point in points {
@@ -1695,14 +1753,16 @@ fn build_subday_trend(
         if idx >= count {
             continue;
         }
-        let tool_entry = tool_buckets.entry(point.tool).or_insert_with(|| {
-            (
-                vec![0; count],
-                vec![0.0; count],
-                vec![PerfBucket::default(); count],
-                0,
-            )
-        });
+        let tool_entry = tool_buckets
+            .entry(point.tool_key.as_str())
+            .or_insert_with(|| {
+                (
+                    vec![0; count],
+                    vec![0.0; count],
+                    vec![PerfBucket::default(); count],
+                    0,
+                )
+            });
         tool_entry.0[idx] = tool_entry.0[idx].saturating_add(point.tokens);
         tool_entry.1[idx] += point.cost_cny;
         tool_entry.2[idx].merge(point.perf);
@@ -1727,11 +1787,11 @@ fn build_subday_trend(
     tool_list.sort_by_key(|item| std::cmp::Reverse(item.1.3));
     let by_tool: Vec<Value> = tool_list
         .into_iter()
-        .map(|(tool, (values, values_cost, perf, _))| {
+        .map(|(tool_key, (values, values_cost, perf, _))| {
             let (values_speed, values_ttft, values_cache) = perf_series_arrays(&perf);
             json!({
-                "key": tool.id(),
-                "label": tool.label(),
+                "key": tool_key,
+                "label": crate::usage_paths::display_tool_label(tool_key, kettu_labels),
                 "values": values,
                 "valuesCost": values_cost,
                 "valuesSpeed": values_speed,
@@ -1782,7 +1842,12 @@ fn build_subday_trend(
     out
 }
 
-fn build_hourly_tool_series(points: &[TimedPoint], now: DateTime<Local>, rolling: bool) -> Value {
+fn build_hourly_tool_series(
+    points: &[TimedPoint],
+    now: DateTime<Local>,
+    rolling: bool,
+    kettu_labels: &BTreeMap<String, String>,
+) -> Value {
     const HOUR_MS: i64 = 3_600_000;
     let current_hour = now.hour() as usize;
     let labels: Vec<String> = if rolling {
@@ -1804,7 +1869,7 @@ fn build_hourly_tool_series(points: &[TimedPoint], now: DateTime<Local>, rolling
     } else {
         local_day_start_ms(now.date_naive()).unwrap_or(current_hour_ms)
     };
-    let mut buckets = BTreeMap::<Tool, (Vec<i64>, Vec<f64>)>::new();
+    let mut buckets = BTreeMap::<&str, (Vec<i64>, Vec<f64>)>::new();
     for point in points {
         if point.time < start_ms {
             continue;
@@ -1816,17 +1881,17 @@ fn build_hourly_tool_series(points: &[TimedPoint], now: DateTime<Local>, rolling
             continue;
         }
         let entry = buckets
-            .entry(point.tool)
+            .entry(point.tool_key.as_str())
             .or_insert_with(|| (vec![0; labels.len()], vec![0.0; labels.len()]));
         entry.0[idx] = entry.0[idx].saturating_add(point.tokens);
         entry.1[idx] += point.cost_cny;
     }
     let series: Vec<Value> = buckets
         .into_iter()
-        .map(|(tool, (values, values_cost))| {
+        .map(|(tool_key, (values, values_cost))| {
             json!({
-                "key": tool.id(),
-                "label": tool.label(),
+                "key": tool_key,
+                "label": crate::usage_paths::display_tool_label(tool_key, kettu_labels),
                 "values": values,
                 "valuesCost": values_cost,
             })
@@ -1854,7 +1919,11 @@ fn load_pricing(path: &Path) -> Result<PriceSettings> {
     }
 }
 
-fn session_item_to_json(item: &dm_store::SessionListItem, ui: &UiSettings) -> Value {
+fn session_item_to_json(
+    item: &dm_store::SessionListItem,
+    ui: &UiSettings,
+    kettu_labels: &BTreeMap<String, String>,
+) -> Value {
     let total_tokens = item.tokens.total();
     let input_total =
         item.tokens.input_other + item.tokens.input_cache_read + item.tokens.input_cache_creation;
@@ -1883,8 +1952,8 @@ fn session_item_to_json(item: &dm_store::SessionListItem, ui: &UiSettings) -> Va
         })
         .flatten();
     json!({
-        "tool": item.tool.id(),
-        "toolLabel": item.tool.label(),
+        "tool": item.tool_key,
+        "toolLabel": crate::usage_paths::display_tool_label(&item.tool_key, kettu_labels),
         "sessionId": item.session.key.id,
         "sessionScope": scope_hex,
         "kimiWorkspaceId": kimi_workspace_id,
@@ -2079,6 +2148,7 @@ mod tests {
             TimedPoint {
                 time: w.start_ms + 1_000,
                 tool: Tool::Codex,
+                tool_key: Tool::Codex.id().to_owned(),
                 model: "gpt-5".into(),
                 model_display: "GPT-5".into(),
                 tokens: 1_200,
@@ -2098,6 +2168,7 @@ mod tests {
             TimedPoint {
                 time: w.start_ms + 3_600_000 + 5_000,
                 tool: Tool::Antigravity,
+                tool_key: Tool::Antigravity.id().to_owned(),
                 model: "gemini-2.5-pro".into(),
                 model_display: "Gemini 2.5 Pro".into(),
                 tokens: 3_400,
@@ -2115,7 +2186,7 @@ mod tests {
                 input_other: 100,
             },
         ];
-        let trend = build_subday_trend(&points, w, &PriceSettings::default());
+        let trend = build_subday_trend(&points, w, &PriceSettings::default(), &BTreeMap::new());
         assert_eq!(trend["granularity"], "1h");
         assert_eq!(trend["labels"].as_array().map(Vec::len), Some(24));
         assert_eq!(trend["begunHours"], 14);

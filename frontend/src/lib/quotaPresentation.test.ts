@@ -200,16 +200,28 @@ test("groupQuotaConsumption respects hiddenQuotaCards and computes comparable sc
   assert.equal(computeConsumptionScaleMax([4, 98]), 100);
   assert.deepEqual(normalizeDeviceLabels(["wsl", "local", "本机", "wsl"]), ["本机", "wsl"]);
 
-  // Defense-in-depth: duplicate (accountKey, window) rows from multiple devices collapse into one row.
+  // Defense-in-depth: duplicate (accountKey, window) rows from multiple devices collapse into one row,
+  // retired Kimi weekly samples are dropped, and `bucket:month-code` folds into secondary detail when
+  // `monthly` is present.
   const deduped = groupQuotaConsumption([
     mk("kimi-code", "kimi", "kimi:default:419e", "session", 141, ["本机"]),
     mk("kimi-code", "kimi", "kimi:default:419e", "session", 141, ["wsl"]),
-    mk("kimi-code", "kimi", "kimi:default:419e", "weekly", 28, ["本机"]),
-    mk("kimi-code", "kimi", "kimi:default:419e", "weekly", 28, ["wsl"]),
+    mk("kimi-code", "kimi", "kimi:default:419e", "weekly", 0, ["本机"]),
+    mk("kimi-code", "kimi", "kimi:default:419e", "monthly", 2.2, ["本机"]),
+    mk("kimi-code", "kimi", "kimi:default:419e", "monthly", 2.2, ["wsl"]),
+    mk("kimi-code", "kimi", "kimi:default:419e", "bucket:month-code", 2.2, ["本机"]),
   ]);
   assert.equal(deduped.groups.length, 1);
   assert.deepEqual(deduped.groups[0]?.devices, ["本机", "wsl"]);
-  assert.deepEqual(deduped.groups[0]?.windows.map((w) => w.window), ["session", "weekly"]);
+  assert.deepEqual(deduped.groups[0]?.windows.map((w) => w.window), ["session", "monthly"]);
+  assert.deepEqual(deduped.groups[0]?.secondaryWindows.map((w) => w.window), ["bucket:month-code"]);
+
+  // If only `bucket:month-code` exists without `monthly`, keep it visible as fallback.
+  const codeOnly = groupQuotaConsumption([
+    mk("kimi-code", "kimi", "kimi:default:419e", "bucket:month-code", 2.2, ["本机"]),
+  ]);
+  assert.deepEqual(codeOnly.groups[0]?.windows.map((w) => w.window), ["bucket:month-code"]);
+  assert.deepEqual(codeOnly.groups[0]?.secondaryWindows, []);
 });
 
 test("resolveUnavailableStatus unwraps cached fallback codes cleanly", () => {
@@ -495,6 +507,124 @@ test("groupQuotaConsumption honours provider-prefixed and legacy hiddenQuotaCard
     result.groups.map((g) => g.accountKey),
     ["google:aaaabbbbccccdddd"],
   );
+});
+
+test("groupQuotaConsumption aggregates tool usage shares without double-counting overlapping windows", () => {
+  const base = {
+    status: "available" as const,
+    attributionStatus: "attributed" as const,
+    deltaPercent: 40,
+    startUsedPercent: 10,
+    endUsedPercent: 50,
+    observedStart: null,
+    observedEnd: null,
+    resetCount: 0,
+    crossedReset: false,
+    sampleCount: 4,
+    hasOfflineGap: false,
+    sampleCoverage: "full" as const,
+    usageTokens: 1000,
+    usageCostCny: 10,
+  };
+
+  // Single-pool provider (Kimi 5h + weekly): should NOT double-count tokens/tools across windows.
+  const kimiRes = groupQuotaConsumption([
+    {
+      ...base,
+      provider: "kimi",
+      tool: "kimi-code",
+      label: "Kimi Code",
+      accountKey: "kimi:default:1111222233334444",
+      window: "session",
+      selectedUsageTokens: 400,
+      selectedUsageCostCny: 4,
+      selectedUsageShare: 0.4,
+      totalUsageTokens: 1000,
+      totalUsageCostCny: 10,
+      contributingTools: [
+        { tool: "kimi-code", label: "Kimi Code", tokens: 600, costCny: 6, share: 0.6 },
+        { tool: "omp", label: "Oh My Pi", tokens: 400, costCny: 4, share: 0.4 },
+      ],
+    },
+    {
+      ...base,
+      provider: "kimi",
+      tool: "kimi-code",
+      label: "Kimi Code",
+      accountKey: "kimi:default:1111222233334444",
+      window: "weekly",
+      selectedUsageTokens: 400,
+      selectedUsageCostCny: 4,
+      selectedUsageShare: 0.4,
+      totalUsageTokens: 1000,
+      totalUsageCostCny: 10,
+      contributingTools: [
+        { tool: "kimi-code", label: "Kimi Code", tokens: 600, costCny: 6, share: 0.6 },
+        { tool: "omp", label: "Oh My Pi", tokens: 400, costCny: 4, share: 0.4 },
+      ],
+    },
+  ]);
+  assert.equal(kimiRes.groups.length, 1);
+  assert.equal(kimiRes.groups[0]?.totalUsageTokens, 1000);
+  assert.equal(kimiRes.groups[0]?.selectedUsageTokens, 400);
+  assert.equal(kimiRes.groups[0]?.selectedUsageShare, 0.4);
+  assert.equal(kimiRes.groups[0]?.contributingTools.length, 2);
+
+  // Antigravity disjoint pools (Gemini 5h/weekly + Claude 3p-5h): combine Gemini + 3p once each.
+  const agRes = groupQuotaConsumption([
+    {
+      ...base,
+      provider: "antigravity",
+      tool: "antigravity",
+      label: "Antigravity",
+      accountKey: "antigravity:aaaa1111aaaa1111",
+      window: "session",
+      selectedUsageTokens: 700,
+      selectedUsageCostCny: 7,
+      selectedUsageShare: 1,
+      totalUsageTokens: 700,
+      totalUsageCostCny: 7,
+      contributingTools: [
+        { tool: "antigravity", label: "Antigravity", tokens: 700, costCny: 7, share: 1 },
+      ],
+    },
+    {
+      ...base,
+      provider: "antigravity",
+      tool: "antigravity",
+      label: "Antigravity",
+      accountKey: "antigravity:aaaa1111aaaa1111",
+      window: "weekly",
+      selectedUsageTokens: 700,
+      selectedUsageCostCny: 7,
+      selectedUsageShare: 1,
+      totalUsageTokens: 700,
+      totalUsageCostCny: 7,
+      contributingTools: [
+        { tool: "antigravity", label: "Antigravity", tokens: 700, costCny: 7, share: 1 },
+      ],
+    },
+    {
+      ...base,
+      provider: "antigravity",
+      tool: "antigravity",
+      label: "Antigravity",
+      accountKey: "antigravity:aaaa1111aaaa1111",
+      window: "bucket:3p-5h",
+      selectedUsageTokens: 300,
+      selectedUsageCostCny: 3,
+      selectedUsageShare: 1,
+      totalUsageTokens: 300,
+      totalUsageCostCny: 3,
+      contributingTools: [
+        { tool: "antigravity", label: "Antigravity", tokens: 300, costCny: 3, share: 1 },
+      ],
+    },
+  ]);
+  assert.equal(agRes.groups[0]?.totalUsageTokens, 1000);
+  assert.equal(agRes.groups[0]?.selectedUsageTokens, 1000);
+  assert.equal(agRes.groups[0]?.selectedUsageShare, 1);
+  assert.equal(agRes.groups[0]?.contributingTools[0]?.tokens, 1000);
 });
 
 function window(): QuotaWindow {

@@ -10,10 +10,16 @@ export interface QuotaConsumptionParams {
   day?: string | null;
   from?: number | null;
   to?: number | null;
+  tools?: string[];
   revision?: string;
 }
 
-const consumptionCache = new Map<string, QuotaConsumptionItem[]>();
+interface CachedConsumption {
+  items: QuotaConsumptionItem[];
+  filteredByTools: boolean;
+}
+
+const consumptionCache = new Map<string, CachedConsumption>();
 const MAX_CONSUMPTION_CACHE = 24;
 let cachedHiddenCards: string[] = [];
 let hiddenCardsRevision: string | null = null;
@@ -28,13 +34,19 @@ registerHiddenCachePruner(
 
 export function useQuotaConsumption(params: QuotaConsumptionParams): {
   items: QuotaConsumptionItem[];
+  filteredByTools: boolean;
   hiddenQuotaCards: string[];
   animate: boolean;
   updating: boolean;
   error: boolean;
 } {
+  const toolsKey = useMemo(
+    () => (params.tools ?? []).filter(Boolean).slice().sort().join(","),
+    [params.tools],
+  );
   // Precedence: explicit `day` drill-down overrides custom `from`/`to` and parent `range`.
   const resolved = useMemo(() => {
+    const tools = toolsKey ? toolsKey.split(",") : undefined;
     if (params.day) {
       return {
         device: params.device,
@@ -42,6 +54,7 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
         range: undefined,
         from: undefined,
         to: undefined,
+        tools,
       };
     }
     return {
@@ -50,8 +63,9 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
       range: params.range && params.range !== "custom" ? params.range : undefined,
       from: params.from ?? undefined,
       to: params.to ?? undefined,
+      tools,
     };
-  }, [params.device, params.day, params.range, params.from, params.to]);
+  }, [params.device, params.day, params.range, params.from, params.to, toolsKey]);
 
   const queryKey = JSON.stringify([
     params.boundary,
@@ -60,13 +74,18 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
     resolved.day ?? "",
     resolved.from ?? null,
     resolved.to ?? null,
+    toolsKey,
   ]);
-  const [state, setState] = useState(() => ({
-    key: queryKey,
-    boundary: params.boundary,
-    items: consumptionCache.get(queryKey) ?? [],
-    animate: false,
-  }));
+  const [state, setState] = useState(() => {
+    const cached = consumptionCache.get(queryKey);
+    return {
+      key: queryKey,
+      boundary: params.boundary,
+      items: cached?.items ?? [],
+      filteredByTools: cached?.filteredByTools ?? Boolean(toolsKey),
+      animate: false,
+    };
+  });
   const requestSeq = useRef(0);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState(false);
@@ -110,8 +129,9 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
             item.status === "insufficient" ||
             item.status === "no_samples",
         );
+        const filteredByTools = Boolean(res.filteredByTools ?? toolsKey);
         consumptionCache.delete(queryKey);
-        consumptionCache.set(queryKey, next);
+        consumptionCache.set(queryKey, { items: next, filteredByTools });
         while (consumptionCache.size > MAX_CONSUMPTION_CACHE) {
           const oldest = consumptionCache.keys().next().value;
           if (oldest === undefined) break;
@@ -124,6 +144,7 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
             key: queryKey,
             boundary: params.boundary,
             items: next,
+            filteredByTools,
             animate: visible && previous.key !== queryKey && previous.boundary === params.boundary,
           }));
           setUpdating(false);
@@ -141,11 +162,16 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
     };
   }, [queryKey, resolved, params.revision, params.boundary, params.commitAux]);
 
+  const matched = state.boundary === params.boundary && state.key === queryKey;
+  const cached = matched ? undefined : consumptionCache.get(queryKey);
   return {
-    items: state.boundary === params.boundary ? state.items : [],
+    items: matched ? state.items : (cached?.items ?? []),
+    filteredByTools: matched
+      ? state.filteredByTools
+      : (cached?.filteredByTools ?? Boolean(toolsKey)),
     hiddenQuotaCards,
-    animate: state.animate,
-    updating,
+    animate: matched ? state.animate : false,
+    updating: matched ? updating : !cached,
     error,
   };
 }

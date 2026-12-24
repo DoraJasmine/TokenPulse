@@ -508,6 +508,7 @@ function UsageContent({
     day: tableFilter.day,
     from: tableFilter.from,
     to: tableFilter.to,
+    tools: toolsSel,
     revision: version,
     commitAux,
   });
@@ -982,6 +983,7 @@ function UsageContent({
         animate={quotaConsumption.animate}
         updating={quotaConsumption.updating && !error}
         items={quotaConsumption.items}
+        filteredByTools={quotaConsumption.filteredByTools}
         hiddenQuotaCards={quotaConsumption.hiddenQuotaCards}
         onOpenQuota={onOpenQuota}
       />
@@ -1046,6 +1048,10 @@ function UsageContent({
             baseFilter={tableFilter}
             currency={currency}
             fxRate={fxRate}
+            toolLabels={Object.fromEntries([
+              ...(meta?.tools ?? []).map((t) => [t.id, t.label] as const),
+              ...(data?.tools ?? []).map((t) => [t.tool, t.label] as const),
+            ])}
             onClose={() => setSelectedModel(null)}
             onInspectRequests={() => {
               setModelsSel([selectedModel.model]);

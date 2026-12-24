@@ -284,6 +284,11 @@ pub(super) fn enrich_native_items(
                      WHERE parent.host_instance_id = l.host_instance_id
                        AND parent.host_session_id = l.parent_host_session_id
                      ORDER BY parent.native_scope IS NULL, parent.updated_at DESC, parent.tool, parent.acp_session_id
+                     LIMIT 1),
+                    (SELECT parent.agent_id FROM session_links parent
+                     WHERE parent.host_instance_id = l.host_instance_id
+                       AND parent.host_session_id = l.parent_host_session_id
+                     ORDER BY parent.native_scope IS NULL, parent.updated_at DESC, parent.tool, parent.acp_session_id
                      LIMIT 1)
              FROM page p CROSS JOIN session_links l
              ON l.tool = p.tool AND l.acp_session_id = p.session_id
@@ -323,7 +328,17 @@ pub(super) fn enrich_native_items(
             }
             if item.session.relation.parent_session_id.is_none() {
                 item.session.relation.parent_session_id = row.get(2)?;
-                item.parent_tool = row.get(9)?;
+                let parent_tool_raw: Option<String> = row.get(9)?;
+                let parent_agent_id: Option<String> = row.get(10)?;
+                item.parent_tool = parent_tool_raw.map(|raw| {
+                    if let (Some(base), Some(agent_id)) =
+                        (Tool::from_id(&raw), parent_agent_id.as_deref())
+                    {
+                        desktop_host::host_agent_tool_key(base, agent_id)
+                    } else {
+                        raw
+                    }
+                });
             }
             if item.session.relation.session_origin.is_none() {
                 item.session.relation.session_origin = row.get(5)?;
@@ -343,6 +358,7 @@ pub(super) fn load_host_only_items(
     filter: &SessionListFilter<'_>,
     table: &str,
     has_archived: bool,
+    has_tool_instance: bool,
 ) -> Result<(Vec<SessionListItem>, BTreeMap<String, usize>)> {
     if !has_archived && filter.archived == Some(true) {
         return Ok((Vec::new(), BTreeMap::new()));
@@ -360,6 +376,12 @@ pub(super) fn load_host_only_items(
                 l.title, l.project_path, l.origin, l.model,
                 l.created_at, l.updated_at, l.takeover_linked, {archived_expr},
                 (SELECT parent.tool FROM session_links parent
+                 WHERE parent.host_instance_id = l.host_instance_id
+                   AND parent.host_session_id = l.parent_host_session_id
+                 ORDER BY parent.native_scope IS NULL, parent.updated_at DESC, parent.tool, parent.acp_session_id
+                 LIMIT 1),
+                l.agent_id,
+                (SELECT parent.agent_id FROM session_links parent
                  WHERE parent.host_instance_id = l.host_instance_id
                    AND parent.host_session_id = l.parent_host_session_id
                  ORDER BY parent.native_scope IS NULL, parent.updated_at DESC, parent.tool, parent.acp_session_id
@@ -391,13 +413,14 @@ pub(super) fn load_host_only_items(
         .map(str::to_lowercase);
 
     while let Some(row) = rows.next()? {
-        if let Some((tool_id, item)) = host_only_row_to_item(
+        if let Some((tool_key, item)) = host_only_row_to_item(
             row,
             filter,
             search_lower.as_deref(),
             parents_with_children.as_ref(),
+            has_tool_instance,
         )? {
-            *tool_counts.entry(tool_id).or_default() += 1;
+            *tool_counts.entry(tool_key).or_default() += 1;
             if let Some(item) = item {
                 matched.push(item);
             }
@@ -500,11 +523,16 @@ fn is_host_only_sub_session(parent_session_id: Option<&str>, origin: Option<&str
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Projects host-only session_links rows with full filter, search, and sandbox tool_key parity"
+)]
 fn host_only_row_to_item(
     row: &rusqlite::Row<'_>,
     filter: &SessionListFilter<'_>,
     search_lower: Option<&str>,
     parents_with_children: Option<&BTreeSet<(String, String)>>,
+    has_tool_instance: bool,
 ) -> rusqlite::Result<Option<(String, Option<SessionListItem>)>> {
     let host_instance_id: String = row.get(0)?;
     let host_session_id: String = row.get(1)?;
@@ -522,7 +550,23 @@ fn host_only_row_to_item(
     let updated_at: Option<i64> = row.get(10)?;
     let takeover_linked = row.get::<_, i64>(11)? != 0;
     let archived = row.get::<_, i64>(12)? != 0;
-    let parent_tool: Option<String> = row.get(13)?;
+    let parent_tool_raw: Option<String> = row.get(13)?;
+    let agent_id: String = row.get(14)?;
+    let parent_agent_id: Option<String> = row.get(15)?;
+    let tool_key = if has_tool_instance {
+        desktop_host::host_agent_tool_key(tool, &agent_id)
+    } else {
+        tool_id.clone()
+    };
+    let parent_tool = parent_tool_raw.map(|raw| {
+        if has_tool_instance
+            && let (Some(base), Some(p_agent)) = (Tool::from_id(&raw), parent_agent_id.as_deref())
+        {
+            desktop_host::host_agent_tool_key(base, p_agent)
+        } else {
+            raw
+        }
+    });
 
     if let Some(want_parent) = filter
         .parent_session_id
@@ -569,15 +613,16 @@ fn host_only_row_to_item(
         }
     }
 
-    if !filter.includes_tool(&tool_id) {
-        return Ok(Some((tool_id, None)));
+    if !filter.includes_tool(&tool_key) {
+        return Ok(Some((tool_key, None)));
     }
 
     let scope = format!("desktop-host:{host_instance_id}").into_bytes();
     Ok(Some((
-        tool_id,
+        tool_key.clone(),
         Some(SessionListItem {
             tool,
+            tool_key,
             session: IndexedSession {
                 key: SessionKey {
                     scope,

@@ -2,7 +2,7 @@
 import { SingleSelect } from "./FilterDropdown";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Currency, SeriesItem, TrendMetricMode } from "../types";
-import { fmtLatency, fmtMoney, fmtPct, fmtSpeed, fmtTokensCompact, seriesColor, toolColor } from "../lib/format";
+import { fmtLatency, fmtMoney, fmtPct, fmtSpeed, fmtTokensCompact, pickSeriesColor } from "../lib/format";
 import {
   computeTrendFooterStats,
   formatLocalYmd,
@@ -241,9 +241,9 @@ export function TrendAreaChart({
   const effectiveChartType: ChartType = isRateMetric ? "area" : chartType;
   const effectiveMode: ChartMode = isRateMetric ? "overlay" : mode;
 
-  const enrichedSeries = useMemo(
-    () =>
-      series.map((item, idx) => {
+  const enrichedSeries = useMemo(() => {
+    const usedColors = new Set<string>();
+    return series.map((item, idx) => {
         const nullableData: (number | null)[] =
           metric === "cost"
             ? item.valuesCost
@@ -263,15 +263,14 @@ export function TrendAreaChart({
           : data.reduce((acc, v) => acc + Math.max(0, v), 0);
         return {
           ...item,
-          color: toolColor(item.key) ?? seriesColor(item.key, idx),
+          color: pickSeriesColor(item.key, idx, usedColors),
           nullableData,
           data,
           validCount: valid.length,
           total,
         };
-      }),
-    [series, metric, isRateMetric],
-  );
+      });
+  }, [series, metric, isRateMetric]);
 
   const visibleSeries = useMemo(
     () => enrichedSeries.filter((item) => !hidden.has(item.key)),

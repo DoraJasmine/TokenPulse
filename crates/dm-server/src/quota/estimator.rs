@@ -1,5 +1,7 @@
 //! Official quota consumption from observed windows and optional usage attribution.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use chrono::DateTime;
 use dm_core::Tool;
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,8 @@ pub struct UsageEntry {
     pub device: Option<String>,
     pub time: i64,
     pub tool: Tool,
+    pub tool_key: String,
+    pub model_provider: Option<String>,
     pub model_resolved: String,
     pub input_other: f64,
     pub input_cache_read: f64,
@@ -55,6 +59,16 @@ impl UsageEntry {
     }
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolUsageShare {
+    pub tool: String,
+    pub label: String,
+    pub tokens: i64,
+    pub cost_cny: f64,
+    pub share: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct QuotaConsumptionQuery<'a> {
     pub provider: &'a str,
@@ -66,6 +80,9 @@ pub struct QuotaConsumptionQuery<'a> {
     pub from_ms: i64,
     pub to_ms: i64,
     pub attribution_supported: bool,
+    pub share_attribution_supported: bool,
+    pub selected_tools: Option<&'a BTreeSet<String>>,
+    pub tool_labels: Option<&'a BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -91,6 +108,18 @@ pub struct QuotaConsumptionItem {
     pub sample_coverage: &'static str,
     pub usage_tokens: Option<i64>,
     pub usage_cost_cny: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_usage_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_usage_cost_cny: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_usage_share: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_usage_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_usage_cost_cny: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributing_tools: Vec<ToolUsageShare>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,12 +170,24 @@ fn collect_window_observations<'a>(
     observations
 }
 
+struct ComputedAttribution {
+    usage_tokens: Option<i64>,
+    usage_cost_cny: Option<f64>,
+    attribution_status: &'static str,
+    selected_usage_tokens: Option<i64>,
+    selected_usage_cost_cny: Option<f64>,
+    selected_usage_share: Option<f64>,
+    total_usage_tokens: Option<i64>,
+    total_usage_cost_cny: Option<f64>,
+    contributing_tools: Vec<ToolUsageShare>,
+}
+
 fn empty_consumption_item(
     query: &QuotaConsumptionQuery<'_>,
     status: &'static str,
     sample_coverage: &'static str,
     only: Option<&QuotaSample>,
-    usage: (Option<i64>, Option<f64>, &'static str),
+    usage: ComputedAttribution,
 ) -> QuotaConsumptionItem {
     QuotaConsumptionItem {
         provider: query.provider.to_owned(),
@@ -155,7 +196,7 @@ fn empty_consumption_item(
         account_key: query.account_key.to_owned(),
         window: query.window.to_owned(),
         status,
-        attribution_status: usage.2,
+        attribution_status: usage.attribution_status,
         delta_percent: None,
         start_used_percent: only.map(|s| s.used_percent),
         end_used_percent: only.map(|s| s.used_percent),
@@ -171,10 +212,145 @@ fn empty_consumption_item(
         ),
         has_offline_gap: false,
         sample_coverage,
-        usage_tokens: usage.0,
-        usage_cost_cny: usage.1,
+        usage_tokens: usage.usage_tokens,
+        usage_cost_cny: usage.usage_cost_cny,
+        selected_usage_tokens: usage.selected_usage_tokens,
+        selected_usage_cost_cny: usage.selected_usage_cost_cny,
+        selected_usage_share: usage.selected_usage_share,
+        total_usage_tokens: usage.total_usage_tokens,
+        total_usage_cost_cny: usage.total_usage_cost_cny,
+        contributing_tools: usage.contributing_tools,
         devices: Vec::new(),
         plan_type: None,
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::too_many_lines,
+    reason = "Aggregates window usage totals and per-tool share breakdown in a single pass"
+)]
+fn compute_attribution<'a>(
+    query: &QuotaConsumptionQuery<'_>,
+    records: impl IntoIterator<Item = &'a UsageEntry>,
+) -> ComputedAttribution {
+    if !query.attribution_supported && !query.share_attribution_supported {
+        return ComputedAttribution {
+            usage_tokens: None,
+            usage_cost_cny: None,
+            attribution_status: "no_attribution",
+            selected_usage_tokens: None,
+            selected_usage_cost_cny: None,
+            selected_usage_share: None,
+            total_usage_tokens: None,
+            total_usage_cost_cny: None,
+            contributing_tools: Vec::new(),
+        };
+    }
+
+    let mut tok = 0.0_f64;
+    let mut cost = 0.0_f64;
+    let mut per_tool: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    for entry in records {
+        if entry.time >= query.from_ms
+            && entry.time <= query.to_ms
+            && belongs_to_provider(entry, query.provider, query.window)
+        {
+            let entry_tok = entry.total_tokens();
+            tok += entry_tok;
+            cost += entry.cost_cny;
+            let tool_key = if entry.tool_key.is_empty() {
+                entry.tool.id().to_owned()
+            } else {
+                entry.tool_key.clone()
+            };
+            let agg = per_tool.entry(tool_key).or_insert((0.0, 0.0));
+            agg.0 += entry_tok;
+            agg.1 += entry.cost_cny;
+        }
+    }
+
+    let round4 = |v: f64| (v * 10_000.0).round() / 10_000.0;
+    let (usage_tokens, usage_cost_cny, attribution_status) = if query.attribution_supported {
+        (Some(tok.round() as i64), Some(round4(cost)), "attributed")
+    } else {
+        (None, None, "no_attribution")
+    };
+
+    if !query.share_attribution_supported || tok <= 0.0 {
+        return ComputedAttribution {
+            usage_tokens,
+            usage_cost_cny,
+            attribution_status,
+            selected_usage_tokens: None,
+            selected_usage_cost_cny: None,
+            selected_usage_share: None,
+            total_usage_tokens: None,
+            total_usage_cost_cny: None,
+            contributing_tools: Vec::new(),
+        };
+    }
+
+    let empty_labels = BTreeMap::new();
+    let labels = query.tool_labels.unwrap_or(&empty_labels);
+    let share_of = |t: f64, c: f64| -> f64 {
+        let raw = if cost > 1e-9 {
+            c / cost
+        } else if tok > 0.0 {
+            t / tok
+        } else {
+            0.0
+        };
+        round4(raw.clamp(0.0, 1.0))
+    };
+
+    let mut contributing_tools: Vec<ToolUsageShare> = per_tool
+        .iter()
+        .filter(|(_, (t, _))| *t > 0.0)
+        .map(|(tool_key, (t, c))| ToolUsageShare {
+            tool: tool_key.clone(),
+            label: crate::usage_paths::display_tool_label(tool_key, labels),
+            tokens: t.round() as i64,
+            cost_cny: round4(*c),
+            share: share_of(*t, *c),
+        })
+        .collect();
+    contributing_tools.sort_by(|a, b| {
+        b.share
+            .total_cmp(&a.share)
+            .then_with(|| b.tokens.cmp(&a.tokens))
+            .then_with(|| a.tool.cmp(&b.tool))
+    });
+
+    let (selected_usage_tokens, selected_usage_cost_cny, selected_usage_share) =
+        if let Some(selected) = query.selected_tools.filter(|s| !s.is_empty()) {
+            let mut sel_tok = 0.0_f64;
+            let mut sel_cost = 0.0_f64;
+            for (tool_key, (t, c)) in &per_tool {
+                if selected.contains(tool_key) {
+                    sel_tok += *t;
+                    sel_cost += *c;
+                }
+            }
+            (
+                Some(sel_tok.round() as i64),
+                Some(round4(sel_cost)),
+                Some(share_of(sel_tok, sel_cost)),
+            )
+        } else {
+            (None, None, None)
+        };
+
+    ComputedAttribution {
+        usage_tokens,
+        usage_cost_cny,
+        attribution_status,
+        selected_usage_tokens,
+        selected_usage_cost_cny,
+        selected_usage_share,
+        total_usage_tokens: Some(tok.round() as i64),
+        total_usage_cost_cny: Some(round4(cost)),
+        contributing_tools,
     }
 }
 
@@ -185,26 +361,7 @@ pub fn compute_quota_consumption<'a>(
     samples: &ResolvedSampleIndex,
     records: impl IntoIterator<Item = &'a UsageEntry>,
 ) -> QuotaConsumptionItem {
-    let usage = if query.attribution_supported {
-        let mut tok = 0.0;
-        let mut cost = 0.0;
-        for entry in records {
-            if entry.time >= query.from_ms
-                && entry.time <= query.to_ms
-                && belongs_to_provider(entry, query.provider, query.window)
-            {
-                tok += entry.total_tokens();
-                cost += entry.cost_cny;
-            }
-        }
-        (
-            Some(tok.round() as i64),
-            Some((cost * 10_000.0).round() / 10_000.0),
-            "attributed",
-        )
-    } else {
-        (None, None, "no_attribution")
-    };
+    let usage = compute_attribution(query, records);
 
     let obs = collect_window_observations(query, samples);
     if obs.is_empty() {
@@ -257,7 +414,7 @@ pub fn compute_quota_consumption<'a>(
         account_key: query.account_key.to_owned(),
         window: query.window.to_owned(),
         status: if crossed_reset { "reset" } else { "available" },
-        attribution_status: usage.2,
+        attribution_status: usage.attribution_status,
         delta_percent: Some((delta * 100.0).round() / 100.0),
         start_used_percent: obs.first().map(|(_, s)| s.used_percent),
         end_used_percent: obs.last().map(|(_, s)| s.used_percent),
@@ -272,8 +429,14 @@ pub fn compute_quota_consumption<'a>(
             .count(),
         has_offline_gap,
         sample_coverage: if partial { "partial" } else { "full" },
-        usage_tokens: usage.0,
-        usage_cost_cny: usage.1,
+        usage_tokens: usage.usage_tokens,
+        usage_cost_cny: usage.usage_cost_cny,
+        selected_usage_tokens: usage.selected_usage_tokens,
+        selected_usage_cost_cny: usage.selected_usage_cost_cny,
+        selected_usage_share: usage.selected_usage_share,
+        total_usage_tokens: usage.total_usage_tokens,
+        total_usage_cost_cny: usage.total_usage_cost_cny,
+        contributing_tools: usage.contributing_tools,
         devices: Vec::new(),
         plan_type: None,
     }
@@ -370,26 +533,20 @@ fn parse_iso_ms(raw: &str) -> i64 {
     DateTime::parse_from_rfc3339(raw).map_or(0, |dt| dt.timestamp_millis())
 }
 
-fn belongs_to_provider(entry: &UsageEntry, provider: &str, window: &str) -> bool {
-    match provider {
-        "antigravity" => {
-            entry.tool == Tool::Antigravity
-                && entry.model_resolved.to_ascii_lowercase().contains("gemini")
-                    != window.starts_with("bucket:3p-")
-        }
-        "openai" => {
-            entry.tool == Tool::Codex
-                || (entry.tool == Tool::Omp && {
-                    let model = entry.model_resolved.to_ascii_lowercase();
-                    model.contains("gpt") || model.starts_with('o') || model.contains("codex")
-                })
-        }
-        "kimi" => {
-            entry.tool == Tool::KimiCode
-                || entry.model_resolved.to_ascii_lowercase().contains("kimi")
-        }
-        _ => false,
+pub(super) fn belongs_to_provider(entry: &UsageEntry, provider: &str, window: &str) -> bool {
+    let inferred = crate::quota::registry::infer_usage_provider(
+        entry.tool,
+        entry.model_provider.as_deref(),
+        &entry.model_resolved,
+    );
+    if inferred != Some(provider) {
+        return false;
     }
+    if provider == "antigravity" {
+        return entry.model_resolved.to_ascii_lowercase().contains("gemini")
+            != window.starts_with("bucket:3p-");
+    }
+    true
 }
 
 #[cfg(test)]
@@ -416,6 +573,8 @@ mod tests {
             device: None,
             time: parse_iso_ms(ts),
             tool: Tool::Codex,
+            tool_key: Tool::Codex.id().to_owned(),
+            model_provider: None,
             model_resolved: "gpt-5".into(),
             input_other: input,
             input_cache_read: cache_read,
@@ -426,6 +585,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Covers stable, zero, reset, insufficient, and no-attribution scenarios together"
+    )]
     fn quota_consumption_handles_stable_zero_reset_insufficient_and_no_attribution() {
         let samples = vec![
             mk_sample("2026-06-01T09:50:00Z", 10.0, "2026-06-01T15:00:00Z"),
@@ -456,6 +619,9 @@ mod tests {
                 from_ms: parse_iso_ms("2026-06-01T10:00:00Z"),
                 to_ms: parse_iso_ms("2026-06-01T11:00:00Z"),
                 attribution_supported: true,
+                share_attribution_supported: true,
+                selected_tools: None,
+                tool_labels: None,
             },
             &index,
             &records,
@@ -478,6 +644,9 @@ mod tests {
                 from_ms: parse_iso_ms("2026-06-01T10:30:00Z"),
                 to_ms: parse_iso_ms("2026-06-01T12:00:00Z"),
                 attribution_supported: true,
+                share_attribution_supported: true,
+                selected_tools: None,
+                tool_labels: None,
             },
             &index,
             &records,
@@ -497,6 +666,9 @@ mod tests {
                 from_ms: parse_iso_ms("2026-06-01T10:00:00Z"),
                 to_ms: parse_iso_ms("2026-06-01T17:00:00Z"),
                 attribution_supported: false,
+                share_attribution_supported: false,
+                selected_tools: None,
+                tool_labels: None,
             },
             &index,
             &records,
@@ -522,6 +694,9 @@ mod tests {
                 from_ms: parse_iso_ms("2026-05-01T00:00:00Z"),
                 to_ms: parse_iso_ms("2026-05-02T00:00:00Z"),
                 attribution_supported: true,
+                share_attribution_supported: true,
+                selected_tools: None,
+                tool_labels: None,
             },
             &index,
             &records,
@@ -634,6 +809,9 @@ mod tests {
                 from_ms: parse_iso_ms("2026-12-13T00:00:00Z"),
                 to_ms: parse_iso_ms("2026-12-13T15:00:00Z"),
                 attribution_supported: false,
+                share_attribution_supported: false,
+                selected_tools: None,
+                tool_labels: None,
             },
             &index,
             &[],
@@ -684,6 +862,9 @@ mod tests {
                 from_ms: parse_iso_ms("2026-12-13T00:00:00Z"),
                 to_ms: parse_iso_ms("2026-12-13T12:00:00Z"),
                 attribution_supported: false,
+                share_attribution_supported: false,
+                selected_tools: None,
+                tool_labels: None,
             },
             &offline_index,
             &[],
@@ -720,6 +901,9 @@ mod tests {
             from_ms: parse_iso_ms(&samples[0].sampled_at),
             to_ms: parse_iso_ms(&samples[3].sampled_at),
             attribution_supported: true,
+            share_attribution_supported: true,
+            selected_tools: None,
+            tool_labels: None,
         };
         let item = compute_quota_consumption(&query, &index, &[]);
         assert_eq!(item.reset_count, 0);
@@ -775,6 +959,7 @@ mod tests {
             .collect::<Vec<_>>();
         let usage = |model: &str, tokens| UsageEntry {
             tool: Tool::Antigravity,
+            tool_key: Tool::Antigravity.id().to_owned(),
             model_resolved: model.into(),
             ..mk_usage("2026-12-14T01:30:00Z", tokens, 0.0, 0.0, 1.0)
         };
@@ -795,6 +980,9 @@ mod tests {
             from_ms,
             to_ms,
             attribution_supported: true,
+            share_attribution_supported: true,
+            selected_tools: None,
+            tool_labels: None,
         };
         let item = compute_quota_consumption(&query, &index, &records);
         assert_eq!(item.reset_count, 0);
@@ -851,6 +1039,9 @@ mod tests {
                 from_ms: parse_iso_ms("2026-12-14T00:00:00Z"),
                 to_ms: parse_iso_ms("2026-12-14T10:00:00Z"),
                 attribution_supported: false,
+                share_attribution_supported: false,
+                selected_tools: None,
+                tool_labels: None,
             },
             &index,
             &[],
@@ -897,6 +1088,9 @@ mod tests {
                 from_ms: parse_iso_ms("2026-12-14T01:00:00Z"),
                 to_ms: parse_iso_ms("2026-12-14T04:00:00Z"),
                 attribution_supported: false,
+                share_attribution_supported: false,
+                selected_tools: None,
+                tool_labels: None,
             },
             &index,
             &[],
@@ -965,6 +1159,9 @@ mod tests {
                 from_ms: parse_iso_ms("2026-12-14T00:00:00Z"),
                 to_ms: parse_iso_ms("2026-12-14T01:00:00Z"),
                 attribution_supported: false,
+                share_attribution_supported: false,
+                selected_tools: None,
+                tool_labels: None,
             },
             &index,
             &[],

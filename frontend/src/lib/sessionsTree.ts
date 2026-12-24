@@ -97,6 +97,11 @@ export function childGroupLabel(
   return parts.length > 0 ? parts.join(" · ") : `${totalSubCount} 子项`;
 }
 
+function baseToolKey(tool: string): string {
+  const idx = tool.indexOf("@kettu:");
+  return idx > 0 ? tool.slice(0, idx) : tool;
+}
+
 function sessionNodeKey(item: SessionListItem): string {
   return `${item.peerDevice ?? "local"}:${item.tool}:${item.sessionScope ?? ""}:${item.sessionId}`;
 }
@@ -115,10 +120,13 @@ function resolveParentNodeKey(
   // 2. Host-linked / cross-tool match (non-WSL only).
   if (child.hostLinked || child.hostOnly || (child.parentTool && child.parentTool !== child.tool)) {
     const desiredTool = child.parentTool || child.tool;
-    const candidates = byHostId.get(`${device}:${pid}`) ?? [];
-    const exactTool = candidates.find(
-      (c) => c.tool === desiredTool && !(c.sessionScope ?? "").toLowerCase().startsWith("\\\\wsl"),
+    const desiredBase = baseToolKey(desiredTool);
+    const candidates = (byHostId.get(`${device}:${pid}`) ?? []).filter(
+      (c) => !(c.sessionScope ?? "").toLowerCase().startsWith("\\\\wsl"),
     );
+    const exactTool =
+      candidates.find((c) => c.tool === desiredTool) ??
+      candidates.find((c) => baseToolKey(c.tool) === desiredBase);
     if (exactTool) return sessionNodeKey(exactTool);
   }
   return null;

@@ -160,6 +160,11 @@ export function UsageSummarySection({
     [data?.tools],
   );
 
+  const toolLabelMap = useMemo(
+    () => new Map((data?.tools ?? []).map((t) => [t.tool, t.label] as const)),
+    [data?.tools],
+  );
+
   const rankedModels = useMemo(
     () =>
       [...(data?.models ?? [])]
@@ -444,6 +449,7 @@ export function UsageSummarySection({
                           active={modelsSel.length === 1 && modelsSel[0] === row.model}
                           currency={currency}
                           fxRate={fxRate}
+                          toolLabelMap={toolLabelMap}
                           onToggle={onToggleModel}
                         />
                       </li>
@@ -597,6 +603,7 @@ function ModelContribRow({
   active,
   currency,
   fxRate,
+  toolLabelMap,
   onToggle,
 }: {
   row: ModelRow;
@@ -605,6 +612,7 @@ function ModelContribRow({
   active: boolean;
   currency: Currency;
   fxRate: number;
+  toolLabelMap: Map<string, string>;
   onToggle: (modelId: string) => void;
 }) {
   const display = row.modelDisplay || row.model;
@@ -644,7 +652,9 @@ function ModelContribRow({
             {row.tools && row.tools.length > 0 ? (
               <>
                 <dt className="text-muted-foreground">所属工具</dt>
-                <dd className="text-right text-foreground">{row.tools.join(" / ")}</dd>
+                <dd className="text-right text-foreground">
+                  {row.tools.map((id) => toolLabelMap.get(id) ?? id).join(" / ")}
+                </dd>
               </>
             ) : null}
           </DetailList>

@@ -43,8 +43,71 @@ pub struct ConsumptionQuery {
     pub to: Option<i64>,
     #[serde(alias = "tool")]
     pub provider: Option<String>,
+    pub tools: Option<String>,
     #[serde(rename = "accountKey")]
     pub account_key: Option<String>,
+}
+
+fn parse_selected_tools(raw: Option<&str>) -> Result<BTreeSet<String>, &'static str> {
+    let mut out = BTreeSet::new();
+    let Some(raw) = raw else {
+        return Ok(out);
+    };
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed = dm_core::ToolKey::parse(trimmed).ok_or("invalid_tool")?;
+        out.insert(parsed.as_wire());
+    }
+    Ok(out)
+}
+
+fn tool_owns_bucket(
+    tool_key: &str,
+    provider: &str,
+    bucket: &SampleBucket,
+    bucket_devices: &[String],
+    accounts_per_provider_device: &BTreeMap<(String, String), BTreeSet<SampleBucket>>,
+    resolved_bindings: &BTreeMap<(String, String, String), SampleBucket>,
+    sandbox_owned_buckets: &BTreeSet<SampleBucket>,
+) -> bool {
+    let Some(parsed) = dm_core::ToolKey::parse(tool_key) else {
+        return false;
+    };
+    if super::registry::provider_for_tool(parsed.base().id()).is_none_or(|def| def.id != provider) {
+        return false;
+    }
+    // Check explicit device-scoped bindings first.
+    let mut matched_binding = false;
+    let mut had_any_binding = false;
+    for dev in bucket_devices {
+        if let Some(bound) =
+            resolved_bindings.get(&(dev.clone(), tool_key.to_owned(), provider.to_owned()))
+        {
+            had_any_binding = true;
+            if bound == bucket {
+                matched_binding = true;
+            }
+        }
+    }
+    if had_any_binding {
+        return matched_binding;
+    }
+    if !parsed.is_sandbox() {
+        return !sandbox_owned_buckets.contains(bucket);
+    }
+    // Unbound Kettu sandbox: fail closed when multiple accounts exist for this
+    // provider on any of the bucket's devices (or when another sandbox owns it).
+    if sandbox_owned_buckets.contains(bucket) || bucket_devices.is_empty() {
+        return false;
+    }
+    bucket_devices.iter().all(|dev| {
+        accounts_per_provider_device
+            .get(&(provider.to_owned(), dev.clone()))
+            .is_some_and(|set| set.len() <= 1)
+    })
 }
 
 pub(super) fn resolve_consumption_window(
@@ -204,6 +267,10 @@ struct ConsumptionIdentity {
     attribution_supported: bool,
 }
 
+fn is_retired_consumption_window(provider: &str, window: &str) -> bool {
+    provider == "kimi" && matches!(window.to_ascii_lowercase().as_str(), "weekly" | "7d")
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Internal accumulator passes bucket metadata maps explicitly"
@@ -246,6 +313,9 @@ fn note_provider(
         && super::registry::provider_def(&quota.provider)
             .is_some_and(|def| def.supports_attribution);
     for window in &quota.windows {
+        if is_retired_consumption_window(&quota.provider, &window.kind) {
+            continue;
+        }
         identities
             .entry((bucket.clone(), window.kind.clone()))
             .or_insert_with(|| ConsumptionIdentity {
@@ -257,7 +327,8 @@ fn note_provider(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_consumption_items<'a>(
     cached_providers: &[ProviderQuota],
     remote_peers: &[(String, Vec<ProviderQuota>)],
@@ -268,6 +339,37 @@ pub(super) fn build_consumption_items<'a>(
     to_ms: i64,
     filter_provider: Option<&str>,
     filter_account_key: Option<&str>,
+) -> Vec<QuotaConsumptionItem> {
+    build_consumption_items_with_context(
+        cached_providers,
+        remote_peers,
+        peer_summaries,
+        index,
+        records,
+        from_ms,
+        to_ms,
+        filter_provider,
+        filter_account_key,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(super) fn build_consumption_items_with_context<'a>(
+    cached_providers: &[ProviderQuota],
+    remote_peers: &[(String, Vec<ProviderQuota>)],
+    peer_summaries: &[Arc<crate::sync::Summary>],
+    index: &ResolvedSampleIndex,
+    records: impl IntoIterator<Item = &'a UsageEntry, IntoIter: Clone>,
+    from_ms: i64,
+    to_ms: i64,
+    filter_provider: Option<&str>,
+    filter_account_key: Option<&str>,
+    selected_tools: &BTreeSet<String>,
+    sandbox_bindings: &BTreeMap<(String, String, String), String>,
+    kettu_labels: &BTreeMap<String, String>,
 ) -> Vec<QuotaConsumptionItem> {
     // The index quarantines polluted observations itself. A verified card additionally proves
     // that a pure legacy default on the same device is stale, even before its first new sample.
@@ -343,6 +445,9 @@ pub(super) fn build_consumption_items<'a>(
 
     for resolved in index.series_heads() {
         let sample = &resolved.sample;
+        if is_retired_consumption_window(&sample.provider, &sample.window) {
+            continue;
+        }
         let device = sample.device.as_deref().unwrap_or("local");
         if resolved.bucket.is_legacy_default()
             && has_verified_card(&verified_card_devices, device, &sample.provider)
@@ -411,6 +516,79 @@ pub(super) fn build_consumption_items<'a>(
                 .insert(bucket.clone());
         }
     }
+
+    // Resolve `(device_label, tool_key, provider) -> SampleBucket` bindings so Kettu sandboxes
+    // isolate both usage attribution and tool-linked filtering to their bound account per device.
+    let mut resolved_bindings: BTreeMap<(String, String, String), SampleBucket> = BTreeMap::new();
+    for ((raw_device, tool_key, provider), raw_account_key) in sandbox_bindings {
+        let dev = device_label(raw_device).to_owned();
+        let resolved_bucket = index
+            .bucket_for_key(provider, raw_account_key)
+            .filter(|bucket| {
+                account_keys.contains_key(bucket) && !suppressed_buckets.contains(bucket)
+            })
+            .or_else(|| {
+                account_keys
+                    .iter()
+                    .find(|(bucket, key)| {
+                        !suppressed_buckets.contains(*bucket)
+                            && bucket.provider().as_str() == provider
+                            && key.as_str() == raw_account_key
+                    })
+                    .map(|(bucket, _)| bucket.clone())
+            });
+        if let Some(bucket) = resolved_bucket {
+            resolved_bindings.insert((dev, tool_key.clone(), provider.clone()), bucket);
+        }
+    }
+    let mut native_bound_buckets: BTreeSet<SampleBucket> = BTreeSet::new();
+    let mut sandbox_bound_buckets: BTreeSet<SampleBucket> = BTreeSet::new();
+    for ((_dev, tool_key, _provider), bucket) in &resolved_bindings {
+        if dm_core::ToolKey::parse(tool_key).is_some_and(|k| k.is_sandbox()) {
+            sandbox_bound_buckets.insert(bucket.clone());
+        } else {
+            native_bound_buckets.insert(bucket.clone());
+        }
+    }
+    let sandbox_owned_buckets: BTreeSet<SampleBucket> = sandbox_bound_buckets
+        .difference(&native_bound_buckets)
+        .cloned()
+        .collect();
+    // When Kettu sandbox(es) own specific accounts on a device and exactly one
+    // non-sandbox account remains for that `(provider, device)`, bind the native tool to it.
+    let mut inferred_native: Vec<((String, String, String), SampleBucket)> = Vec::new();
+    for ((provider, dev), buckets) in &accounts_per_provider_device {
+        let Some(base_tool) = super::registry::provider_def(provider).and_then(|def| def.tool)
+        else {
+            continue;
+        };
+        let native_key = (dev.clone(), base_tool.id().to_owned(), provider.clone());
+        if resolved_bindings.contains_key(&native_key) {
+            continue;
+        }
+        if !buckets
+            .iter()
+            .any(|bucket| sandbox_owned_buckets.contains(bucket))
+        {
+            continue;
+        }
+        let remaining: Vec<SampleBucket> = buckets
+            .iter()
+            .filter(|bucket| !sandbox_owned_buckets.contains(*bucket))
+            .cloned()
+            .collect();
+        if remaining.len() == 1 {
+            inferred_native.push((native_key, remaining[0].clone()));
+        }
+    }
+    for (key, bucket) in inferred_native {
+        resolved_bindings.insert(key, bucket);
+    }
+    let mut bound_bucket_devices: BTreeSet<(String, SampleBucket)> = BTreeSet::new();
+    for ((dev, _tool_key, _provider), bucket) in &resolved_bindings {
+        bound_bucket_devices.insert((dev.clone(), bucket.clone()));
+    }
+
     let mut per_bucket: BTreeMap<SampleBucket, Vec<QuotaConsumptionItem>> = BTreeMap::new();
     for ((bucket, window), identity) in identities {
         if suppressed_buckets.contains(&bucket)
@@ -430,9 +608,31 @@ pub(super) fn build_consumption_items<'a>(
             .get(&bucket)
             .map_or(&[][..], Vec::as_slice);
         let ambiguous_multi_account = devices.iter().any(|dev| {
-            accounts_per_provider_device
+            let multi = accounts_per_provider_device
                 .get(&(identity.provider.clone(), dev.clone()))
-                .is_some_and(|set| set.len() > 1)
+                .is_some_and(|set| set.len() > 1);
+            multi && !bound_bucket_devices.contains(&(dev.clone(), bucket.clone()))
+        });
+        let filtered_records = records.clone().filter(|entry| {
+            if !matches_account_device(entry.device.as_deref(), devices) {
+                return false;
+            }
+            let entry_dev = device_label(entry.device.as_deref().unwrap_or("local"));
+            let entry_tool_key = if entry.tool_key.is_empty() {
+                entry.tool.id()
+            } else {
+                entry.tool_key.as_str()
+            };
+            if let Some(bound_bucket) = resolved_bindings.get(&(
+                entry_dev.to_owned(),
+                entry_tool_key.to_owned(),
+                identity.provider.clone(),
+            )) {
+                return bound_bucket == &bucket;
+            }
+            accounts_per_provider_device
+                .get(&(identity.provider.clone(), entry_dev.to_owned()))
+                .is_none_or(|set| set.len() <= 1)
         });
         let mut item = compute_quota_consumption(
             &QuotaConsumptionQuery {
@@ -445,11 +645,12 @@ pub(super) fn build_consumption_items<'a>(
                 from_ms,
                 to_ms,
                 attribution_supported: identity.attribution_supported && !ambiguous_multi_account,
+                share_attribution_supported: !ambiguous_multi_account,
+                selected_tools: (!selected_tools.is_empty()).then_some(selected_tools),
+                tool_labels: Some(kettu_labels),
             },
             index,
-            records
-                .clone()
-                .filter(|entry| matches_account_device(entry.device.as_deref(), devices)),
+            filtered_records,
         );
         // An old fallback hash may survive a successful /me lookup. Never hide a
         // sampled window, or an empty account still needed on another device.
@@ -470,6 +671,42 @@ pub(super) fn build_consumption_items<'a>(
         item.plan_type = plan_type_by_bucket.get(&bucket).cloned();
         per_bucket.entry(bucket).or_default().push(item);
     }
+
+    // Track unbound selected-tool usage by `(provider, device_label)` so multi-provider
+    // tools like `omp` still match multi-account providers they spent in-range.
+    let mut unbound_selected_usage: BTreeSet<(String, String)> = BTreeSet::new();
+    if !selected_tools.is_empty() {
+        for entry in records {
+            if entry.time < from_ms || entry.time > to_ms || entry.total_tokens() <= 0.0 {
+                continue;
+            }
+            let entry_tool_key = if entry.tool_key.is_empty() {
+                entry.tool.id()
+            } else {
+                entry.tool_key.as_str()
+            };
+            if !selected_tools.contains(entry_tool_key) {
+                continue;
+            }
+            let Some(provider) = super::registry::infer_usage_provider(
+                entry.tool,
+                entry.model_provider.as_deref(),
+                &entry.model_resolved,
+            ) else {
+                continue;
+            };
+            let dev_label = device_label(entry.device.as_deref().unwrap_or("local"));
+            if resolved_bindings.contains_key(&(
+                dev_label.to_owned(),
+                entry_tool_key.to_owned(),
+                provider.to_owned(),
+            )) {
+                continue;
+            }
+            unbound_selected_usage.insert((provider.to_owned(), dev_label.to_owned()));
+        }
+    }
+
     // Active-in-window gating: unbacked historical sample-only buckets (e.g. an orphan
     // `antigravity:cli:<hash>` with 0 or 1 isolated sample and no active/cached account card)
     // must not render as blank ghost cards unless explicitly requested via `accountKey`.
@@ -479,6 +716,40 @@ pub(super) fn build_consumption_items<'a>(
         let has_computable_delta = bucket_items.iter().any(|item| item.delta_percent.is_some());
         if filter_account_key.is_none() && !backed_by_card && !has_computable_delta {
             continue;
+        }
+        if !selected_tools.is_empty() {
+            let provider = bucket.provider().as_str();
+            let devices = devices_by_bucket
+                .get(&bucket)
+                .map_or(&[][..], Vec::as_slice);
+            let has_selected_usage = bucket_items
+                .iter()
+                .any(|item| item.selected_usage_tokens.unwrap_or(0) > 0);
+            let has_native_owner = selected_tools.iter().any(|tool_key| {
+                tool_owns_bucket(
+                    tool_key,
+                    provider,
+                    &bucket,
+                    devices,
+                    &accounts_per_provider_device,
+                    &resolved_bindings,
+                    &sandbox_owned_buckets,
+                )
+            });
+            let has_unbound_usage = devices.iter().any(|dev| {
+                if !unbound_selected_usage.contains(&(provider.to_owned(), dev.clone())) {
+                    return false;
+                }
+                if !sandbox_owned_buckets.contains(&bucket) {
+                    return true;
+                }
+                accounts_per_provider_device
+                    .get(&(provider.to_owned(), dev.clone()))
+                    .is_some_and(|set| set.iter().all(|b| sandbox_owned_buckets.contains(b)))
+            });
+            if !has_selected_usage && !has_native_owner && !has_unbound_usage {
+                continue;
+            }
         }
         items.extend(bucket_items);
     }
@@ -553,20 +824,25 @@ impl QuotaService {
                     .device
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(super::default_local_device);
-                let key = (device, row.tool, row.model_resolved);
-                let entry = groups
-                    .entry(key)
-                    .or_insert_with_key(|(device, tool, model)| UsageEntry {
+                let tool_key =
+                    dm_core::format_tool_key(row.tool, row.metadata.tool_instance.as_deref());
+                let model_provider = row.metadata.model_provider.filter(|s| !s.is_empty());
+                let key = (device, tool_key, model_provider, row.model_resolved);
+                let entry = groups.entry(key).or_insert_with_key(
+                    |(device, tool_key, model_provider, model)| UsageEntry {
                         device: Some(device.clone()),
                         time: row.time,
-                        tool: *tool,
+                        tool: row.tool,
+                        tool_key: tool_key.clone(),
+                        model_provider: model_provider.clone(),
                         model_resolved: model.clone(),
                         input_other: 0.0,
                         input_cache_read: 0.0,
                         input_cache_creation: 0.0,
                         output: 0.0,
                         cost_cny: 0.0,
-                    });
+                    },
+                );
                 entry.input_other += row.tokens.input_other as f64;
                 entry.input_cache_read += row.tokens.input_cache_read as f64;
                 entry.input_cache_creation += row.tokens.input_cache_creation as f64;
@@ -594,6 +870,10 @@ fn restore_plans(items: &mut [QuotaConsumptionItem], disk: &[ProviderQuota]) {
 }
 
 /// Pure read-only interval quota consumption endpoint for Insights and Quota drilldowns.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Coordinates cached views, peer summaries, sandbox bindings, and visibility filters"
+)]
 pub async fn quota_consumption_get(
     State(state): State<Arc<AppState>>,
     Query(params): Query<ConsumptionQuery>,
@@ -605,13 +885,27 @@ pub async fn quota_consumption_get(
         )
             .into_response();
     };
+    let selected_tools = match parse_selected_tools(params.tools.as_deref()) {
+        Ok(tools) => tools,
+        Err(code) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": code }))).into_response();
+        }
+    };
     let (mut cached_providers, disk) = state.quota.cached_provider_views().await;
     let (mut remote_peers, needs_refresh) = state.quota.read_cached_remote_peers();
     if needs_refresh && !state.remote_node.configured_peer_names().is_empty() {
         spawn_background_peer_quota_refresh(&state);
     }
     let svc = Arc::clone(&state.quota);
-    let data_dir = state.usage.snapshot().data_dir;
+    let snap = state.usage.snapshot();
+    let data_dir = snap.data_dir;
+    let agy_roots: Vec<std::path::PathBuf> = snap
+        .source_roots
+        .get(&Tool::Antigravity)
+        .into_iter()
+        .flatten()
+        .map(std::path::PathBuf::from)
+        .collect();
     match tokio::task::spawn_blocking(move || {
         let app = AppSettings::load_from_dir(&data_dir).unwrap_or_default();
         let peer_generation = svc
@@ -624,6 +918,22 @@ pub async fn quota_consumption_get(
             visibility.matches(device, params.device.as_deref())
                 && session_peer_enabled(&app, device) != Some(false)
         };
+        let mut kettu_labels = crate::usage_paths::kettu_agent_labels();
+        for peer in visibility.summaries.iter() {
+            for (tool_key, label) in peer.peer_tool_labels() {
+                kettu_labels.entry(tool_key).or_insert(label);
+            }
+        }
+        let agy_contexts = if selected("local") {
+            super::antigravity::resolve_contexts(&data_dir, &agy_roots)
+        } else {
+            Vec::new()
+        };
+        super::antigravity::enrich_sandbox_labels_with_contexts(
+            &mut cached_providers,
+            &agy_contexts,
+            &kettu_labels,
+        );
         cached_providers.retain(|quota| selected(&quota.device));
         remote_peers.retain(|(device, _)| {
             selected(device) && session_peer_enabled(&app, device) == Some(true)
@@ -660,7 +970,12 @@ pub async fn quota_consumption_get(
             .iter()
             .filter(|entry| entry.device.as_deref().is_none_or(selected))
             .chain(&peers);
-        let mut items = build_consumption_items(
+        let sandbox_bindings = if selected("local") {
+            super::antigravity::sandbox_account_bindings_from_contexts(&agy_contexts)
+        } else {
+            BTreeMap::new()
+        };
+        let mut items = build_consumption_items_with_context(
             &cached_providers,
             &remote_peers,
             &peer_summaries,
@@ -670,6 +985,9 @@ pub async fn quota_consumption_get(
             to_ms,
             params.provider.as_deref(),
             params.account_key.as_deref(),
+            &selected_tools,
+            &sandbox_bindings,
+            &kettu_labels,
         );
         if selected("local") {
             restore_plans(&mut items, &disk);
@@ -680,6 +998,7 @@ pub async fn quota_consumption_get(
         Ok::<_, anyhow::Error>(json!({
             "from": from_ms,
             "to": to_ms,
+            "filteredByTools": !selected_tools.is_empty(),
             "items": items,
         }))
     })
@@ -985,14 +1304,14 @@ mod tests {
             quota.provider = "kimi".into();
             quota.tool = "kimi-code".into();
             quota.source = Some("api-key".into());
-            let mut weekly = quota.windows[0].clone();
-            weekly.kind = "weekly".into();
-            quota.windows.push(weekly);
+            let mut monthly = quota.windows[0].clone();
+            monthly.kind = "monthly".into();
+            quota.windows.push(monthly);
             quota
         };
         let mut samples = Vec::new();
         for (device, source) in [("local", "api-key"), ("wsl", "oauth-login")] {
-            for (window, end) in [("session", 32.0), ("weekly", 14.0)] {
+            for (window, end) in [("session", 32.0), ("monthly", 14.0), ("weekly", 18.0)] {
                 for (time, used) in [
                     ("2026-12-14T00:30:00Z", 10.0),
                     ("2026-12-14T01:30:00Z", end),
@@ -1020,8 +1339,9 @@ mod tests {
             None,
             None,
         );
+        // Retired Kimi weekly samples are filtered out; session and monthly stay merged.
         assert_eq!(items.len(), 2);
-        for (item, (window, delta)) in items.iter().zip([("session", 22.0), ("weekly", 4.0)]) {
+        for (item, (window, delta)) in items.iter().zip([("monthly", 4.0), ("session", 22.0)]) {
             assert_eq!(item.account_key, key);
             assert_eq!(item.window, window);
             assert_eq!(item.devices, ["本机", "wsl"]);
@@ -1129,6 +1449,8 @@ mod tests {
             device: Some(device.into()),
             time: sample_time("2026-12-14T01:00:00Z"),
             tool: Tool::Antigravity,
+            tool_key: Tool::Antigravity.id().to_owned(),
+            model_provider: None,
             model_resolved: "gemini".into(),
             input_other: tokens,
             input_cache_read: 0.0,
@@ -1247,7 +1569,7 @@ mod tests {
 
         let mk = |key: &str, ts: &str, used: f64| QuotaSample {
             provider: "kimi".into(),
-            window: "weekly".into(),
+            window: "monthly".into(),
             device: Some("local".into()),
             capture_source: Some("api-key".into()),
             ..sample(key, ts, used)
@@ -1261,7 +1583,7 @@ mod tests {
         card_kimi.provider = "kimi".into();
         card_kimi.tool = "kimi-code".into();
         card_kimi.plan_type = Some("Allegretto".into());
-        card_kimi.windows[0].kind = "weekly".into();
+        card_kimi.windows[0].kind = "monthly".into();
         store::write_cached_provider(dir.path(), &card_kimi);
 
         store::upsert_alias(dir.path(), "kimi", old, canonical);
@@ -1306,6 +1628,8 @@ mod tests {
             device: Some("local".into()),
             time: sample_time("2026-12-14T01:30:00Z"),
             tool: Tool::Antigravity,
+            tool_key: Tool::Antigravity.id().to_owned(),
+            model_provider: None,
             model_resolved: "gemini-3-pro".into(),
             input_other: 1_000.0,
             input_cache_read: 0.0,
@@ -1334,5 +1658,253 @@ mod tests {
             assert_eq!(item.usage_tokens, None);
             assert_eq!(item.usage_cost_cny, None);
         }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "End-to-end multi-provider and Kettu sandbox consumption filter matrix"
+    )]
+    fn tool_filter_supports_multi_provider_usage_and_kettu_sandbox_isolation() {
+        let mut kimi = card("kimi:default:1111222233334444", "Kimi Code", "local");
+        kimi.provider = "kimi".into();
+        kimi.tool = "kimi-code".into();
+        kimi.source = Some("kimi-api".into());
+
+        let mut google = card("google:2222333344445555", "Google AI", "local");
+        google.provider = "google".into();
+        google.tool = "google".into();
+        google.source = Some("omp-history".into());
+
+        let ag_ide = card("antigravity:aaaa1111aaaa1111", "Antigravity", "local");
+        let ag_sandbox = card(
+            "antigravity:bbbb2222bbbb2222",
+            "Antigravity · 学生号",
+            "local",
+        );
+
+        let usage = [
+            // Kimi Code spent both Kimi and Gemini quota
+            super::UsageEntry {
+                device: Some("local".into()),
+                time: sample_time("2026-12-14T01:00:00Z"),
+                tool: Tool::KimiCode,
+                tool_key: "kimi-code".into(),
+                model_provider: Some("kimi-code".into()),
+                model_resolved: "kimi-for-coding".into(),
+                input_other: 600.0,
+                input_cache_read: 0.0,
+                input_cache_creation: 0.0,
+                output: 0.0,
+                cost_cny: 6.0,
+            },
+            super::UsageEntry {
+                device: Some("local".into()),
+                time: sample_time("2026-12-14T01:05:00Z"),
+                tool: Tool::KimiCode,
+                tool_key: "kimi-code".into(),
+                model_provider: Some("gemini".into()),
+                model_resolved: "gemini-2.5-pro".into(),
+                input_other: 250.0,
+                input_cache_read: 0.0,
+                input_cache_creation: 0.0,
+                output: 0.0,
+                cost_cny: 2.5,
+            },
+            // Oh My Pi also spent Kimi and Google AI
+            super::UsageEntry {
+                device: Some("local".into()),
+                time: sample_time("2026-12-14T01:10:00Z"),
+                tool: Tool::Omp,
+                tool_key: "omp".into(),
+                model_provider: Some("kimi-code".into()),
+                model_resolved: "k2p5".into(),
+                input_other: 400.0,
+                input_cache_read: 0.0,
+                input_cache_creation: 0.0,
+                output: 0.0,
+                cost_cny: 4.0,
+            },
+            super::UsageEntry {
+                device: Some("local".into()),
+                time: sample_time("2026-12-14T01:15:00Z"),
+                tool: Tool::Omp,
+                tool_key: "omp".into(),
+                model_provider: Some("google-ai-ultra".into()),
+                model_resolved: "gemini-2.5-pro".into(),
+                input_other: 750.0,
+                input_cache_read: 0.0,
+                input_cache_creation: 0.0,
+                output: 0.0,
+                cost_cny: 7.5,
+            },
+            // Native Antigravity and Kettu sandbox Antigravity
+            super::UsageEntry {
+                device: Some("local".into()),
+                time: sample_time("2026-12-14T01:20:00Z"),
+                tool: Tool::Antigravity,
+                tool_key: "antigravity".into(),
+                model_provider: None,
+                model_resolved: "gemini-3-pro".into(),
+                input_other: 1_000.0,
+                input_cache_read: 0.0,
+                input_cache_creation: 0.0,
+                output: 0.0,
+                cost_cny: 10.0,
+            },
+            super::UsageEntry {
+                device: Some("local".into()),
+                time: sample_time("2026-12-14T01:25:00Z"),
+                tool: Tool::Antigravity,
+                tool_key: "antigravity@kettu:antigravity~agent".into(),
+                model_provider: None,
+                model_resolved: "gemini-3-pro".into(),
+                input_other: 300.0,
+                input_cache_read: 0.0,
+                input_cache_creation: 0.0,
+                output: 0.0,
+                cost_cny: 3.0,
+            },
+        ];
+
+        let mut bindings = BTreeMap::new();
+        bindings.insert(
+            (
+                "本机".to_owned(),
+                "antigravity@kettu:antigravity~agent".to_owned(),
+                "antigravity".to_owned(),
+            ),
+            "antigravity:bbbb2222bbbb2222".to_owned(),
+        );
+        let mut labels = BTreeMap::new();
+        labels.insert("antigravity~agent".to_owned(), "学生号".to_owned());
+
+        let from = sample_time("2026-12-14T00:00:00Z");
+        let to = sample_time("2026-12-14T23:59:59Z");
+        let cards = [kimi, google, ag_ide, ag_sandbox];
+        let index = ResolvedSampleIndex::new(Vec::new());
+
+        // 1. Selecting `kimi-code` matches BOTH `kimi` (60% share) and `google` (25% share).
+        let sel_kimi = BTreeSet::from(["kimi-code".to_owned()]);
+        let kimi_items = build_consumption_items_with_context(
+            &cards,
+            &[],
+            &[],
+            &index,
+            &usage,
+            from,
+            to,
+            None,
+            None,
+            &sel_kimi,
+            &bindings,
+            &labels,
+        );
+        let kimi_providers: BTreeSet<&str> =
+            kimi_items.iter().map(|i| i.provider.as_str()).collect();
+        assert_eq!(kimi_providers, BTreeSet::from(["kimi", "google"]));
+        let kimi_row = kimi_items.iter().find(|i| i.provider == "kimi").unwrap();
+        assert_eq!(kimi_row.selected_usage_share, Some(0.6));
+        assert_eq!(kimi_row.contributing_tools.len(), 2);
+        let google_row = kimi_items.iter().find(|i| i.provider == "google").unwrap();
+        assert_eq!(google_row.selected_usage_share, Some(0.25));
+        // Google stays `no_attribution` for official usageTokens while still computing tool shares.
+        assert_eq!(google_row.attribution_status, "no_attribution");
+
+        // 2. Selecting `omp` matches `kimi` (40%) and `google` (75%), excludes Antigravity.
+        let sel_omp = BTreeSet::from(["omp".to_owned()]);
+        let omp_items = build_consumption_items_with_context(
+            &cards,
+            &[],
+            &[],
+            &index,
+            &usage,
+            from,
+            to,
+            None,
+            None,
+            &sel_omp,
+            &bindings,
+            &labels,
+        );
+        let omp_kimi = omp_items.iter().find(|i| i.provider == "kimi").unwrap();
+        assert_eq!(omp_kimi.selected_usage_share, Some(0.4));
+        let omp_google = omp_items.iter().find(|i| i.provider == "google").unwrap();
+        assert_eq!(omp_google.selected_usage_share, Some(0.75));
+        assert_eq!(omp_items.len(), 2);
+
+        // 3. Selecting Kettu sandbox isolates strictly to `bbbb2222bbbb2222` (100% of 300 tokens).
+        let sel_sandbox = BTreeSet::from(["antigravity@kettu:antigravity~agent".to_owned()]);
+        let sandbox_items = build_consumption_items_with_context(
+            &cards,
+            &[],
+            &[],
+            &index,
+            &usage,
+            from,
+            to,
+            None,
+            None,
+            &sel_sandbox,
+            &bindings,
+            &labels,
+        );
+        assert_eq!(sandbox_items.len(), 1);
+        assert_eq!(sandbox_items[0].account_key, "antigravity:bbbb2222bbbb2222");
+        assert_eq!(sandbox_items[0].usage_tokens, Some(300));
+        assert_eq!(sandbox_items[0].selected_usage_share, Some(1.0));
+        assert_eq!(sandbox_items[0].contributing_tools[0].label, "学生号");
+
+        // 4. Selecting native `antigravity` isolates strictly to `aaaa1111aaaa1111` (1000 tokens).
+        let sel_native = BTreeSet::from(["antigravity".to_owned()]);
+        let native_items = build_consumption_items_with_context(
+            &cards,
+            &[],
+            &[],
+            &index,
+            &usage,
+            from,
+            to,
+            None,
+            None,
+            &sel_native,
+            &bindings,
+            &labels,
+        );
+        assert_eq!(native_items.len(), 1);
+        assert_eq!(native_items[0].account_key, "antigravity:aaaa1111aaaa1111");
+        assert_eq!(native_items[0].usage_tokens, Some(1_000));
+
+        // 5. Unbound Kettu sandbox under multi-account Antigravity must fail closed (0 items).
+        let sel_unbound = BTreeSet::from(["antigravity@kettu:antigravity2".to_owned()]);
+        let unbound_items = build_consumption_items_with_context(
+            &cards,
+            &[],
+            &[],
+            &index,
+            &usage,
+            from,
+            to,
+            None,
+            None,
+            &sel_unbound,
+            &bindings,
+            &labels,
+        );
+        assert!(unbound_items.is_empty());
+
+        // 6. Invalid `tools` query parameter is rejected with `invalid_tool`.
+        assert_eq!(parse_selected_tools(Some("foo")), Err("invalid_tool"));
+        assert_eq!(
+            parse_selected_tools(Some("omp,bad-tool")),
+            Err("invalid_tool")
+        );
+        assert_eq!(
+            parse_selected_tools(Some("omp,antigravity@kettu:antigravity~agent")),
+            Ok(BTreeSet::from([
+                "omp".to_owned(),
+                "antigravity@kettu:antigravity~agent".to_owned()
+            ]))
+        );
     }
 }

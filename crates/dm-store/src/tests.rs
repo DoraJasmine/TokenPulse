@@ -944,7 +944,7 @@ fn global_feed_keeps_tie_breaks_and_counts_partial_and_past_end_pages() -> Resul
     let filter = Filter::default();
     assert_eq!(
         reader.session_counts_for_filter(&filter)?,
-        BTreeMap::from([(Tool::Codex, 1)])
+        BTreeMap::from([(Tool::Codex.id().to_owned(), 1)])
     );
     let settings = PriceSettings::default();
     let first = reader.records(&filter, 1, RecordPage::Offset(0), &settings)?;
@@ -1171,7 +1171,7 @@ fn ttft_rollups_match_raw_and_individual_records_at_sample_boundaries() -> Resul
         for totals in [
             &usage.totals,
             &usage.daily["2026-12-01"],
-            &usage.tools[&Tool::Codex],
+            &usage.tools[Tool::Codex.id()],
             &usage.models["gpt-5.6"],
             &usage.workspaces["/project"].1,
         ] {
@@ -1842,7 +1842,7 @@ fn weighted_avg_speed_excludes_untimed_and_merges_efforts_into_one_model() -> Re
     // Weighted speed = (400 + 600) / ((2000 + 8000) / 1000) = 1000 / 10 = 100.0 tok/s.
     let speed = model_totals.avg_speed_tok_s().expect("model avg speed");
     assert!((speed - 100.0).abs() < 1e-6, "got {speed}");
-    let tool_speed = usage.tools[&Tool::Antigravity]
+    let tool_speed = usage.tools[Tool::Antigravity.id()]
         .avg_speed_tok_s()
         .expect("tool avg speed");
     assert!((tool_speed - 100.0).abs() < 1e-6, "got {tool_speed}");
@@ -2089,7 +2089,10 @@ fn antigravity_summary_mirrors_deduplicate_bidirectionally_and_preserve_isolatio
     assert_eq!(page.items.len(), 8);
     assert_eq!(page.tool_counts.get("antigravity").copied(), Some(8));
     assert_eq!(
-        reader.session_counts()?.get(&Tool::Antigravity).copied(),
+        reader
+            .session_counts()?
+            .get(Tool::Antigravity.id())
+            .copied(),
         Some(8)
     );
 
@@ -3147,5 +3150,262 @@ fn cross_tool_host_link_parent_child_counts_titles_and_with_subs() -> Result<()>
         .expect("omp cross-tool child present");
     assert_eq!(omp_row.parent_tool.as_deref(), Some("antigravity"));
     assert_eq!(omp_row.parent_title.as_deref(), Some("Main Host Task"));
+    Ok(())
+}
+
+#[test]
+fn v17_to_v18_migration_backfills_tool_instances_rollups_and_sessions() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = Connection::open(temp.path().join("usage.sqlite3"))?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    for sql in &MIGRATIONS[..17] {
+        db.execute_batch(sql)?;
+    }
+    db.pragma_update(None, "application_id", APPLICATION_ID)?;
+    db.pragma_update(None, "user_version", 17)?;
+    let native_path = br"/home/u/.gemini/antigravity-cli/a.db";
+    let sandbox_path = br"/home/u/.kettu/agents/antigravity~agent/.gemini/antigravity-cli/b.db";
+    let native_scope = br"/home/u/.gemini/antigravity-cli";
+    let sandbox_scope = br"/home/u/.kettu/agents/antigravity~agent/.gemini/antigravity-cli";
+    db.execute(
+        "INSERT INTO source_files (file_id, tool, path, priority, mtime_ns, size, deps_hash, format)
+         VALUES (1, 'antigravity', ?1, 0, 1, 10, x'01', 1),
+                (2, 'antigravity', ?2, 0, 1, 10, x'02', 1)",
+        rusqlite::params![native_path.as_slice(), sandbox_path.as_slice()],
+    )?;
+    db.execute(
+        "INSERT INTO usage_records
+         (tool, time, day, workspace_key, workspace_name, model, model_display, model_resolved,
+          rate_key, i, o, cr, cc, req, record_key, source_file_id, session_scope, session_id)
+         VALUES
+         ('antigravity', 1000, '2026-12-01', '/ws', 'ws', 'gemini-3-pro', 'Gemini', 'gemini-3-pro',
+          'std', 100, 50, 0, 0, 1, x'01', 1, ?1, 's-native'),
+         ('antigravity', 2000, '2026-12-01', '/ws', 'ws', 'gemini-3-pro', 'Gemini', 'gemini-3-pro',
+          'std', 300, 100, 0, 0, 1, x'02', 2, ?2, 's-sandbox')",
+        rusqlite::params![native_scope.as_slice(), sandbox_scope.as_slice()],
+    )?;
+    db.execute(
+        "INSERT INTO session_index
+         (tool, scope, session_id, workspace_key, workspace_name, title, created_at, updated_at, archived)
+         VALUES
+         ('antigravity', ?1, 's-native', '/ws', 'ws', 'Native', 1000, 1000, 0),
+         ('antigravity', ?2, 's-sandbox', '/ws', 'ws', 'Sandbox', 2000, 2000, 0)",
+        rusqlite::params![native_scope.as_slice(), sandbox_scope.as_slice()],
+    )?;
+    drop(db);
+
+    // Pre-V18 read-only reader must keep tool_counts, filters, and items consistent on base tool.
+    let pre = Reader::open(temp.path())?;
+    let pricing = PriceSettings::default();
+    let pre_page = pre.list_sessions(&super::SessionListFilter::default(), &pricing)?;
+    assert_eq!(pre_page.tool_counts.get("antigravity").copied(), Some(2));
+    assert!(
+        pre_page
+            .items
+            .iter()
+            .all(|item| item.tool_key == "antigravity")
+    );
+    let pre_sandbox = pre.list_sessions(
+        &super::SessionListFilter {
+            tool_keys: &["antigravity@kettu:antigravity~agent".to_owned()],
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert!(pre_sandbox.items.is_empty());
+    drop(pre);
+
+    // Upgrade to V18 via Writer::open and verify backfill across usage, rollups, and sessions.
+    let (_writer, reader) = Writer::open(temp.path())?;
+    let usage = reader.usage(&Filter::default(), &pricing)?;
+    assert_eq!(
+        usage.tools.get("antigravity").map(|t| t.total_tokens),
+        Some(150)
+    );
+    assert_eq!(
+        usage
+            .tools
+            .get("antigravity@kettu:antigravity~agent")
+            .map(|t| t.total_tokens),
+        Some(400)
+    );
+
+    let filtered = reader.usage(
+        &Filter {
+            tool: vec!["antigravity@kettu:antigravity~agent".into()],
+            ..Filter::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(filtered.totals.total_tokens, 400);
+
+    let post_page = reader.list_sessions(&super::SessionListFilter::default(), &pricing)?;
+    assert_eq!(post_page.tool_counts.get("antigravity").copied(), Some(1));
+    assert_eq!(
+        post_page
+            .tool_counts
+            .get("antigravity@kettu:antigravity~agent")
+            .copied(),
+        Some(1)
+    );
+    assert_eq!(
+        reader.session_counts_for_filter(&Filter::default())?,
+        BTreeMap::from([
+            ("antigravity".to_owned(), 1),
+            ("antigravity@kettu:antigravity~agent".to_owned(), 1),
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Covers incremental replace/append, rollup parity, event isolation, and host-only Kettu sessions"
+)]
+fn incremental_delta_preserves_kettu_tool_instance_rollups_events_and_host_only_sessions()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(temp.path())?;
+    let pricing = PriceSettings::default();
+
+    let native_cp = file_cp(b"/home/u/.gemini/antigravity-cli/native.jsonl", 10, 1, 1);
+    let sandbox_cp = file_cp(
+        b"/home/u/.kettu/agents/antigravity2/.gemini/antigravity-cli/sb.jsonl",
+        20,
+        2,
+        1,
+    );
+
+    let mut native_rec = request(1000, 100);
+    native_rec.tool = Tool::Antigravity;
+    let mut sandbox_rec = request(2000, 250);
+    sandbox_rec.tool = Tool::Antigravity;
+
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::Antigravity,
+        parser_version: 11,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: true,
+        reset: true,
+        actions: vec![
+            dm_core::FileAction::Replace(dm_core::FileContribution {
+                checkpoint: native_cp,
+                rows: vec![usage_row(b"n1", native_rec)],
+                events: vec![
+                    dm_core::ToolEvent {
+                        day: "2026-12-01".into(),
+                        name: "read_file".into(),
+                    };
+                    2
+                ],
+                observations: Vec::new(),
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+            dm_core::FileAction::Replace(dm_core::FileContribution {
+                checkpoint: sandbox_cp.clone(),
+                rows: vec![usage_row(b"s1", sandbox_rec)],
+                events: vec![
+                    dm_core::ToolEvent {
+                        day: "2026-12-01".into(),
+                        name: "run_command".into(),
+                    };
+                    5
+                ],
+                observations: Vec::new(),
+                timing_patches: Vec::new(),
+                is_account_cache: false,
+            }),
+        ],
+    })?;
+
+    // Append another row to sandbox and verify rollups + event isolation.
+    let mut sandbox_rec2 = request(3000, 150);
+    sandbox_rec2.tool = Tool::Antigravity;
+    let mut sandbox_cp_after = sandbox_cp;
+    sandbox_cp_after.size = 40;
+    sandbox_cp_after.mtime_ns = 3;
+    writer.apply_delta(&dm_core::SourceDelta {
+        tool: Tool::Antigravity,
+        parser_version: 11,
+        config_hash: b"cfg".to_vec(),
+        order_by_mtime: true,
+        reset: false,
+        actions: vec![dm_core::FileAction::Append(dm_core::FileContribution {
+            checkpoint: sandbox_cp_after,
+            rows: vec![usage_row(b"s2", sandbox_rec2)],
+            events: vec![
+                dm_core::ToolEvent {
+                    day: "2026-12-01".into(),
+                    name: "run_command".into(),
+                };
+                3
+            ],
+            observations: Vec::new(),
+            timing_patches: Vec::new(),
+            is_account_cache: false,
+        })],
+    })?;
+
+    let usage = reader.usage(&Filter::default(), &pricing)?;
+    assert_eq!(
+        usage.tools.get("antigravity").map(|t| t.total_tokens),
+        Some(120)
+    );
+    assert_eq!(
+        usage
+            .tools
+            .get("antigravity@kettu:antigravity2")
+            .map(|t| t.total_tokens),
+        Some(440)
+    );
+    let sb_events = reader.event_counts(&Filter {
+        tool: vec!["antigravity@kettu:antigravity2".into()],
+        ..Filter::default()
+    })?;
+    assert_eq!(sb_events, vec![("run_command".to_owned(), 8)]);
+    let native_events = reader.event_counts(&Filter {
+        tool: vec!["antigravity".into()],
+        ..Filter::default()
+    })?;
+    assert_eq!(native_events, vec![("read_file".to_owned(), 2)]);
+
+    // Host-only session with Kettu sandbox agent_id retains its sandbox tool_key.
+    writer.sync_desktop_host_links(&[crate::desktop_host::HostSessionLink {
+        host_instance_id: "h1".into(),
+        host_session_id: "hs1".into(),
+        agent_id: "antigravity~agent".into(),
+        tool: Tool::Antigravity,
+        acp_session_id: "acp-sb".into(),
+        parent_host_session_id: None,
+        title: Some("Sandbox Host Session".into()),
+        project_path: Some("/ws".into()),
+        origin: None,
+        model: None,
+        created_at: Some(1000),
+        updated_at: Some(2000),
+        takeover_linked: false,
+        archived: false,
+    }])?;
+    let host_page = reader.list_sessions(
+        &super::SessionListFilter {
+            tool_keys: &["antigravity@kettu:antigravity~agent".to_owned()],
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    assert_eq!(host_page.items.len(), 1);
+    assert_eq!(
+        host_page.items[0].tool_key,
+        "antigravity@kettu:antigravity~agent"
+    );
+    assert_eq!(
+        host_page
+            .tool_counts
+            .get("antigravity@kettu:antigravity~agent")
+            .copied(),
+        Some(1)
+    );
     Ok(())
 }

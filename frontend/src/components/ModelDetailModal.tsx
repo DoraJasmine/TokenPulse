@@ -30,6 +30,7 @@ interface ModelDetailModalProps {
   baseFilter: UsageFilterParams;
   currency: Currency;
   fxRate: number;
+  toolLabels?: Record<string, string>;
   onClose: () => void;
   onInspectRequests: () => void;
 }
@@ -47,6 +48,7 @@ function ModelDetail({
   baseFilter,
   currency,
   fxRate,
+  toolLabels,
   onClose,
   onInspectRequests,
 }: ModelDetailModalProps) {
@@ -89,9 +91,10 @@ function ModelDetail({
                 {model.modelDisplay || model.model}
               </h3>
               <span className="inline-flex items-center gap-1.5">
-                {(model.tools ?? []).map((t) => (
-                  <ProviderMark key={t} tool={t} size={16} />
-                ))}
+                {(model.tools ?? []).map((t) => {
+                  const lbl = toolLabels?.[t] ?? t;
+                  return <ProviderMark key={t} tool={t} label={lbl} title={lbl} size={16} />;
+                })}
               </span>
             </div>
             <p className="num mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
