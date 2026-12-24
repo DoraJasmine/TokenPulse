@@ -56,7 +56,7 @@ Working across multiple AI coding tools and machines — desktop, WSL, and remot
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Claude Code** | ✅ | — | ✅ | ✅ (Global + Project) | ✅ |
 | **Codex (OpenAI)** | ✅ | ✅ (5h / Weekly + Reset Credits) | ✅ | ✅ | ✅ |
-| **Kimi Code** | ✅ | ✅ (5h / Monthly, legacy weekly) | ✅ | ✅ | ✅ |
+| **Kimi Code** | ✅ | ✅ (5h / Monthly) | ✅ | ✅ | ✅ |
 | **Antigravity** | ✅ | ✅ (5h / Weekly) | ✅ | ✅ | ✅ |
 | **Oh My Pi (omp)** | ✅ | ✅ (accounts used through it) | ✅ | ✅ | ✅ |
 | **ZCode** | ✅ | ✅ (plan balance) | ✅ | ✅ | ✅ |

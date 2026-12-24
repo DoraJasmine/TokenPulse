@@ -683,10 +683,19 @@ fn parses_kimi_modern_usages_and_skips_uncapped_legacy_weekly_window() {
     assert_eq!(modern_windows[1].kind, "session");
     assert!((modern_windows[1].used_percent - 0.0).abs() < 1e-6);
 
-    // Legacy fallback keeps weekly when no modern monthly pool exists, and maps MONTH units cleanly.
+    // Legacy `usage` (7d) and 7-day/weekly `limits[]` entries are ignored even without `usages`;
+    // MONTH and 5h entries in `limits[]` remain supported.
     let legacy = json!({
         "usage": { "limit": "100", "remaining": "80", "resetTime": "2026-12-27T03:34:42Z" },
         "limits": [
+            {
+                "window": { "duration": 7, "timeUnit": "TIME_UNIT_DAY" },
+                "detail": { "used": "20", "limit": "100", "resetTime": "2026-12-27T03:34:42Z" }
+            },
+            {
+                "window": { "duration": 1, "timeUnit": "TIME_UNIT_WEEK" },
+                "detail": { "used": "15", "limit": "100", "resetTime": "2026-12-27T03:34:42Z" }
+            },
             {
                 "window": { "duration": 1, "timeUnit": "TIME_UNIT_MONTH" },
                 "detail": { "used": "30", "limit": "100", "resetTime": "2027-01-01T00:00:00Z" }
@@ -694,12 +703,9 @@ fn parses_kimi_modern_usages_and_skips_uncapped_legacy_weekly_window() {
         ]
     });
     let legacy_windows = parse_kimi_usage_body(&legacy);
-    let legacy_kinds: BTreeMap<&str, f64> = legacy_windows
-        .iter()
-        .map(|w| (w.kind.as_str(), w.used_percent))
-        .collect();
-    assert!((legacy_kinds["weekly"] - 20.0).abs() < 1e-6);
-    assert!((legacy_kinds["monthly"] - 30.0).abs() < 1e-6);
+    assert_eq!(legacy_windows.len(), 1);
+    assert_eq!(legacy_windows[0].kind, "monthly");
+    assert!((legacy_windows[0].used_percent - 30.0).abs() < 1e-6);
 }
 
 #[test]

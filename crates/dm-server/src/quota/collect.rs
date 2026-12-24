@@ -1108,11 +1108,10 @@ fn kimi_ratio_window(
     })
 }
 
-fn parse_kimi_modern_usages(data: &Value, reset_keys: &[&str]) -> (Vec<QuotaWindow>, bool) {
+fn parse_kimi_modern_usages(data: &Value, reset_keys: &[&str]) -> Vec<QuotaWindow> {
     let mut windows = Vec::new();
-    let mut has_modern_monthly = false;
     let Some(usages) = data.get("usages").and_then(Value::as_object) else {
-        return (windows, has_modern_monthly);
+        return windows;
     };
     if let Some(w5h) = usages
         .get("limit_5h")
@@ -1126,7 +1125,6 @@ fn parse_kimi_modern_usages(data: &Value, reset_keys: &[&str]) -> (Vec<QuotaWind
         .filter(|v| v.is_object())
         .and_then(|v| kimi_ratio_window(v, "monthly", "Monthly", reset_keys))
     {
-        has_modern_monthly = true;
         windows.push(w_month);
     }
     if let Some(w_code) = usages
@@ -1136,7 +1134,7 @@ fn parse_kimi_modern_usages(data: &Value, reset_keys: &[&str]) -> (Vec<QuotaWind
     {
         windows.push(w_code);
     }
-    (windows, has_modern_monthly)
+    windows
 }
 
 fn parse_kimi_limit_entry(entry: &Value, reset_keys: &[&str]) -> Option<QuotaWindow> {
@@ -1179,12 +1177,13 @@ fn parse_kimi_limit_entry(entry: &Value, reset_keys: &[&str]) -> Option<QuotaWin
             None
         }
     });
+    // Kimi retired weekly (7d) quota caps; only keep 5-hour and monthly windows.
     let (kind, label) = if minutes.is_some_and(|m| m <= 360.0) {
         ("session", "5-hour")
     } else if minutes.is_some_and(|m| m >= 28.0 * 1440.0) {
         ("monthly", "Monthly")
     } else {
-        ("weekly", "Weekly")
+        return None;
     };
     let resets_at = reset_keys
         .iter()
@@ -1202,33 +1201,9 @@ pub(super) fn parse_kimi_usage_body(body: &Value) -> Vec<QuotaWindow> {
     let data = body.get("data").filter(|v| v.is_object()).unwrap_or(body);
     let reset_keys = ["reset_at", "resetAt", "resetTime", "reset_time"];
 
-    // Prefer the modern `usages` object (`limit_5h` / `limit_month_total` / `limit_month_code`)
-    // when present so legacy uncapped `usage` (`remaining = 100` after weekly cap removal) never
-    // masks real monthly consumption.
-    let (mut windows, has_modern_monthly) = parse_kimi_modern_usages(data, &reset_keys);
-
-    if !has_modern_monthly {
-        if let Some(usage) = data.get("usage").filter(|v| v.is_object()) {
-            if let Some(pct) = kimi_used_percent(usage) {
-                let resets_at = reset_keys
-                    .iter()
-                    .find_map(|k| parse_epoch_iso(usage.get(*k)));
-                windows.push(QuotaWindow {
-                    kind: "weekly".to_owned(),
-                    label: usage
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Weekly")
-                        .to_owned(),
-                    used_percent: pct,
-                    resets_at,
-                    amounts: None,
-                });
-            }
-        }
-    }
+    // Parse the modern `usages` object (`limit_5h` / `limit_month_total` / `limit_month_code`)
+    // and ignore the retired legacy `usage` (7d/weekly) field completely.
+    let mut windows = parse_kimi_modern_usages(data, &reset_keys);
 
     let limits = [
         "limits",

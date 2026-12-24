@@ -91,6 +91,10 @@ pub(crate) fn readings(rows: &[OmpUsageRow], now_ms: i64) -> Vec<OmpReading> {
         else {
             continue;
         };
+        // Kimi retired weekly (7d) quota caps; drop stale historical 7d rows from omp records.
+        if vendor.def.id == "kimi" && kind == "weekly" {
+            continue;
+        }
         let identity = match vendor.id_kind {
             registry::OmpAccountIdKind::Credential => {
                 AccountIdentity::from_credential_hash(vendor.def.id, &row.account_hash)
@@ -359,20 +363,15 @@ mod tests {
         assert_eq!(kimi.account_key, format!("kimi:default:{KIMI}"));
         assert_eq!(kimi.tool, "kimi-code");
         assert_eq!(kimi.source.as_deref(), Some(SOURCE));
-        assert_eq!(kimi.windows.len(), 4);
+        // Legacy Kimi 7d rows are dropped while 5h, monthly total, and monthly code stay distinct.
+        assert_eq!(kimi.windows.len(), 3);
+        assert!(kimi.windows.iter().all(|w| w.kind != "weekly"));
         assert_eq!(kimi.windows[0].kind, "session");
         assert_eq!(kimi.windows[0].used_percent, 20.0);
-        assert_eq!(
-            kimi.windows[1].kind, "weekly",
-            "the row recorded last supplies the window"
-        );
-        assert_eq!(kimi.windows[1].label, "Weekly");
-        assert_eq!(kimi.windows[1].used_percent, 50.4);
-        assert_eq!(kimi.windows[1].resets_at, iso(Some(NOW + 7 * HOUR)));
-        assert_eq!(kimi.windows[2].kind, "monthly");
-        assert!((kimi.windows[2].used_percent - 70.98).abs() < 1e-6);
-        assert_eq!(kimi.windows[3].kind, "bucket:month-code");
-        assert!((kimi.windows[3].used_percent - 69.0).abs() < 1e-6);
+        assert_eq!(kimi.windows[1].kind, "monthly");
+        assert!((kimi.windows[1].used_percent - 70.98).abs() < 1e-6);
+        assert_eq!(kimi.windows[2].kind, "bucket:month-code");
+        assert!((kimi.windows[2].used_percent - 69.0).abs() < 1e-6);
 
         let codex = card("openai").expect("the Codex account is read");
         assert_eq!(codex.account_key, format!("openai:{CODEX}"));
