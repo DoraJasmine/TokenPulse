@@ -174,11 +174,22 @@ export function resolveWindowFreshness(
   return { expired: false, label: "有效" };
 }
 
+function isOutOfBandReset(prevUsed: number, currUsed: number): boolean {
+  const drop = prevUsed - currUsed;
+  // Detect holiday/event quota resets back to ~100% remaining even when upstream
+  // preserves `resetsAt` (allowing modest usage before the next poll catches it).
+  return (
+    (drop >= 15 && currUsed <= 1) ||
+    (drop >= 30 && currUsed <= 10) ||
+    (drop >= 50 && currUsed <= 20)
+  );
+}
+
 /**
  * Shared reset transition check aligned with backend `same_reset_chain`:
- * unchanged `resetsAt` (within 2-minute drift) stays in the same reset cycle even if upstream
- * reconciles percentage slightly downward; only differing timestamps (or major >=20% drop without
- * timestamps when previous usage > 0.05%) mark a reset boundary.
+ * unchanged `resetsAt` (within 2-minute drift) stays in the same reset cycle across normal
+ * reservation jitter or partial refunds; differing timestamps or out-of-band cliff drops back
+ * near 0% used mark a reset boundary.
  */
 export function isSameQuotaResetWindow(
   prev: { usedPercent: number; resetsAt: string | null },
@@ -186,6 +197,8 @@ export function isSameQuotaResetWindow(
 ): boolean {
   const prevUsed = clampPercent(prev.usedPercent);
   if (prevUsed <= 0.05) return true;
+  const currUsed = clampPercent(curr.usedPercent);
+  if (isOutOfBandReset(prevUsed, currUsed)) return false;
   if (prev.resetsAt && curr.resetsAt) {
     const ta = Date.parse(prev.resetsAt);
     const tb = Date.parse(curr.resetsAt);
@@ -194,8 +207,10 @@ export function isSameQuotaResetWindow(
     }
     return prev.resetsAt === curr.resetsAt;
   }
-  const currUsed = clampPercent(curr.usedPercent);
-  return !(prevUsed - currUsed >= 20 && currUsed <= 10);
+  if (!prev.resetsAt && !curr.resetsAt) {
+    return !(prevUsed - currUsed >= 20 && currUsed <= 10);
+  }
+  return true;
 }
 
 /** A one-time balance does not reset; it runs out at the end of the plan's period. */

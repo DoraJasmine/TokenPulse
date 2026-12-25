@@ -517,11 +517,23 @@ fn resets_differ(prev: Option<&str>, curr: Option<&str>) -> bool {
     }
 }
 
+fn is_out_of_band_reset(prev_used: f64, curr_used: f64) -> bool {
+    let drop = prev_used - curr_used;
+    // Detect holiday/event quota resets back to ~100% remaining even when upstream
+    // preserves `resets_at` (allowing modest usage before the next poll catches it).
+    (drop >= 15.0 && curr_used <= 1.0)
+        || (drop >= 30.0 && curr_used <= 10.0)
+        || (drop >= 50.0 && curr_used <= 20.0)
+}
+
 fn same_reset_chain(prev: &QuotaSample, curr: &QuotaSample) -> bool {
     // When the previous sample had effectively zero usage (idle sliding window, e.g. Antigravity
     // rolling `resetsAt = now + 5h` while at 0%), advancing `resetsAt` is NOT a quota reset.
     if prev.used_percent <= 0.05 {
         return true;
+    }
+    if is_out_of_band_reset(prev.used_percent, curr.used_percent) {
+        return false;
     }
     if prev.resets_at.is_none() && curr.resets_at.is_none() {
         return !(prev.used_percent - curr.used_percent >= 20.0 && curr.used_percent <= 10.0);
@@ -942,6 +954,79 @@ mod tests {
         assert!(same_reset_chain(&prev, &curr));
         prev.used_percent = 60.0;
         assert!(same_reset_chain(&prev, &curr));
+    }
+
+    #[test]
+    fn holiday_reset_to_zero_with_unchanged_resets_at_starts_new_cycle() {
+        let reset = "2026-12-25T12:19:26Z";
+        let samples = vec![
+            QuotaSample {
+                provider: "antigravity".into(),
+                account_key: "antigravity:2b4f891111222233".into(),
+                window: "weekly".into(),
+                ..mk_sample("2026-12-24T22:00:00Z", 85.0, reset)
+            },
+            QuotaSample {
+                provider: "antigravity".into(),
+                account_key: "antigravity:2b4f891111222233".into(),
+                window: "weekly".into(),
+                ..mk_sample("2026-12-24T23:31:00Z", 87.26, reset)
+            },
+            // Out-of-band provider reset drops straight to 0% without changing `resets_at`.
+            QuotaSample {
+                provider: "antigravity".into(),
+                account_key: "antigravity:2b4f891111222233".into(),
+                window: "weekly".into(),
+                ..mk_sample("2026-12-24T23:37:00Z", 0.0, reset)
+            },
+            QuotaSample {
+                provider: "antigravity".into(),
+                account_key: "antigravity:2b4f891111222233".into(),
+                window: "weekly".into(),
+                ..mk_sample("2026-12-25T03:00:00Z", 22.04, reset)
+            },
+        ];
+        let index = ResolvedSampleIndex::new(samples);
+        let bucket = index
+            .bucket_for_key("antigravity", "antigravity:2b4f891111222233")
+            .expect("device-local bucket");
+        let item = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "antigravity",
+                tool: "antigravity",
+                label: "Antigravity",
+                account_key: "antigravity:2b4f891111222233",
+                bucket: &bucket,
+                window: "weekly",
+                from_ms: parse_iso_ms("2026-12-24T16:00:00Z"),
+                to_ms: parse_iso_ms("2026-12-25T04:00:00Z"),
+                attribution_supported: true,
+                share_attribution_supported: true,
+                selected_tools: None,
+                tool_labels: None,
+            },
+            &index,
+            &[],
+        );
+        assert_eq!(item.status, "reset");
+        assert!(item.crossed_reset);
+        assert_eq!(item.reset_count, 1);
+        // Pre-reset (87.26 - 85.0 = 2.26) + post-reset (22.04) = 24.30%
+        assert_eq!(item.delta_percent, Some(24.3));
+
+        // Reset caught after modest usage still breaks the chain; partial 25% refund does not.
+        let prev_exhausted = mk_sample("2026-12-25T00:00:00Z", 100.0, reset);
+        let after_burst = mk_sample("2026-12-25T00:06:00Z", 15.0, reset);
+        assert!(!same_reset_chain(&prev_exhausted, &after_burst));
+
+        let prev_mid = mk_sample("2026-12-25T00:00:00Z", 70.98, reset);
+        let partial_refund = mk_sample("2026-12-25T00:06:00Z", 46.0, reset);
+        assert!(same_reset_chain(&prev_mid, &partial_refund));
+
+        // Light usage reset straight to 0% is also detected.
+        let prev_light = mk_sample("2026-12-25T00:00:00Z", 20.0, reset);
+        let reset_zero = mk_sample("2026-12-25T00:06:00Z", 0.0, reset);
+        assert!(!same_reset_chain(&prev_light, &reset_zero));
     }
 
     #[test]

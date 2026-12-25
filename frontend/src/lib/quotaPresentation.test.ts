@@ -245,6 +245,30 @@ test("isSameQuotaResetWindow aligns with backend same_reset_chain and rejects fa
     ),
     false,
   );
+  // Holiday/event reset to 0% with unchanged `resetsAt` starts a new cycle.
+  assert.equal(
+    isSameQuotaResetWindow(
+      { usedPercent: 87.26, resetsAt: "2026-12-25T12:19:26Z" },
+      { usedPercent: 0, resetsAt: "2026-12-25T12:19:26Z" },
+    ),
+    false,
+  );
+  // Reset caught after modest usage (100% -> 15%) also starts a new cycle.
+  assert.equal(
+    isSameQuotaResetWindow(
+      { usedPercent: 100, resetsAt: "2026-12-25T12:19:26Z" },
+      { usedPercent: 15, resetsAt: "2026-12-25T12:19:26Z" },
+    ),
+    false,
+  );
+  // Partial refund (70.98% -> 46%) stays in the same cycle.
+  assert.equal(
+    isSameQuotaResetWindow(
+      { usedPercent: 70.98, resetsAt: "2027-01-01T00:00:00Z" },
+      { usedPercent: 46, resetsAt: "2027-01-01T00:00:00Z" },
+    ),
+    true,
+  );
 });
 
 test("quotaPrimaryLayout decouples reset sidebar and eliminates col-span stretching", () => {
