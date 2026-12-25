@@ -40,7 +40,7 @@ pub use source::{Locations, SOURCES, Source, SourceUnavailable};
 use transcript::{Format, Log};
 
 // Bump when a parser or checkpoint format changes stored contributions.
-const PARSER_VERSION: u32 = 12;
+const PARSER_VERSION: u32 = 13;
 const RACY_WINDOW: Duration = Duration::from_secs(2);
 const DISCOVERY_SHARDS: u64 = 32;
 

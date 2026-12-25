@@ -57,6 +57,14 @@ test("sessionOriginMeta classifies subagent, guardian, fork, routine, and parent
     sessionOriginMeta({ parentSessionId: "parent-1" }),
     { label: "子会话", tone: "soft", isSub: true },
   );
+  assert.deepEqual(
+    sessionOriginMeta({ sessionOrigin: "subagent", threadSource: "swarm" }),
+    { label: "Swarm", tone: "primary", isSub: true },
+  );
+  assert.equal(
+    childGroupLabel([{ sessionOrigin: "subagent", threadSource: "swarm" }, { sessionOrigin: "subagent", threadSource: "swarm" }], 2),
+    "2 Swarm",
+  );
   assert.equal(isSubSessionRow({ sessionOrigin: "routine" }), false);
   assert.equal(isSubSessionRow({ sessionOrigin: "subagent" }), true);
 });

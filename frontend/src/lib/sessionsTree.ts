@@ -41,6 +41,9 @@ export function sessionOriginMeta(
   if (src.includes("guardian") || org === "guardian") {
     return { label: "复核子线程", tone: "amber", isSub: true };
   }
+  if (src === "swarm" || src.includes("swarm")) {
+    return { label: "Swarm", tone: "primary", isSub: true };
+  }
   if (org === "subagent" || src.includes("subagent") || src.includes("thread_spawn")) {
     return { label: "子代理", tone: "primary", isSub: true };
   }
@@ -75,10 +78,13 @@ export function childGroupLabel(
   }
   let subSessions = 0;
   let subAgents = 0;
+  let swarmWorkers = 0;
   let other = 0;
   for (const child of directChildren) {
     const meta = sessionOriginMeta(child);
-    if (meta?.label === "子代理" || meta?.label === "复核子线程") {
+    if (meta?.label === "Swarm") {
+      swarmWorkers += 1;
+    } else if (meta?.label === "子代理" || meta?.label === "复核子线程") {
       subAgents += 1;
     } else if (meta?.label === "子会话" || meta?.label === "分支会话") {
       subSessions += 1;
@@ -86,13 +92,14 @@ export function childGroupLabel(
       other += 1;
     }
   }
-  const counted = subSessions + subAgents + other;
+  const counted = subSessions + subAgents + swarmWorkers + other;
   if (totalSubCount > counted) {
     return `${totalSubCount} 子项`;
   }
   const parts: string[] = [];
   if (subSessions > 0) parts.push(`${subSessions} 子会话`);
   if (subAgents > 0) parts.push(`${subAgents} 子代理`);
+  if (swarmWorkers > 0) parts.push(`${swarmWorkers} Swarm`);
   if (other > 0) parts.push(`${other} 子项`);
   return parts.length > 0 ? parts.join(" · ") : `${totalSubCount} 子项`;
 }
