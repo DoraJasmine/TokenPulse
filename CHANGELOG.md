@@ -2,6 +2,22 @@
 
 TokenPulse 版本号遵循语义化版本。
 
+## [3.2.1] - 2026-12-25
+
+### 新增功能
+
+- **Antigravity 子代理与 Swarm 工作会话层级关联（Parser V13）**：
+  - 解析 `conversation_summaries.db` 中的 `parent_conversation_id`、`spawner_conversation_id` 与 `agent_name` 可选列，并读取同级 `brain/*/.system_generated/swarm/members.json` 补全 Swarm 成员从属关系与名称（跳过符号链接与超限文件，防止自引用循环）；
+  - 当子代理或 Swarm 成员标题为空时自动回退显示 `agent_name` / 成员名，并在前端会话树中标记独立 `Swarm` 标签与分组计数（`N Swarm`）；升级 `PARSER_VERSION` 至 `13` 以自动重扫既有摘要库。
+- **多阶段模型名称规范化与历史别名归并**：
+  - 升级内置定价引擎为确定性多阶段规范化匹配（处理括号 effort、`[1m]` / `[200k]`、Vertex 修订、Bedrock/OpenRouter/供应方路由前缀及 `:free` / `-free` 免费路由隔离），引入 O(1) 规范索引、全串锚定正则与白名单修饰词剥离，并修复自定义价格子串误劫持问题；
+  - 为 Gemini 4 全系补齐显式 `aliases` 与规范 `displays`（含不带 `4` 的 `gemini-carbon` / `gemini-argon`），收紧过宽匹配规则并防止 `qwen3-max` 等目录模型误剥 `-max`；查询聚合与跨端摘要同步自动按显式别名归并历史异写，无需迁移数据库。
+
+### 修复
+
+- **带外/节日额度重置识别（`resetsAt` 不变时回满）**：
+  - 在后端 `same_reset_chain` 与前端 `isSameQuotaResetWindow` 中同步新增带外断崖回满检测（`(drop >= 15% && curr <= 1%)` / `(drop >= 30% && curr <= 10%)` / `(drop >= 50% && curr <= 20%)`），在 `resetsAt` 未变化时仍能正确切分新周期并保留前后两段消耗累加，消除后续用量被旧高点吞掉为 `0%` 的问题；同时保留预扣小幅抖动防抖与非归零部分退款同周期容错。
+
 ## [3.2.0] - 2026-12-24
 
 ### 新增功能
