@@ -19,14 +19,13 @@ export function QuotaRemainingBar({
   if (empty) {
     return (
       <div
-        role="progressbar"
-        aria-label={ariaLabel}
-        aria-valuetext="已过重置，待切回刷新"
+        role="img"
+        aria-label={`${ariaLabel}：已过重置，待切回刷新`}
         className="flex h-1.5 w-full items-center"
       >
         <div
           aria-hidden="true"
-          className="h-[3px] w-full rounded-full"
+          className="h-[2px] w-full rounded-full"
           style={{
             backgroundImage:
               "repeating-linear-gradient(90deg, hsl(var(--border)) 0 5px, transparent 5px 9px)",
@@ -50,11 +49,14 @@ export function QuotaRemainingBar({
     !expired && paceRemaining != null && Number.isFinite(paceRemaining);
   const paceLeft = showPace ? Math.max(0, Math.min(100, paceRemaining)) : 0;
 
+  const paceHint = showPace ? `按时间均匀消耗，此刻应剩余 ${paceLeft.toFixed(1)}%` : null;
+  const accessibleLabel = paceHint ? `${ariaLabel}（${paceHint}）` : ariaLabel;
+
   return (
     <div
       className="tp-meter-luminous"
       role="progressbar"
-      aria-label={ariaLabel}
+      aria-label={accessibleLabel}
       aria-valuenow={Math.round(remaining)}
       aria-valuemin={0}
       aria-valuemax={100}
@@ -71,7 +73,7 @@ export function QuotaRemainingBar({
       {showPace ? (
         <span
           aria-hidden="true"
-          title={`按时间均匀消耗，此刻应剩余 ${paceLeft.toFixed(1)}%`}
+          title={paceHint ?? undefined}
           className="tp-meter-pace-tick"
           style={{ left: `${paceLeft}%` }}
         />
@@ -99,13 +101,19 @@ export function QuotaConsumptionBar({
   if (deltaPercent == null || !Number.isFinite(deltaPercent)) {
     return (
       <div
-        aria-hidden="true"
-        className="h-[2px] w-full rounded-full"
-        style={{
-          backgroundImage:
-            "repeating-linear-gradient(90deg, hsl(var(--border)) 0 4px, transparent 4px 7px)",
-        }}
-      />
+        role="img"
+        aria-label={`${ariaLabel}：暂无采样数据`}
+        className="flex h-1 w-full items-center"
+      >
+        <div
+          aria-hidden="true"
+          className="h-[2px] w-full rounded-full"
+          style={{
+            backgroundImage:
+              "repeating-linear-gradient(90deg, hsl(var(--border)) 0 4px, transparent 4px 7px)",
+          }}
+        />
+      </div>
     );
   }
 

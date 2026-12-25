@@ -167,7 +167,7 @@ export function PerformanceTrendChart({
     if (!el || typeof ResizeObserver === "undefined") return undefined;
     const measure = () => {
       const next = Math.floor(el.clientWidth);
-      if (next > 120) setWidth(next);
+      if (next > 120) setWidth((prev) => (prev === next ? prev : next));
     };
     const obs = new ResizeObserver(measure);
     obs.observe(el);
@@ -185,7 +185,7 @@ export function PerformanceTrendChart({
       ? {
           title: "生成速度趋势",
           badge: "越高越好",
-          subtitle: "按输出 token 加权 · 仅统计 ≥100 tok、≥250ms、≤1,000 tok/s 的请求；单系列显示 P25–P75 分布带",
+          subtitle: "生成速度（不含 TTFT），按输出 token 加权 · 仅统计 ≥100 tok、≥250ms、≤1,000 tok/s 的请求；单系列显示 P25–P75 分布带",
         }
       : metric === "ttft"
         ? {
@@ -514,7 +514,7 @@ export function PerformanceTrendChart({
           className="flex items-center justify-center rounded-lg border border-dashed border-border/50 text-xs text-muted-foreground"
           style={{ height }}
         >
-          所选范围内暂无符合条件的{metric === "speed" ? "速度" : metric === "ttft" ? "首字延迟" : "缓存"}采样
+          所选范围内暂无符合条件的{metric === "speed" ? "生成速度" : metric === "ttft" ? "首字延迟" : "缓存"}采样
         </div>
       ) : (
         <>

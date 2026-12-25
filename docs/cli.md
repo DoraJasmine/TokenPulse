@@ -17,7 +17,7 @@
 
 从源码运行时，在仓库根目录先按[开发指南](./development.md)构建前端，再用 `cargo run --locked -p dm-cli --bin tokenpulse-cli -- tools`。将最后的 `tools` 换成所需的子命令和参数。命令解析及分派见 [main.rs](../crates/dm-cli/src/main.rs)，运行信息、健康检查与桥接入口见 [ops.rs](../crates/dm-server/src/ops.rs)。
 
-Linux 安装脚本和安装包将 CLI 安装为 `tokenpulse`。AppImage 的 `AppRun` 只按**首个参数**分派：可用 `web`、`status`、`stop`、`usage`、`sync`、`--version`、`-V`；`tools`、`ccswitch` 和顶层 `--help` 会走桌面入口。转发列表里的 `sessions`、`quota`、`remote-node`、`version` 并非 CLI 已实现的子命令。要使用完整命令集，请直接运行独立 CLI，见[部署与运行](./deployment.md)。
+Linux 安装脚本和安装包将 CLI 安装为 `tokenpulse`。AppImage 的 `AppRun` 按首个参数分派 `web`、`status`、`stop`、`tools`、`sync`、`ccswitch`、`usage`、`--version`、`-V`、`--help`、`-h` 至内置 CLI，其余参数启动桌面客户端。完整命令集与安装方式见[部署与运行](./deployment.md)。
 
 ### 隔离开发实例
 

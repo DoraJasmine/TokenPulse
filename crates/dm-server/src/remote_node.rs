@@ -135,13 +135,32 @@ pub struct RemoteNodeConfigPatch {
     pub remote_poll_interval_sec: Option<u64>,
 }
 
+fn is_loopback_http_url(target: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(target) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    bare.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn shared_peer_http_client(target: &str) -> Option<&'static reqwest::Client> {
     static LOOPBACK_CLIENT: std::sync::OnceLock<Option<reqwest::Client>> =
         std::sync::OnceLock::new();
     static DIRECT_CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-    let is_loopback =
-        target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost");
-    if is_loopback {
+    if is_loopback_http_url(target) {
         LOOPBACK_CLIENT
             .get_or_init(|| {
                 reqwest::Client::builder()
@@ -1360,35 +1379,42 @@ pub async fn peer_quota_config_post(
     proxy_peer_request(&state, &device, "/api/remote/quota/config", Some(body)).await
 }
 
-fn parse_refresh_and_strip_query(raw_query: Option<&str>) -> (bool, String) {
-    let Some(raw) = raw_query else {
+fn rebuild_encoded_query(raw_query: Option<&str>, strip_refresh: bool) -> (bool, String) {
+    let Some(raw) = raw_query.filter(|q| !q.is_empty()) else {
+        return (false, String::new());
+    };
+    let Ok(mut url) = reqwest::Url::parse(&format!("http://localhost/?{raw}")) else {
         return (false, String::new());
     };
     let mut refresh = false;
-    let mut kept: Vec<&str> = Vec::new();
-    for pair in raw.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        if let Some((k, v)) = pair.split_once('=')
-            && k == "refresh"
-        {
-            if matches!(v, "1" | "true" | "TRUE" | "yes") {
-                refresh = true;
+    let pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .filter_map(|(k, v)| {
+            if strip_refresh && k == "refresh" {
+                if v.is_empty() || matches!(v.as_ref(), "1" | "true" | "TRUE" | "yes") {
+                    refresh = true;
+                }
+                return None;
             }
-            continue;
-        }
-        if pair == "refresh" {
-            refresh = true;
-            continue;
-        }
-        kept.push(pair);
+            Some((k.into_owned(), v.into_owned()))
+        })
+        .collect();
+    if pairs.is_empty() {
+        return (refresh, String::new());
     }
-    if kept.is_empty() {
-        (refresh, String::new())
-    } else {
-        (refresh, format!("?{}", kept.join("&")))
+    url.set_query(None);
+    {
+        let mut qp = url.query_pairs_mut();
+        for (k, v) in pairs {
+            qp.append_pair(&k, &v);
+        }
     }
+    let encoded = url.query().map_or_else(String::new, |q| format!("?{q}"));
+    (refresh, encoded)
+}
+
+fn parse_refresh_and_strip_query(raw_query: Option<&str>) -> (bool, String) {
+    rebuild_encoded_query(raw_query, true)
 }
 
 fn resolve_enabled_peer(
@@ -1465,17 +1491,29 @@ pub async fn peer_sessions_get(
         }
         return Json(cached).into_response();
     }
-    if let Some(base_url) = base
-        && let Some(val) = fetch_peer_json_raw(&base_url, &token, &remote_path, PROXY_TIMEOUT).await
-    {
-        let shared = Arc::new(val);
-        crate::extensions::cache::write_peer_sessions(&data_dir, &cache_key, Arc::clone(&shared));
-        return Json(shared).into_response();
-    }
+    let peer_error = if let Some(base_url) = base {
+        match fetch_peer_json_result(&base_url, &token, &remote_path, PROXY_TIMEOUT).await {
+            Ok(val) => {
+                let shared = Arc::new(val);
+                crate::extensions::cache::write_peer_sessions(
+                    &data_dir,
+                    &cache_key,
+                    Arc::clone(&shared),
+                );
+                return Json(shared).into_response();
+            }
+            Err(err) => err,
+        }
+    } else {
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": "peer_tunnel_unavailable" }),
+        )
+    };
     if let Some((cached, _)) = crate::extensions::cache::read_peer_sessions(&data_dir, &cache_key) {
         return Json(cached).into_response();
     }
-    proxy_peer_get(&state, &device, &remote_path).await
+    (peer_error.0, Json(peer_error.1)).into_response()
 }
 
 pub async fn peer_session_preview_get(
@@ -1483,10 +1521,7 @@ pub async fn peer_session_preview_get(
     Path(device): Path<String>,
     request: Request,
 ) -> Response {
-    let qs = request
-        .uri()
-        .query()
-        .map_or_else(String::new, |q| format!("?{q}"));
+    let (_, qs) = rebuild_encoded_query(request.uri().query(), false);
     proxy_peer_get(
         &state,
         &device,
@@ -1541,17 +1576,29 @@ pub async fn peer_extensions_get(
         }
         return Json(cached).into_response();
     }
-    if let Some(base_url) = base
-        && let Some(val) = fetch_peer_json_raw(&base_url, &token, remote_path, PROXY_TIMEOUT).await
-    {
-        let shared = Arc::new(val);
-        crate::extensions::cache::write_peer_extensions(&data_dir, &dev_key, Arc::clone(&shared));
-        return Json(shared).into_response();
-    }
+    let peer_error = if let Some(base_url) = base {
+        match fetch_peer_json_result(&base_url, &token, remote_path, PROXY_TIMEOUT).await {
+            Ok(val) => {
+                let shared = Arc::new(val);
+                crate::extensions::cache::write_peer_extensions(
+                    &data_dir,
+                    &dev_key,
+                    Arc::clone(&shared),
+                );
+                return Json(shared).into_response();
+            }
+            Err(err) => err,
+        }
+    } else {
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": "peer_tunnel_unavailable" }),
+        )
+    };
     if let Some((cached, _)) = crate::extensions::cache::read_peer_extensions(&data_dir, &dev_key) {
         return Json(cached).into_response();
     }
-    proxy_peer_get(&state, &device, remote_path).await
+    (peer_error.0, Json(peer_error.1)).into_response()
 }
 
 pub async fn peer_quota_get(
@@ -1559,10 +1606,7 @@ pub async fn peer_quota_get(
     Path(device): Path<String>,
     request: Request,
 ) -> Response {
-    let qs = request
-        .uri()
-        .query()
-        .map_or_else(String::new, |q| format!("?{q}"));
+    let (_, qs) = rebuild_encoded_query(request.uri().query(), false);
     proxy_peer_get(&state, &device, &format!("/api/remote/quota{qs}")).await
 }
 
@@ -1571,21 +1615,23 @@ pub async fn peer_quota_samples_get(
     Path(device): Path<String>,
     request: Request,
 ) -> Response {
-    let qs = request
-        .uri()
-        .query()
-        .map_or_else(String::new, |q| format!("?{q}"));
+    let (_, qs) = rebuild_encoded_query(request.uri().query(), false);
     proxy_peer_get(&state, &device, &format!("/api/remote/quota/samples{qs}")).await
 }
 
-async fn fetch_peer_json_raw(
+async fn fetch_peer_json_result(
     base_url: &str,
     token: &str,
     path_and_query: &str,
     timeout: Duration,
-) -> Option<Value> {
+) -> Result<Value, (StatusCode, Value)> {
     let target = format!("{}{}", base_url.trim_end_matches('/'), path_and_query);
-    let client = shared_peer_http_client(&target)?;
+    let Some(client) = shared_peer_http_client(&target) else {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": "http_client_error" }),
+        ));
+    };
     let mut headers = HeaderMap::new();
     if let Ok(val) = reqwest::header::HeaderValue::from_str(token.trim()) {
         headers.insert(TOKEN_HEADER, val);
@@ -1596,24 +1642,67 @@ async fn fetch_peer_json_raw(
         .headers(headers)
         .send()
         .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
+        .map_err(|err| {
+            let code = if err.is_timeout() {
+                "peer_timeout"
+            } else {
+                "peer_unreachable"
+            };
+            (StatusCode::BAD_GATEWAY, json!({ "error": code }))
+        })?;
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_PROXY_BYTES as u64)
+    {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": "peer_response_too_large" }),
+        ));
     }
     let mut bytes = Vec::new();
     loop {
         match resp.chunk().await {
             Ok(Some(chunk)) => {
                 if bytes.len().saturating_add(chunk.len()) > MAX_PROXY_BYTES {
-                    return None;
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        json!({ "error": "peer_response_too_large" }),
+                    ));
                 }
                 bytes.extend_from_slice(&chunk);
             }
             Ok(None) => break,
-            Err(_) => return None,
+            Err(_) => {
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    json!({ "error": "peer_read_failed" }),
+                ));
+            }
         }
     }
-    serde_json::from_slice(&bytes).ok()
+    let val = serde_json::from_slice::<Value>(&bytes).map_err(|_| {
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": "peer_invalid_json" }),
+        )
+    })?;
+    if status.is_success() {
+        Ok(val)
+    } else {
+        Err((status, val))
+    }
+}
+
+async fn fetch_peer_json_raw(
+    base_url: &str,
+    token: &str,
+    path_and_query: &str,
+    timeout: Duration,
+) -> Option<Value> {
+    fetch_peer_json_result(base_url, token, path_and_query, timeout)
+        .await
+        .ok()
 }
 
 fn retain_missing_peer_quotas(
@@ -2670,5 +2759,32 @@ mod tests {
         local_shutdown.cancel();
         remote_shutdown.cancel();
         Ok(())
+    }
+
+    #[test]
+    fn loopback_host_check_and_encoded_query_rebuilder() {
+        assert!(is_loopback_http_url(
+            "http://127.0.0.1:4319/api/remote/health"
+        ));
+        assert!(is_loopback_http_url(
+            "http://localhost:4319/api/remote/health"
+        ));
+        assert!(is_loopback_http_url("http://[::1]:4319/api/remote/health"));
+        assert!(is_loopback_http_url(
+            "https://LOCALHOST:4319/api/remote/health"
+        ));
+        assert!(!is_loopback_http_url("http://localhost.example.com/api"));
+        assert!(!is_loopback_http_url("http://127.0.0.1.example.com/api"));
+        assert!(!is_loopback_http_url("http://192.168.1.10:4319/api"));
+        assert!(!is_loopback_http_url("file:///localhost/etc/passwd"));
+
+        let (refresh, qs) =
+            rebuild_encoded_query(Some("refresh=1&q=hello+world&path=a%2Fb&tag=c&d"), true);
+        assert!(refresh);
+        assert_eq!(qs, "?q=hello+world&path=a%2Fb&tag=c&d=");
+
+        let (refresh_kept, qs_kept) = rebuild_encoded_query(Some("session=s1&extra=a%20b"), false);
+        assert!(!refresh_kept);
+        assert_eq!(qs_kept, "?session=s1&extra=a+b");
     }
 }

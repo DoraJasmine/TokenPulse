@@ -2,6 +2,40 @@
 
 TokenPulse 版本号遵循语义化版本。
 
+## [3.3.0] - 2026-12-25
+
+### 新增功能
+
+- **请求日志双速度展示与「速度显示」切换**：
+  - 在 `/usage` 请求日志表中新增独立的 **「整体速度（含 TTFT）」** 列，与 **「生成速度（不含 TTFT）」** 并列展示，双行紧凑表头附 `HoverCard` 公式说明；请求详情弹窗同步并列展示双口径，性能趋势图副标题/空态写明「不含 TTFT」。
+  - 在请求日志卡片右上角工具栏新增同风格 `28px` **`SingleSelect`「速度显示」切换**（`双速度` / `生成速度` / `整体速度`），支持 `localStorage` 持久化与动态列数同步；详情弹窗与 CSV 导出始终保留完整双口径。
+  - 在 `format.ts` 新增 `computeRequestOverallSpeed` 纯函数与边界单测，在 `PerformanceTrendChart.tsx` 补齐 `ResizeObserver` `setWidth` 等值守卫。
+- **Antigravity 独立 Swarm 会话标记**：
+  - 后端产出独立 `session_origin = "swarm"` 与 `thread_source = "swarm"`（含 `File::take` 有界读、含 `dir_name` 与 `2 MiB` 上限的 `swarm_members_stamps`），并补齐 `SubOnly` 过滤与 `@kettu:` `parent_tool` 保留；
+  - 前端新增 `IconSwarm` 与双主题高对比 `.tp-tag-swarm` 标签，覆盖会话列表、孤儿组、子项计数、详情头与子线程浮层。
+
+### 优化与改进
+
+- **热力图日期详情浮层零遮挡重构**：
+  - 将 90 天活动热力图详情浮层改为 Portal 渲染（沿用 `bg-well`、`shadow-panel`、`z-[70]` 与 `scrollHoverGuard`），默认锚定在网格容器外侧上方 `8px`（顶部空间不足时自动翻至下方），通过 `useLayoutEffect` 实测尺寸水平 `clamp`，消除对相邻日期格子的遮挡；
+  - 压缩为紧凑双行排版（完整保留 Token、请求数、费用、缓存命中率 4 项指标与 `.num` 对齐），补齐 `Escape` 关闭、`id` + `aria-describedby` 与活跃格子轮廓环。
+- **全站悬停与默认原生 UI 清理**：
+  - `GlobalTooltip` 新增轻量 `MutationObserver` 自动接管 React 动态回写的 `title`（根治额度页「展开变化趋势」等位置偶发弹出系统原生白底气泡），仅对无显式名称的纯图标控件合成 `aria-label` 并保留 `:focus-visible` 过滤；
+  - `HoverCard` 跟踪 `pointerdown`/`click`（清理 `pointerup` 与 `pointercancel`）并扩展 `scrollHoverGuard` 位移阈值抑制机制，`onFocus` / `GlobalTooltip` `focusin` 严格过滤 `:focus-visible`，避免点击筛选按钮或列表重排后误弹浮层；
+  - `styles.css` 统一隐藏 `type="search"` 原生蓝 `×` 清除按钮（消除会话目录双清除钮）与 `type="number"` 原生上下微调箭头并清理死 `input[type="date"]` CSS；`DesktopShell` 与 `SessionTocSidebar` 补齐 `focus-visible` 焦点环。
+- **用量页稳定性与无障碍打磨**：
+  - `useQuotaConsumption` 在未命中缓存时保留上一帧 `{ items, filteredByTools }`（仅 `boundary` 变化时清空），避免点击时段筛选时上方额度消耗区瞬时塌陷再回弹；`DesktopShell` 非 `fullHeight` 主滚动容器补 `scrollbar-gutter: stable` 消除滚动条显隐引发的横向跳动；
+  - 对齐亮/暗主题 WCAG AA 对比度，修复 `qconfig`/`sum` `@container` 亚像素断档与 `QuotaPage` `fillerSpan=6` 截断、`QuotaLinearMeter` `2px` 虚线轨、`SyncSettingsPanel` 后台轮询门控、`KimiAndBridgePanel` 报错显露、`TrendAreaChart` `ResizeObserver` 等值守卫与 `routing.ts` 倒置区间规范化。
+
+### 修复
+
+- **远端对端会话下钻与查询一致性**：修复 `/sessions` 远端对端会话下钻到 `/usage` 时汇总归零及明细未按会话过滤的问题；修复 `24h` 滚动范围趋势首小时截断、自定义区间边界处理及 `display_alias_for` 回退。
+- **额度与计价边界修复**：对齐 `quotaTrend.ts` 与后端 `estimator.rs`（含 `bucket:3p_` 窗口归因与 `NaN`/负值过滤），修复 `partial_hub_refresh_preserves_only_matching_membership` 测试时间戳竞态，隔离 `agy-cli` 刷新并消除重复别名折叠，补齐 `modelIdentity.ts` `mythos` 与修饰词规范化。
+- **安全边界、性能与发布链路加固**：
+  - 移除 `remote_node.rs` 双重 12s 超时，修复 `remote_node.rs` 与 `extensions/health.rs` 伪回环前缀匹配并使用 `Url::query_pairs_mut()` 编码转发查询串；为 `usage.rs` 与 `QuotaPage.tsx` 补齐只读模式守卫；
+  - `http_download.rs` 补充 OSC 转义剥离与 `curl --max-filesize`，`sync/transport.rs` 统一复用 `wrap_posix_sh`（解码失败或为空时以 `127` 失败关闭）；修复 `SessionDetailView` O(N²) 全量加载与 `SessionsPage` 侧栏高度；
+  - 加固 `release.yml`（先创建 `--draft` 草稿、校验 `$TAG == "v$VERSION"`、资产与摘要齐全后再公开发布），更新 `ci.yml` 与相关文档，并新增 `docs/audit-2026-12-25.md` 全面审查报告。
+
 ## [3.2.1] - 2026-12-25
 
 ### 新增功能

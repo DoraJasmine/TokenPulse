@@ -119,8 +119,8 @@ tokenpulse stop
 | 字段 | 校验和匹配规则 |
 | --- | --- |
 | `fxRate` | 每美元折合人民币数。文件缺失时有效值为 `6.67`；写入必须提供有限数且 `0 < fxRate ≤ 1000`，否则 `invalid_fx_rate` |
-| `customPrices[].model` | 不得全为空白，否则 `invalid_custom_price`。按大小写不敏感的子串匹配，取最长匹配，长度相同时优先数组中靠前者 |
-| `customPrices[].currency` | 校验接受空串、`USD`、`CNY`（忽略大小写），其他值报 `invalid_currency`。计价分支只对精确的 `USD` 乘汇率，因此应始终提交大写币种 |
+| `customPrices[].model` | 不得全为空白，否则 `invalid_custom_price`。按候选键优先级精确匹配（原始名 → 已解析键 → 规范键 → 显式规范身份/目录 ID → 安全修饰词剥离键），不做任意子串包含匹配，详见[计价体系](./pricing.md) |
+| `customPrices[].currency` | 校验接受空串、`USD`、`CNY`（忽略大小写），其他值报 `invalid_currency`。计价分支忽略大小写将 `USD` 按汇率折算为 CNY |
 | `input`、`output`、`cacheHit`、`cacheWrite`、`cacheWriteLong` | 每百万 Token 单价。省略或 `null` 沿用相应基准价，`0` 表示免费；负数不允许保存，报 `invalid_rate` |
 | `modelAliases` | 按记录中的模型名精确查找显示别名；不改变模型 ID 或定价匹配规则 |
 

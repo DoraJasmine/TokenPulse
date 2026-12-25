@@ -787,7 +787,6 @@ impl QuotaService {
                 for peer in peers {
                     samples.extend(peer.peer_quota_samples());
                 }
-                store::apply_aliases(data_dir, &mut samples);
                 Ok(Arc::new(ResolvedSampleIndex::new(samples)))
             })
     }

@@ -21,6 +21,7 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use crate::app_settings::{SshSyncBackend, SyncSettings, WebDavSyncBackend};
+use crate::remote_provision::wrap_posix_sh;
 
 const COLLECTION: &str = "ai-usage-monitor";
 const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
@@ -1228,14 +1229,15 @@ impl<'a> Ssh<'a> {
     }
 
     async fn run(&self, args: &[&str], payload: Option<&[u8]>, limit: usize) -> Result<SshOutput> {
-        let mut remote = String::from("sh -c");
+        let mut inner = String::from("exec sh -c");
         for value in [SSH_SCRIPT, "dora-sync", self.mode, self.base]
             .into_iter()
             .chain(args.iter().copied())
         {
-            remote.push(' ');
-            quote_shell_arg(&mut remote, value);
+            inner.push(' ');
+            quote_shell_arg(&mut inner, value);
         }
+        let remote = wrap_posix_sh(&inner);
         let mut command = Command::new("ssh");
         command
             .args([
@@ -1571,5 +1573,11 @@ mod tests {
         let mut quoted = String::new();
         quote_shell_arg(&mut quoted, "a'b; rm -rf /; $(whoami)");
         assert_eq!(quoted, "'a'\\''b; rm -rf /; $(whoami)'");
+
+        let wrapped = wrap_posix_sh("echo 'ok'\r\nexit 0");
+        assert!(wrapped.starts_with("sh -c 's=$(printf %s "));
+        assert!(wrapped.contains("|| exit 127; eval \"$s\"'"));
+        assert!(!wrapped.contains('\n'));
+        assert_eq!(wrap_posix_sh("\r\n"), "sh -c ':'");
     }
 }

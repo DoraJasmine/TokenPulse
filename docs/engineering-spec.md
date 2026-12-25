@@ -27,7 +27,7 @@
 
 - 工作空间使用 Rust 2024，继承根 [Cargo.toml](../Cargo.toml) 的版本和 lint 配置。`clippy::all`、`clippy::pedantic` 在清单中为警告，门禁通过 `-D warnings` 将警告视为失败。不得用全局放宽 lint、伪调用或占位分支掩盖平台差异。
 - 非测试代码不得使用 `.unwrap()`；外部输入、损坏文件、进程退出和网络失败必须有明确错误路径。处理 UTF-8 字符串时不得按未经检查的字节位置截断。每个 `unsafe` 块旁必须有 `// SAFETY:`，说明指针有效性、资源所有权、调用线程或其他实际前提。
-- 平台专用依赖、导入、声明和调用点必须使用一致的条件编译边界。不要假设非 Windows 系统都有 `/proc`，或每种文件系统都支持本机事件。涉及平台分支的变更须通过 Linux、Windows、macOS 对应 CI；某个平台通过编译不等于该平台已有安装包。
+- 平台专用依赖、导入、声明和调用点必须使用一致的条件编译边界。不要假设非 Windows 系统都有 `/proc`，或每种文件系统都支持本机事件。涉及平台分支的变更须通过 CI 的 Ubuntu 与 Windows 矩阵（`ubuntu-latest`、`windows-latest`）；macOS 不在 CI 矩阵内，涉及 macOS 分支时须在本机或评审中说明验证方式。某个平台通过编译不等于该平台已有安装包。
 - Windows 的 `std::process::Command` 和 `tokio::process::Command` 必须设置 `CREATE_NO_WINDOW`（`0x0800_0000`）。应用内更新器直启 NSIS 安装程序时另加 `CREATE_NEW_PROCESS_GROUP`，不得使用 `DETACHED_PROCESS`。参数逐项传递，不把用户输入拼进 Shell 命令。
 
 ### 2.2 任务、锁与缓存

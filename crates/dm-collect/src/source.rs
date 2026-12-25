@@ -576,7 +576,15 @@ impl Source {
         let dependencies = match self.layout {
             Layout::UsageDb => vec![optional_stamp(&wal(path))?],
             Layout::Conversations if path.extension().is_some_and(|ext| ext == "db") => {
-                vec![optional_stamp(&wal(path))?]
+                let mut deps = vec![optional_stamp(&wal(path))?];
+                if path
+                    .file_name()
+                    .is_some_and(|name| name == "conversation_summaries.db")
+                    && let Some(parent) = path.parent()
+                {
+                    deps.extend(swarm_members_stamps(parent));
+                }
+                deps
             }
             Layout::Grok if locations.account_cache.as_deref() != Some(path) => {
                 vec![optional_stamp(&path.with_file_name("meta.json"))?]
@@ -761,8 +769,69 @@ fn classify_conversation_path(home: &Path, path: &Path) -> Option<PathBuf> {
         {
             return Some(path.to_path_buf());
         }
+        if parts.len() == 4
+            && parts[1] == ".system_generated"
+            && parts[2] == "swarm"
+            && parts[3] == "members.json"
+        {
+            return Some(summary);
+        }
     }
     None
+}
+
+fn swarm_entry_fingerprint(dir_name: &std::ffi::OsStr, size: u64) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in dir_name.as_encoded_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash ^= 0xff;
+    hash = hash.wrapping_mul(0x0100_0000_01b3);
+    for byte in size.to_le_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn swarm_members_stamps(home: &Path) -> Vec<Option<FileStamp>> {
+    let brain_dir = home.join("brain");
+    let Ok(entries) = fs::read_dir(brain_dir) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<_> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_dir()))
+        .map(|entry| (entry.file_name(), entry.path()))
+        .collect();
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut stamps = Vec::new();
+    for (dir_name, dir_path) in dirs {
+        let sys_dir = dir_path.join(".system_generated");
+        let swarm_dir = sys_dir.join("swarm");
+        let members_path = swarm_dir.join("members.json");
+        // Probe the leaf first so non-swarm conversations cost a single syscall.
+        let Ok(meta) = fs::symlink_metadata(&members_path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() || meta.len() > antigravity::MAX_SWARM_MEMBERS_BYTES {
+            continue;
+        }
+        // `symlink_metadata` only skips the leaf link; reject symlinked intermediates too.
+        if ![&sys_dir, &swarm_dir]
+            .into_iter()
+            .all(|dir| fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir()))
+        {
+            continue;
+        }
+        let Ok(mut stamp) = FileStamp::from_metadata(&meta) else {
+            continue;
+        };
+        stamp.size = swarm_entry_fingerprint(&dir_name, stamp.size);
+        stamps.push(Some(stamp));
+    }
+    stamps
 }
 
 fn strip_prefix_case_aware(path: &Path, prefix: &Path) -> Option<PathBuf> {
@@ -1010,6 +1079,73 @@ mod tests {
             source.classify_dirty_path(&locations, &wal(&conv_db)),
             DirtyPath::File(ref p, 0) if p == &conv_db
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn swarm_members_json_maps_to_summary_db() {
+        let home = PathBuf::from("agy-home");
+        let summary = home.join("conversation_summaries.db");
+        let members = home
+            .join("brain")
+            .join("coord-a")
+            .join(".system_generated")
+            .join("swarm")
+            .join("members.json");
+        assert_eq!(classify_conversation_path(&home, &members), Some(summary));
+        let other = members.with_file_name("other.json");
+        assert_eq!(classify_conversation_path(&home, &other), None);
+        let too_deep = home
+            .join("brain")
+            .join("coord-a")
+            .join("nested")
+            .join(".system_generated")
+            .join("swarm")
+            .join("members.json");
+        assert_eq!(classify_conversation_path(&home, &too_deep), None);
+    }
+
+    #[test]
+    fn swarm_members_stamps_include_dir_name_and_enforce_size_limit() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let write_members = |dir_name: &str, bytes: &[u8]| -> Result<PathBuf> {
+            let dir = temp
+                .path()
+                .join("brain")
+                .join(dir_name)
+                .join(".system_generated")
+                .join("swarm");
+            fs::create_dir_all(&dir)?;
+            let path = dir.join("members.json");
+            fs::write(&path, bytes)?;
+            Ok(path)
+        };
+
+        let payload = br#"{"members":{}}"#;
+        let path_a = write_members("coord-a", payload)?;
+        let mtime_a = fs::metadata(&path_a)?.modified()?;
+        let stamps_a = swarm_members_stamps(temp.path());
+        assert_eq!(stamps_a.len(), 1);
+
+        // Delete coord-a and add coord-b with the exact same byte length and mtime.
+        fs::remove_dir_all(temp.path().join("brain").join("coord-a"))?;
+        let path_b = write_members("coord-b", payload)?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path_b)?
+            .set_modified(mtime_a)?;
+        let stamps_b = swarm_members_stamps(temp.path());
+        assert_eq!(stamps_b.len(), 1);
+        assert_ne!(
+            stamps_a, stamps_b,
+            "stamps must incorporate dir_name so delete-A/add-B is never missed"
+        );
+
+        // Oversized members.json (> 2 MiB) must be ignored.
+        let oversized_len = usize::try_from(antigravity::MAX_SWARM_MEMBERS_BYTES + 1)?;
+        write_members("coord-oversized", &vec![b' '; oversized_len])?;
+        let stamps_with_oversized = swarm_members_stamps(temp.path());
+        assert_eq!(stamps_with_oversized, stamps_b);
         Ok(())
     }
 }

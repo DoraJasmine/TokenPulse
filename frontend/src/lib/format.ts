@@ -210,6 +210,21 @@ export function computeRequestSpeed(record: {
   return Number.isFinite(speed) && speed > 0 && speed <= MAX_PLAUSIBLE_SPEED ? speed : null;
 }
 
+export function computeRequestOverallSpeed(record: {
+  output: number;
+  latencyMs?: number | null;
+}): number | null {
+  if (!Number.isFinite(record.output) || record.output < MIN_SPEED_OUTPUT_TOKENS) {
+    return null;
+  }
+  const lat = record.latencyMs;
+  if (lat == null || !Number.isFinite(lat) || lat < MIN_SPEED_DURATION_MS) {
+    return null;
+  }
+  const speed = (record.output * 1000) / lat;
+  return Number.isFinite(speed) && speed > 0 && speed <= MAX_PLAUSIBLE_SPEED ? speed : null;
+}
+
 export function fmtSpeed(
   tokPerSec: number | null | undefined,
   options?: { decimals?: number; approx?: boolean },

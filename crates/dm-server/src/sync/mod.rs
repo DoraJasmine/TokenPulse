@@ -702,7 +702,10 @@ impl PeerView {
                     return true;
                 }
                 let key = peer_id(peer);
-                selection.split(',').map(str::trim).any(|id| id == key)
+                selection
+                    .split(',')
+                    .map(str::trim)
+                    .any(|id| id == key || id.strip_prefix("peer:") == Some(peer.device.as_str()))
             })
         })
     }

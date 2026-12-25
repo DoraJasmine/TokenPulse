@@ -88,12 +88,14 @@ export function ProviderMark({
   const ch = (String(label || tool || "?").trim()[0] || "?").toUpperCase();
   return (
     <span
-      className={`inline-flex shrink-0 items-center justify-center rounded-[5px] font-semibold text-white ring-1 ring-black/10 ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center rounded-[5px] font-semibold ring-1 ring-border/40 ${
+        fill ? "text-primary-foreground" : "text-muted-foreground"
+      } ${className}`}
       style={{
         width: size,
         height: size,
         fontSize: Math.max(9, Math.round(size * 0.58)),
-        backgroundColor: fill,
+        backgroundColor: fill ?? "hsl(var(--muted))",
       }}
       title={tip}
       aria-hidden

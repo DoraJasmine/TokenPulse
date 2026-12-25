@@ -1,6 +1,20 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FocusEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
-import { isScrollHoverSuppressed, subscribeScrollStart } from "../lib/scrollHoverGuard";
+import {
+  isScrollHoverSuppressed,
+  subscribeScrollStart,
+  suppressHoverUntilPointerMove,
+} from "../lib/scrollHoverGuard";
 
 interface HoverCardProps {
   trigger: ReactNode;
@@ -30,6 +44,8 @@ export function HoverCard({
   const cardRef = useRef<HTMLDivElement>(null);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const pointerDownRef = useRef(false);
+  const pointerUpCleanupRef = useRef<(() => void) | null>(null);
 
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
@@ -109,6 +125,55 @@ export function HoverCard({
     setOpen(false);
   }, [clearTimers]);
 
+  const clearPointerListeners = useCallback(() => {
+    if (pointerUpCleanupRef.current) {
+      pointerUpCleanupRef.current();
+      pointerUpCleanupRef.current = null;
+    }
+  }, []);
+
+  const isInsideCard = (target: EventTarget | null) =>
+    Boolean(cardRef.current && target instanceof Node && cardRef.current.contains(target));
+
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (isInsideCard(event.target)) return;
+    pointerDownRef.current = true;
+    clearPointerListeners();
+    const release = () => {
+      pointerDownRef.current = false;
+      clearPointerListeners();
+    };
+    window.addEventListener("pointerup", release, { once: true });
+    window.addEventListener("pointercancel", release, { once: true });
+    pointerUpCleanupRef.current = () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    };
+    closeCard();
+    suppressHoverUntilPointerMove(event);
+  };
+
+  const handleClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (isInsideCard(event.target)) return;
+    closeCard();
+    if (event.detail > 0 || event.clientX !== 0 || event.clientY !== 0) {
+      suppressHoverUntilPointerMove(event);
+    }
+  };
+
+  const handleFocus = (event: FocusEvent<HTMLDivElement>) => {
+    if (pointerDownRef.current) return;
+    if (!(event.target instanceof Element)) return;
+    let focusVisible = false;
+    try {
+      focusVisible = event.target.matches(":focus-visible");
+    } catch {
+      focusVisible = false;
+    }
+    if (!focusVisible) return;
+    scheduleOpen(false);
+  };
+
   useEffect(() => {
     if (!open) {
       setCoords((prev) => (prev.ready ? { ...prev, ready: false } : prev));
@@ -138,7 +203,13 @@ export function HoverCard({
 
   useEffect(() => subscribeScrollStart(closeCard), [closeCard]);
 
-  useEffect(() => clearTimers, [clearTimers]);
+  useEffect(
+    () => () => {
+      clearTimers();
+      clearPointerListeners();
+    },
+    [clearTimers, clearPointerListeners],
+  );
 
   return (
     <div
@@ -146,7 +217,9 @@ export function HoverCard({
       aria-describedby={open ? id : undefined}
       onMouseEnter={() => scheduleOpen(true)}
       onMouseLeave={scheduleClose}
-      onFocus={() => scheduleOpen()}
+      onPointerDown={handlePointerDown}
+      onClick={handleClick}
+      onFocus={handleFocus}
       onBlur={scheduleClose}
       className={className}
     >

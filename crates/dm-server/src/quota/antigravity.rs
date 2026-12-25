@@ -791,7 +791,6 @@ async fn fetch_via_agy_cli_for_contexts(
     force: bool,
     multi_context: bool,
 ) -> Result<Vec<ProviderQuota>, CliError> {
-    let mut gate = agy_cli_gate().lock().await;
     if contexts.is_empty() {
         return Err(CliError::NoIdentity);
     }
@@ -803,24 +802,33 @@ async fn fetch_via_agy_cli_for_contexts(
     let mut cards = Vec::with_capacity(contexts.len());
     let mut last_err = CliError::Unavailable;
     for ctx in contexts {
-        if let Some((last, error)) = gate.get(&ctx.fingerprint)
-            && last.elapsed() < min_interval
-        {
+        let cooled = {
+            let gate = agy_cli_gate().lock().await;
+            gate.get(&ctx.fingerprint)
+                .filter(|(last, _)| last.elapsed() < min_interval)
+                .map(|(_, err)| *err)
+        };
+        if let Some(error) = cooled {
             if let Some(mut cached) = read_recent_agy_cli_cache(data_dir, ctx) {
                 cached.reason = Some("stale".into());
                 cards.push(cached);
             } else {
-                last_err = *error;
+                last_err = error;
             }
             continue;
         }
+        // Release the cooldown lock before spawning the external CLI so one slow
+        // context never blocks cooldown checks or probes for other contexts.
         let result = probe_agy_cli(data_dir, ctx, force, multi_context).await;
         let reason = result
             .as_ref()
             .err()
             .copied()
             .unwrap_or(CliError::Unavailable);
-        gate.insert(ctx.fingerprint.clone(), (Instant::now(), reason));
+        {
+            let mut gate = agy_cli_gate().lock().await;
+            gate.insert(ctx.fingerprint.clone(), (Instant::now(), reason));
+        }
         match result {
             Ok(mut card) => {
                 if !cards.is_empty() && card.label == "Antigravity (agy CLI)" {
@@ -1538,20 +1546,53 @@ mod tests {
     fn partial_hub_refresh_preserves_only_matching_membership() -> anyhow::Result<()> {
         let data = tempfile::tempdir()?;
         let key = "antigravity:1111222233334444";
+        let other_key = "antigravity:5555666677778888";
         let dir = data.path();
-        cache_probes(dir, vec![trial_probe(key)], &[]);
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-12-25T10:00:00Z")?.with_timezone(&Utc);
+        let t1 = chrono::DateTime::parse_from_rfc3339("2026-12-25T10:05:00Z")?.with_timezone(&Utc);
+        let t2 = chrono::DateTime::parse_from_rfc3339("2026-12-25T10:06:00Z")?.with_timezone(&Utc);
+
+        let mut initial = trial_probe(key);
+        initial.fetched_at = t0;
+        cache_probes(dir, vec![initial], &[]);
         let cached = read_all_antigravity_caches(dir);
+
         let mut fresh = trial_probe(key);
         fresh.plan = None;
         fresh.windows[0].used_percent = 47.0;
-        let mut other = trial_probe("antigravity:5555666677778888");
+        fresh.fetched_at = t1;
+
+        let mut other = trial_probe(other_key);
         other.plan = None;
+        other.fetched_at = t2;
+
         let cards = cache_probes(dir, vec![fresh, other], &cached);
-        assert_eq!(cards[0].plan_type.as_deref(), Some("Google AI Pro · Trial"));
-        assert!(cards[1].plan_type.is_none());
+        let card_primary = cards
+            .iter()
+            .find(|c| c.account_key == key)
+            .expect("primary card");
+        let card_other = cards
+            .iter()
+            .find(|c| c.account_key == other_key)
+            .expect("other card");
+        assert_eq!(
+            card_primary.plan_type.as_deref(),
+            Some("Google AI Pro · Trial")
+        );
+        assert!(card_other.plan_type.is_none());
+
         let saved = read_all_antigravity_caches(dir);
-        assert_eq!(saved[0].plan_type, cards[0].plan_type);
-        assert!((saved[0].windows[0].used_percent - 47.0).abs() < f64::EPSILON);
+        let saved_primary = saved
+            .iter()
+            .find(|c| c.account_key == key)
+            .expect("saved primary card");
+        let saved_other = saved
+            .iter()
+            .find(|c| c.account_key == other_key)
+            .expect("saved other card");
+        assert_eq!(saved_primary.plan_type, card_primary.plan_type);
+        assert!((saved_primary.windows[0].used_percent - 47.0).abs() < f64::EPSILON);
+        assert!(saved_other.plan_type.is_none());
         Ok(())
     }
 

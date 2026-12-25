@@ -508,10 +508,10 @@ impl Reader {
         )?;
         if has_links {
             native.retain(|item| !host_links::is_wsl_unc_scope(&item.session.key.scope));
-            host_links::enrich_native_items(&connection, &mut native, has_link_archived)?;
+            host_links::enrich_native_items(&connection, &mut native, has_link_archived, has_inst)?;
         }
         populate_subsession_counts(&connection, &mut items, filter, table, has_links)?;
-        populate_parent_titles(&connection, &mut items, table, has_links)?;
+        populate_parent_titles(&connection, &mut items, table, has_links, has_inst)?;
         Ok(SessionListPage {
             items,
             total,
@@ -747,6 +747,19 @@ fn query_tool_counts(
 }
 
 const NOT_WSL_SCOPE_SQL: &str = r"instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\'), '\\wsl.localhost\') != 1 AND instr(replace(lower(CAST(s.scope AS TEXT)), '/', '\'), '\\wsl$\') != 1";
+const NOT_WSL_V_SCOPE_SQL: &str = r"instr(replace(lower(CAST(v.scope AS TEXT)), '/', '\'), '\\wsl.localhost\') != 1 AND instr(replace(lower(CAST(v.scope AS TEXT)), '/', '\'), '\\wsl$\') != 1";
+
+/// `AND NOT EXISTS (...)` guard for link row `l`: a non-WSL native child row with its own
+/// `parent_session_id` takes precedence over the host link parent, mirroring the parent filter.
+pub(super) fn link_native_parent_guard_sql(table: &str) -> String {
+    format!(
+        " AND NOT EXISTS (SELECT 1 FROM {table} v \
+          WHERE v.tool = l.tool AND v.session_id = l.acp_session_id \
+            AND (l.native_scope IS NULL OR l.native_scope = v.scope) \
+            AND TRIM(COALESCE(v.parent_session_id, '')) != '' \
+            AND {NOT_WSL_V_SCOPE_SQL})"
+    )
+}
 
 fn append_excluded_distro_clauses(
     clauses: &mut Vec<String>,
@@ -768,14 +781,19 @@ fn append_excluded_distro_clauses(
     }
 }
 
-fn with_subs_link_clause(filter: &SessionListFilter<'_>, has_link_archived: bool) -> String {
-    let link_extra = if let Some(archived) = filter.archived
+fn with_subs_link_clause(
+    filter: &SessionListFilter<'_>,
+    table: &str,
+    has_link_archived: bool,
+) -> String {
+    let mut link_extra = if let Some(archived) = filter.archived
         && has_link_archived
     {
         format!(" AND l.archived = {}", i64::from(archived))
     } else {
         String::new()
     };
+    link_extra.push_str(&link_native_parent_guard_sql(table));
     format!(
         " OR ({NOT_WSL_SCOPE_SQL} AND EXISTS (SELECT 1 FROM session_links l \
           WHERE l.parent_host_session_id IS NOT NULL \
@@ -818,7 +836,7 @@ fn append_hierarchy_filters(
     {
         if has_links {
             clauses.push(format!(
-                "(s.session_id != ? AND (s.parent_session_id = ? OR ({NOT_WSL_SCOPE_SQL} AND EXISTS (SELECT 1 FROM session_links l WHERE l.tool = s.tool AND l.acp_session_id = s.session_id AND (l.native_scope IS NULL OR l.native_scope = s.scope) AND COALESCE((SELECT p.acp_session_id FROM session_links p WHERE p.host_instance_id = l.host_instance_id AND p.host_session_id = l.parent_host_session_id LIMIT 1), l.parent_host_session_id) = ?))))"
+                "(s.session_id != ? AND (s.parent_session_id = ? OR ({NOT_WSL_SCOPE_SQL} AND (s.parent_session_id IS NULL OR TRIM(s.parent_session_id) = '') AND EXISTS (SELECT 1 FROM session_links l WHERE l.tool = s.tool AND l.acp_session_id = s.session_id AND (l.native_scope IS NULL OR l.native_scope = s.scope) AND l.parent_host_session_id IS NOT NULL AND TRIM(l.parent_host_session_id) != '' AND COALESCE((SELECT p.acp_session_id FROM session_links p WHERE p.host_instance_id = l.host_instance_id AND p.host_session_id = l.parent_host_session_id ORDER BY p.native_scope IS NULL, p.updated_at DESC, p.tool, p.acp_session_id LIMIT 1), l.parent_host_session_id) = ?))))"
             ));
             bound.push(Value::Text(parent_id.to_owned()));
             bound.push(Value::Text(parent_id.to_owned()));
@@ -836,8 +854,9 @@ fn append_hierarchy_filters(
         SessionHierarchyFilter::SubOnly => {
             let mut sub_clause = String::from(
                 "((s.parent_session_id IS NOT NULL AND TRIM(s.parent_session_id) != '') \
-                 OR LOWER(COALESCE(s.session_origin, '')) IN ('subagent', 'guardian', 'fork') \
+                 OR LOWER(COALESCE(s.session_origin, '')) IN ('subagent', 'swarm', 'guardian', 'fork') \
                  OR LOWER(COALESCE(s.thread_source, '')) LIKE '%subagent%' \
+                 OR LOWER(COALESCE(s.thread_source, '')) LIKE '%swarm%' \
                  OR LOWER(COALESCE(s.thread_source, '')) LIKE '%guardian%' \
                  OR LOWER(COALESCE(s.thread_source, '')) LIKE '%thread_spawn%'",
             );
@@ -848,7 +867,7 @@ fn append_hierarchy_filters(
                      WHERE l.tool = s.tool AND l.acp_session_id = s.session_id \
                        AND (l.native_scope IS NULL OR l.native_scope = s.scope) \
                        AND ((l.parent_host_session_id IS NOT NULL AND TRIM(l.parent_host_session_id) != '') \
-                         OR LOWER(COALESCE(l.origin, '')) IN ('subagent', 'guardian', 'fork'))))"
+                         OR LOWER(COALESCE(l.origin, '')) IN ('subagent', 'swarm', 'guardian', 'fork'))))"
                 );
             }
             sub_clause.push(')');
@@ -880,7 +899,7 @@ fn append_hierarchy_filters(
                 child_clauses.join(" AND ")
             );
             if has_links {
-                parent_clause.push_str(&with_subs_link_clause(filter, has_link_archived));
+                parent_clause.push_str(&with_subs_link_clause(filter, table, has_link_archived));
             }
             parent_clause.push(')');
             clauses.push(parent_clause);
@@ -1163,16 +1182,18 @@ fn collect_link_subsession_batch(
     batch: &[String],
     placeholders: &str,
     archived_filter: Option<bool>,
+    table: &str,
     has_link_archived: bool,
     maps: &mut SubsessionMaps,
 ) -> Result<()> {
-    let archived_clause = if let Some(archived) = archived_filter
+    let mut archived_clause = if let Some(archived) = archived_filter
         && has_link_archived
     {
         format!(" AND l.archived = {}", i64::from(archived))
     } else {
         String::new()
     };
+    archived_clause.push_str(&link_native_parent_guard_sql(table));
     let link_sql = format!(
         "SELECT COALESCE((SELECT p.tool FROM session_links p
                           WHERE p.host_instance_id = l.host_instance_id
@@ -1254,6 +1275,7 @@ fn populate_subsession_counts(
                 batch,
                 &placeholders,
                 filter.archived,
+                table,
                 has_link_archived,
                 &mut maps,
             )?;
@@ -1335,11 +1357,12 @@ fn collect_link_parent_titles(
     connection: &rusqlite::Connection,
     batch: &[String],
     placeholders: &str,
+    has_tool_instance: bool,
     link_titles: &mut LinkTitleMap,
     parent_meta: &mut LinkParentMetaMap,
 ) -> Result<()> {
     let link_sql = format!(
-        "SELECT l.tool, l.acp_session_id, l.host_session_id, l.title
+        "SELECT l.tool, l.acp_session_id, l.host_session_id, l.title, l.agent_id
          FROM session_links l
          WHERE l.acp_session_id IN ({placeholders}) OR l.host_session_id IN ({placeholders})
          ORDER BY l.native_scope IS NULL, l.updated_at DESC, l.tool, l.acp_session_id"
@@ -1352,10 +1375,16 @@ fn collect_link_parent_titles(
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
             row.get::<_, Option<String>>(3)?,
+            row.get::<_, String>(4)?,
         ))
     })?;
     for row in lrows {
-        let (tool_id, acp_id, host_id, title) = row?;
+        let (tool_id, acp_id, host_id, title, agent_id) = row?;
+        let tool_key = if has_tool_instance && let Some(base) = Tool::from_id(&tool_id) {
+            crate::desktop_host::host_agent_tool_key(base, &agent_id)
+        } else {
+            tool_id.clone()
+        };
         let clean_title = title
             .as_deref()
             .map(str::trim)
@@ -1363,10 +1392,10 @@ fn collect_link_parent_titles(
             .map(ToOwned::to_owned);
         parent_meta
             .entry(acp_id.clone())
-            .or_insert_with(|| (tool_id.clone(), clean_title.clone()));
+            .or_insert_with(|| (tool_key.clone(), clean_title.clone()));
         parent_meta
             .entry(host_id.clone())
-            .or_insert_with(|| (tool_id.clone(), clean_title.clone()));
+            .or_insert_with(|| (tool_key, clean_title.clone()));
         if let Some(trimmed) = clean_title {
             link_titles
                 .entry((tool_id.clone(), acp_id))
@@ -1382,6 +1411,7 @@ fn populate_parent_titles(
     items: &mut [SessionListItem],
     table: &str,
     has_links: bool,
+    has_tool_instance: bool,
 ) -> Result<()> {
     let parent_ids: Vec<String> = items
         .iter()
@@ -1417,6 +1447,7 @@ fn populate_parent_titles(
                 connection,
                 batch,
                 &placeholders,
+                has_tool_instance,
                 &mut link_titles,
                 &mut parent_meta,
             )?;
@@ -1441,10 +1472,12 @@ fn populate_parent_titles(
                 .parent_tool
                 .clone()
                 .or_else(|| meta.map(|(t, _)| t.clone()))
-                .unwrap_or_else(|| tool_id.clone());
-            item.parent_tool = Some(resolved_tool.clone());
+                .unwrap_or_else(|| item.tool_key.clone());
+            let base_parent_tool = dm_core::base_tool_from_key(&resolved_tool)
+                .map_or_else(|| resolved_tool.clone(), |t| t.id().to_owned());
+            item.parent_tool = Some(resolved_tool);
             item.parent_title = link_titles
-                .get(&(resolved_tool.clone(), pid.to_owned()))
+                .get(&(base_parent_tool, pid.to_owned()))
                 .cloned()
                 .or_else(|| meta.and_then(|(_, title)| title.clone()))
                 .or_else(|| link_titles.get(&(tool_id, pid.to_owned())).cloned());
@@ -1457,19 +1490,25 @@ fn populate_parent_titles(
                 .parent_tool
                 .clone()
                 .or_else(|| meta.map(|(t, _)| t.clone()))
-                .unwrap_or_else(|| tool_id.clone());
-            item.parent_tool = Some(resolved_tool.clone());
+                .unwrap_or_else(|| item.tool_key.clone());
+            let base_parent_tool = dm_core::base_tool_from_key(&resolved_tool)
+                .map_or_else(|| resolved_tool.clone(), |t| t.id().to_owned());
+            item.parent_tool = Some(resolved_tool);
             item.parent_title = native_titles
                 .get(&(
-                    resolved_tool.clone(),
+                    base_parent_tool.clone(),
                     item.session.key.scope.clone(),
                     pid.to_owned(),
                 ))
                 .cloned()
-                .or_else(|| link_titles.get(&(resolved_tool, pid.to_owned())).cloned())
+                .or_else(|| {
+                    link_titles
+                        .get(&(base_parent_tool, pid.to_owned()))
+                        .cloned()
+                })
                 .or_else(|| meta.and_then(|(_, title)| title.clone()));
         } else {
-            item.parent_tool = Some(tool_id.clone());
+            item.parent_tool = Some(item.tool_key.clone());
             item.parent_title = native_titles
                 .get(&(tool_id, item.session.key.scope.clone(), pid.to_owned()))
                 .cloned();

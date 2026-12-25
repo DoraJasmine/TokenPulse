@@ -39,6 +39,32 @@ const VALID_PRESETS: ReadonlySet<string> = new Set([
   "custom",
 ]);
 
+function normalizeCustomScope(scope: SharedQueryScope): SharedQueryScope {
+  if (scope.range !== "custom") {
+    return scope.customFrom !== null || scope.customTo !== null || scope.liveEnd
+      ? { ...scope, customFrom: null, customTo: null, liveEnd: false }
+      : scope;
+  }
+  const from = scope.customFrom;
+  if (from == null || !Number.isFinite(from) || from < 0) {
+    return { ...scope, range: "today", customFrom: null, customTo: null, liveEnd: false };
+  }
+  const to = scope.customTo;
+  if (to == null) {
+    return scope.liveEnd ? scope : { ...scope, liveEnd: true };
+  }
+  if (scope.liveEnd) {
+    return { ...scope, customTo: null };
+  }
+  if (!Number.isFinite(to) || to < 0) {
+    return { ...scope, range: "today", customFrom: null, customTo: null, liveEnd: false };
+  }
+  if (from > to) {
+    return { ...scope, customFrom: to, customTo: from, liveEnd: false };
+  }
+  return scope;
+}
+
 export function defaultQueryScope(): SharedQueryScope {
   let range: RangePreset = "today";
   try {
@@ -46,7 +72,7 @@ export function defaultQueryScope(): SharedQueryScope {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SharedQueryScope>;
       if (parsed.range && VALID_PRESETS.has(parsed.range)) {
-        return {
+        return normalizeCustomScope({
           range: parsed.range as RangePreset,
           customFrom: typeof parsed.customFrom === "number" ? parsed.customFrom : null,
           customTo: typeof parsed.customTo === "number" ? parsed.customTo : null,
@@ -57,7 +83,7 @@ export function defaultQueryScope(): SharedQueryScope {
           devices: Array.isArray(parsed.devices)
             ? parsed.devices.filter((v): v is string => typeof v === "string" && v.length > 0)
             : [],
-        };
+        });
       }
     }
     const legacyRange = localStorage.getItem("dm_range");
@@ -78,10 +104,11 @@ export function defaultQueryScope(): SharedQueryScope {
 }
 
 export function saveQueryScope(scope: SharedQueryScope): void {
+  const safeScope = normalizeCustomScope(scope);
   try {
-    localStorage.setItem(SCOPE_STORAGE_KEY, JSON.stringify(scope));
-    if (scope.range !== "custom") {
-      localStorage.setItem("dm_range", scope.range);
+    localStorage.setItem(SCOPE_STORAGE_KEY, JSON.stringify(safeScope));
+    if (safeScope.range !== "custom") {
+      localStorage.setItem("dm_range", safeScope.range);
     }
   } catch {
     /* ignore */
@@ -143,15 +170,25 @@ export function parseRouteAndScope(
     route = { tab: "settings", sessionDetail: null, settingsSection: sec };
   }
 
-  const scope: SharedQueryScope = { ...fallbackScope };
+  const scope: SharedQueryScope = normalizeCustomScope({ ...fallbackScope });
   const rangeParam = sp.get("range");
   const fromParam = sp.get("from");
   const toParam = sp.get("to");
-  if (fromParam && Number.isFinite(Number(fromParam))) {
-    scope.range = "custom";
-    scope.customFrom = Number(fromParam);
-    scope.customTo = toParam && Number.isFinite(Number(toParam)) ? Number(toParam) : null;
-    scope.liveEnd = scope.customTo == null;
+  const parsedFrom = fromParam != null && fromParam.trim() !== "" ? Number(fromParam) : Number.NaN;
+  const parsedTo = toParam != null && toParam.trim() !== "" ? Number(toParam) : Number.NaN;
+  if (Number.isFinite(parsedFrom) && parsedFrom >= 0) {
+    const validTo = Number.isFinite(parsedTo) && parsedTo >= 0 ? parsedTo : null;
+    if (validTo != null && parsedFrom > validTo) {
+      scope.range = "custom";
+      scope.customFrom = validTo;
+      scope.customTo = parsedFrom;
+      scope.liveEnd = false;
+    } else {
+      scope.range = "custom";
+      scope.customFrom = parsedFrom;
+      scope.customTo = validTo;
+      scope.liveEnd = validTo == null;
+    }
   } else if (rangeParam && VALID_PRESETS.has(rangeParam) && rangeParam !== "custom") {
     scope.range = rangeParam as RangePreset;
     scope.customFrom = null;
@@ -243,18 +280,19 @@ export function serializeRouteUrl(
     }
   }
 
+  const safeScope = normalizeCustomScope(scope);
   const shouldIncludeScope = extras?.includeScope ?? route.tab === "usage";
   if (shouldIncludeScope) {
-    if (scope.range === "custom" && scope.customFrom != null) {
-      sp.set("from", String(Math.floor(scope.customFrom)));
-      if (!scope.liveEnd && scope.customTo != null) {
-        sp.set("to", String(Math.floor(scope.customTo)));
+    if (safeScope.range === "custom" && safeScope.customFrom != null) {
+      sp.set("from", String(Math.floor(safeScope.customFrom)));
+      if (!safeScope.liveEnd && safeScope.customTo != null) {
+        sp.set("to", String(Math.floor(safeScope.customTo)));
       }
     } else {
-      sp.set("range", scope.range === "custom" ? "today" : scope.range);
+      sp.set("range", safeScope.range === "custom" ? "today" : safeScope.range);
     }
-    sp.set("tool", scope.tools.join(",") || "all");
-    sp.set("device", scope.devices.join(",") || "all");
+    sp.set("tool", safeScope.tools.join(",") || "all");
+    sp.set("device", safeScope.devices.join(",") || "all");
     if (extras?.day) sp.set("day", extras.day);
     if (extras?.ws) sp.set("ws", extras.ws);
     if (extras?.model) sp.set("model", extras.model);

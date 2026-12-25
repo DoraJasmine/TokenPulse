@@ -39,36 +39,110 @@ export interface QuotaSampleSummary {
 }
 
 function clampPct(value: number): number {
-  return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+  return Math.max(0, Math.min(100, value));
 }
 
-export function deriveChangeEvents(samples: readonly QuotaSample[]): ChangeEventRow[] {
+interface ValidQuotaSample {
+  sample: QuotaSample;
+  time: number;
+  used: number;
+}
+
+function parseValidSamples(samples: readonly QuotaSample[]): ValidQuotaSample[] {
+  const valid: ValidQuotaSample[] = [];
+  for (const sample of samples) {
+    const time = Date.parse(sample.sampledAt);
+    if (!Number.isFinite(time) || time <= 0) continue;
+    if (!Number.isFinite(sample.usedPercent) || sample.usedPercent < 0) continue;
+    valid.push({ sample, time, used: clampPct(sample.usedPercent) });
+  }
+  return valid;
+}
+
+function windowCycleMs(windowKind?: string | null): number | null {
+  if (!windowKind) return null;
+  const lower = windowKind.toLowerCase();
+  if (lower.includes("week") || lower.includes("7d")) {
+    return 7 * 24 * 3_600_000;
+  }
+  if (lower.includes("month") || lower.includes("30d")) {
+    return 31 * 24 * 3_600_000;
+  }
+  if (lower === "session" || lower.includes("5h")) {
+    return 5 * 3_600_000;
+  }
+  return null;
+}
+
+function isOutOfBandReset(prevUsed: number, currUsed: number): boolean {
+  const drop = prevUsed - currUsed;
+  return (
+    (drop >= 15 && currUsed <= 1) ||
+    (drop >= 30 && currUsed <= 10) ||
+    (drop >= 50 && currUsed <= 20)
+  );
+}
+
+function isCycleReset(
+  prev: { used: number; resetsAt: string | null },
+  curr: { used: number; resetsAt: string | null },
+  prevTime: number,
+  currTime: number,
+  segPeak: number,
+  cycleMs: number | null,
+): boolean {
+  if (prev.used <= 0.05) return false;
+  const gap = Math.max(0, currTime - prevTime);
+  const exceededCycle =
+    (!prev.resetsAt || !curr.resetsAt) && cycleMs !== null && gap >= cycleMs;
+  if (exceededCycle) return true;
+  // Check out-of-band resets against running segment peak so multi-step drops (30 -> 20 -> 10 -> 0) break the cycle.
+  const cliffReset =
+    isOutOfBandReset(segPeak, curr.used) ||
+    (!prev.resetsAt && !curr.resetsAt && segPeak - curr.used >= 20 && curr.used <= 10);
+  if (cliffReset) return true;
+  return !isSameQuotaResetWindow(
+    { usedPercent: prev.used, resetsAt: prev.resetsAt },
+    { usedPercent: curr.used, resetsAt: curr.resetsAt },
+  );
+}
+
+export function deriveChangeEvents(
+  samples: readonly QuotaSample[],
+  windowKind?: string | null,
+): ChangeEventRow[] {
+  const valid = parseValidSamples(samples);
+  const cycleMs = windowCycleMs(windowKind);
   const rows: ChangeEventRow[] = [];
-  let prev: QuotaSample | null = null;
-  for (const s of samples) {
-    const used = clampPct(s.usedPercent);
-    const prevUsed = prev ? clampPct(prev.usedPercent) : null;
-    const isReset = Boolean(
-      prev &&
-        !isSameQuotaResetWindow(
-          { usedPercent: prev.usedPercent, resetsAt: prev.resetsAt },
-          { usedPercent: used, resetsAt: s.resetsAt },
-        ),
-    );
-    const changed = !prev || isReset || (prevUsed !== null && Math.abs(used - prevUsed) >= 0.05);
+  let prev: ValidQuotaSample | null = null;
+  let segPeak = 0;
+
+  for (const curr of valid) {
+    const isReset = prev
+      ? isCycleReset(
+          { used: prev.used, resetsAt: prev.sample.resetsAt },
+          { used: curr.used, resetsAt: curr.sample.resetsAt },
+          prev.time,
+          curr.time,
+          segPeak,
+          cycleMs,
+        )
+      : false;
+    segPeak = !prev || isReset ? curr.used : Math.max(segPeak, curr.used);
+    const changed = !prev || isReset || Math.abs(curr.used - prev.used) >= 0.05;
     if (changed) {
       rows.push({
-        sampledAt: s.sampledAt,
-        prevUsed,
-        usedPercent: used,
-        delta: prevUsed !== null ? (isReset ? used : used - prevUsed) : null,
+        sampledAt: curr.sample.sampledAt,
+        prevUsed: prev ? prev.used : null,
+        usedPercent: curr.used,
+        delta: prev ? (isReset ? curr.used : curr.used - prev.used) : null,
         isReset,
-        resetsAt: s.resetsAt,
-        source: s.source,
-        device: s.device,
+        resetsAt: curr.sample.resetsAt,
+        source: curr.sample.source,
+        device: curr.sample.device,
       });
     }
-    prev = s;
+    prev = curr;
   }
   return rows;
 }
@@ -76,34 +150,48 @@ export function deriveChangeEvents(samples: readonly QuotaSample[]): ChangeEvent
 export function summarizeQuotaSamples(
   samples: readonly QuotaSample[],
   changeEvents: readonly ChangeEventRow[],
+  windowKind?: string | null,
 ): QuotaSampleSummary | null {
-  if (samples.length === 0) return null;
-  const latest = samples[samples.length - 1]!;
-  const latestUsed = clampPct(latest.usedPercent);
+  const valid = parseValidSamples(samples);
+  if (valid.length === 0) return null;
+  const latestUsed = valid[valid.length - 1]!.used;
+  const cycleMs = windowCycleMs(windowKind);
   let totalConsumed = 0;
   let resets = 0;
   let changes = 0;
-  let segStart = clampPct(samples[0]!.usedPercent);
+  let segStart = valid[0]!.used;
   let segEnd = segStart;
+  let confirmedUsed = segStart;
+  let segPeak = segStart;
 
-  for (let i = 1; i < samples.length; i += 1) {
-    const prev = samples[i - 1]!;
-    const curr = samples[i]!;
-    const currUsed = clampPct(curr.usedPercent);
-    const isReset = !isSameQuotaResetWindow(
-      { usedPercent: prev.usedPercent, resetsAt: prev.resetsAt },
-      { usedPercent: currUsed, resetsAt: curr.resetsAt },
+  for (let i = 1; i < valid.length; i += 1) {
+    const prev = valid[i - 1]!;
+    const curr = valid[i]!;
+    const isReset = isCycleReset(
+      { used: prev.used, resetsAt: prev.sample.resetsAt },
+      { used: curr.used, resetsAt: curr.sample.resetsAt },
+      prev.time,
+      curr.time,
+      segPeak,
+      cycleMs,
     );
     if (isReset) {
       totalConsumed += Math.max(0, segEnd - segStart);
       resets += 1;
       segStart = 0;
-      segEnd = currUsed;
-    } else if (currUsed > segEnd) {
-      segEnd = currUsed;
+      confirmedUsed = 0;
+      segPeak = curr.used;
+      segEnd = curr.used;
+    } else {
+      if (prev.used - curr.used > 1.0) {
+        confirmedUsed = Math.max(confirmedUsed, prev.used);
+      }
+      segPeak = Math.max(segPeak, curr.used);
+      segEnd = Math.max(confirmedUsed, curr.used);
     }
   }
   totalConsumed += Math.max(0, segEnd - segStart);
+  totalConsumed = Math.round(totalConsumed * 100) / 100;
 
   for (const ev of changeEvents) {
     if (ev.delta != null && ev.delta > 0) {
@@ -117,7 +205,7 @@ export function summarizeQuotaSamples(
     totalConsumed,
     resets,
     changes,
-    sampleCount: samples.length,
+    sampleCount: valid.length,
   };
 }
 
@@ -126,13 +214,17 @@ export function buildTrendGeometry(
   start: number,
   end: number,
   metric: "remaining" | "used",
+  windowKind?: string | null,
 ) {
+  const valid = parseValidSamples(samples);
+  const cycleMs = windowCycleMs(windowKind);
   const points: TrendPoint[] = [];
   const resetXs: number[] = [];
   const segments: { line: string; area: string }[] = [];
   let segLine = "";
   let segStartX = 0;
   let segLastX = 0;
+  let segPeak = 0;
 
   const span = Math.max(1, end - start);
   let prev: { time: number; used: number; resetsAt: string | null; x: number; y: number } | undefined;
@@ -147,22 +239,24 @@ export function buildTrendGeometry(
     }
   };
 
-  for (const sample of samples) {
-    const time = Date.parse(sample.sampledAt);
-    if (!Number.isFinite(time) || time < start || time > end) continue;
-    const used = clampPct(sample.usedPercent);
+  for (const { sample, time, used } of valid) {
+    if (time < start || time > end) continue;
     const remaining = 100 - used;
     const x = ((time - start) / span) * PLOT_WIDTH;
     const valuePct = metric === "remaining" ? remaining : used;
     const y = ((100 - valuePct) / 100) * PLOT_HEIGHT;
 
-    const isReset = Boolean(
-      prev &&
-        !isSameQuotaResetWindow(
-          { usedPercent: prev.used, resetsAt: prev.resetsAt },
-          { usedPercent: used, resetsAt: sample.resetsAt },
-        ),
-    );
+    const isReset = prev
+      ? isCycleReset(
+          { used: prev.used, resetsAt: prev.resetsAt },
+          { used, resetsAt: sample.resetsAt },
+          prev.time,
+          time,
+          segPeak,
+          cycleMs,
+        )
+      : false;
+    segPeak = !prev || isReset ? used : Math.max(segPeak, used);
     const isChange = !prev || isReset || Math.abs(used - prev.used) >= 0.05;
     const delta = prev ? (isReset ? used : used - prev.used) : null;
 

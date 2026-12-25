@@ -678,14 +678,17 @@ pub(super) async fn meta(State(state): State<Arc<super::routes::AppState>>) -> J
     }))
 }
 
-pub(super) async fn refresh(State(state): State<Arc<super::routes::AppState>>) -> Json<Value> {
+pub(super) async fn refresh(State(state): State<Arc<super::routes::AppState>>) -> Response {
+    if state.usage.is_legacy() {
+        return failure(StatusCode::FORBIDDEN, "read_only");
+    }
     let queued = state
         .usage
         .cmd_tx
         .as_ref()
         .is_some_and(|tx| tx.send(WorkerCommand::Refresh).is_ok());
     state.remote_node.wake_summary_sync();
-    Json(json!({ "ok": true, "queued": queued }))
+    Json(json!({ "ok": true, "queued": queued })).into_response()
 }
 
 pub(super) async fn query(

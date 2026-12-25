@@ -1,4 +1,15 @@
-import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import { createPortal } from "react-dom";
 import type { Currency, DailyRow } from "../types";
 import { fmtInt, fmtMoney, fmtPct, fmtTokensCompact, isUnpriced, unpricedNote } from "../lib/format";
 import {
@@ -42,6 +53,11 @@ function formatMonthDay(dateStr: string): string {
   return dateStr.length >= 10 ? `${dateStr.slice(5, 7)}/${dateStr.slice(8, 10)}` : dateStr;
 }
 
+const HOVER_OPEN_DELAY_MS = 60;
+const HOVER_CLOSE_DELAY_MS = 60;
+const TOOLTIP_GAP_PX = 8;
+const VIEWPORT_MARGIN_PX = 12;
+
 export const ActivityHeatmap = memo(function ActivityHeatmap({
   daily,
   days = 90,
@@ -51,14 +67,98 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
   onSelectDate,
   highlight: highlightProp,
 }: ActivityHeatmapProps) {
-  const [hover, setHover] = useState<{ cell: HeatDayData; x: number; y: number } | null>(null);
+  const tooltipId = useId();
+  const [hover, setHover] = useState<HeatDayData | null>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
+    top: 0,
+    left: 0,
+    ready: false,
+  });
+  const gridRef = useRef<HTMLDivElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
   const buttonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const hoverOpenRef = useRef(false);
 
-  useEffect(() => {
-    return subscribeScrollStart(() => {
-      setHover((prev) => (prev ? null : prev));
-    });
+  hoverOpenRef.current = hover !== null;
+
+  const clearTimers = useCallback(() => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
   }, []);
+
+  const hideTooltip = useCallback(() => {
+    clearTimers();
+    setHover((prev) => (prev ? null : prev));
+  }, [clearTimers]);
+
+  const updateTooltipPosition = useCallback(() => {
+    const gridEl = gridRef.current;
+    const tipEl = tooltipRef.current;
+    if (!gridEl || !tipEl) return;
+
+    const gridRect = gridEl.getBoundingClientRect();
+    const tipRect = tipEl.getBoundingClientRect();
+
+    // Anchor outside the heatmap grid so zero cells are obscured; flip below only when top lacks room.
+    const spaceAbove = gridRect.top - VIEWPORT_MARGIN_PX;
+    const spaceBelow = window.innerHeight - gridRect.bottom - VIEWPORT_MARGIN_PX;
+    const needed = tipRect.height + TOOLTIP_GAP_PX;
+    let top: number;
+    if (spaceAbove >= needed) {
+      top = gridRect.top - tipRect.height - TOOLTIP_GAP_PX;
+    } else if (spaceBelow >= needed) {
+      top = gridRect.bottom + TOOLTIP_GAP_PX;
+    } else {
+      const preferred =
+        spaceAbove >= spaceBelow
+          ? gridRect.top - tipRect.height - TOOLTIP_GAP_PX
+          : gridRect.bottom + TOOLTIP_GAP_PX;
+      const maxTop = Math.max(VIEWPORT_MARGIN_PX, window.innerHeight - tipRect.height - VIEWPORT_MARGIN_PX);
+      top = Math.max(VIEWPORT_MARGIN_PX, Math.min(preferred, maxTop));
+    }
+
+    const rawLeft = gridRect.left + (gridRect.width - tipRect.width) / 2;
+    const maxLeft = Math.max(VIEWPORT_MARGIN_PX, window.innerWidth - tipRect.width - VIEWPORT_MARGIN_PX);
+    const left = Math.max(VIEWPORT_MARGIN_PX, Math.min(rawLeft, maxLeft));
+
+    setCoords((prev) =>
+      prev.ready && prev.top === top && prev.left === left
+        ? prev
+        : { top, left, ready: true },
+    );
+  }, []);
+
+  useEffect(() => subscribeScrollStart(hideTooltip), [hideTooltip]);
+
+  useEffect(() => clearTimers, [clearTimers]);
+
+  useLayoutEffect(() => {
+    if (!hover) {
+      setCoords((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+      return undefined;
+    }
+    updateTooltipPosition();
+    const onResize = () => updateTooltipPosition();
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        hideTooltip();
+      }
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [hover, updateTooltipPosition, hideTooltip]);
 
   const grid = useMemo(() => buildHeatGrid(daily, days), [daily, days]);
   const highlight = useMemo(
@@ -72,14 +172,31 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
     return map;
   }, [grid.daysList]);
 
-  const showTooltipFor = (el: HTMLElement, cell: HeatDayData, fromPointer = false) => {
-    if (fromPointer && isScrollHoverSuppressed()) return;
-    const rect = el.getBoundingClientRect();
-    setHover({
-      cell,
-      x: rect.left + rect.width / 2,
-      y: rect.top,
-    });
+  const showTooltipForPointer = (cell: HeatDayData) => {
+    if (isScrollHoverSuppressed()) return;
+    clearTimers();
+    if (hoverOpenRef.current) {
+      // Already inspecting the grid: switch immediately without flicker across 3px gaps.
+      setHover(cell);
+      return;
+    }
+    openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = null;
+      setHover(cell);
+    }, HOVER_OPEN_DELAY_MS);
+  };
+
+  const scheduleHideTooltip = () => {
+    clearTimers();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setHover(null);
+    }, HOVER_CLOSE_DELAY_MS);
+  };
+
+  const showTooltipForFocus = (cell: HeatDayData) => {
+    clearTimers();
+    setHover(cell);
   };
 
   const handleCellKeyDown = (event: KeyboardEvent<HTMLButtonElement>, date: string) => {
@@ -138,6 +255,7 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
       </p>
 
       <div
+        ref={gridRef}
         className="grid gap-[3px]"
         style={{
           gridTemplateColumns: `26px repeat(${grid.cols}, minmax(0, 1fr))`,
@@ -191,14 +309,19 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
           const { data } = cell;
           const isSelected = selectedDate === data.date;
           const isToday = data.date === grid.todayDate;
+          const isActiveHover = hover?.date === data.date;
           // Single unified brand-blue scale across all 90 days; state is expressed orthogonally
-          // via outlines (selected > today) so activity intensity never conflicts with selection.
+          // via outlines (selected > active hover > today) so activity intensity never conflicts with state.
           const toneClass = HEAT_LEVEL_CLASSES[data.level];
           const ringClass = isSelected
             ? "relative z-[2] outline outline-2 outline-offset-1 outline-primary"
-            : isToday
-              ? "relative z-[1] shadow-[inset_0_0_0_1.5px_hsl(var(--heat-focus-ring))]"
-              : "";
+            : isActiveHover
+              ? `relative z-[2] outline outline-[1.5px] outline-offset-1 outline-foreground/55${
+                  isToday ? " shadow-[inset_0_0_0_1.5px_hsl(var(--heat-focus-ring))]" : ""
+                }`
+              : isToday
+                ? "relative z-[1] shadow-[inset_0_0_0_1.5px_hsl(var(--heat-focus-ring))]"
+                : "";
 
           return (
             <button
@@ -211,12 +334,13 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
               style={gridStyle}
               aria-label={`${data.date} ${DOW_FULL[data.dow]} · ${fmtTokensCompact(data.totalTokens)} Token`}
               aria-pressed={isSelected}
+              aria-describedby={isActiveHover ? tooltipId : undefined}
               onClick={() => onSelectDate(isSelected ? null : data.date)}
               onKeyDown={(e) => handleCellKeyDown(e, data.date)}
-              onMouseEnter={(e) => showTooltipFor(e.currentTarget, data, true)}
-              onMouseLeave={() => setHover(null)}
-              onFocus={(e) => showTooltipFor(e.currentTarget, data, false)}
-              onBlur={() => setHover(null)}
+              onMouseEnter={() => showTooltipForPointer(data)}
+              onMouseLeave={scheduleHideTooltip}
+              onFocus={() => showTooltipForFocus(data)}
+              onBlur={hideTooltip}
               className={`aspect-square rounded-[3px] p-0 transition-[background-color,opacity] duration-150 hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary motion-reduce:transition-none ${toneClass} ${ringClass}`}
             />
           );
@@ -241,44 +365,56 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
         </span>
       </div>
 
-      {hover ? (
-        <div
-          role="tooltip"
-          className="pointer-events-none fixed z-50 min-w-[164px] rounded-lg bg-well px-3 py-2 text-[11px] shadow-panel"
-          style={{
-            left: Math.max(8, Math.min(hover.x - 82, window.innerWidth - 178)),
-            top: hover.y - 108 < 8 ? hover.y + 24 : hover.y - 108,
-          }}
-        >
-          <div className="num font-semibold text-foreground">
-            {formatMonthDay(hover.cell.date)} {DOW_FULL[hover.cell.dow]}
-            {hover.cell.date === grid.todayDate ? " · 今天" : ""}
-          </div>
-          {hover.cell.totalTokens > 0 ? (
-            <dl className="num mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-muted-foreground">
-              <dt>Token</dt>
-              <dd className="text-right text-foreground">{fmtTokensCompact(hover.cell.totalTokens)}</dd>
-              <dt>请求</dt>
-              <dd className="text-right text-foreground">{fmtInt(hover.cell.requests)}</dd>
-              <dt>费用</dt>
-              <dd className="text-right text-foreground">
-                {isUnpriced(hover.cell)
-                  ? "未定价"
-                  : fmtMoney(hover.cell.costCny, currency, fxRate)}
-              </dd>
-              {!isUnpriced(hover.cell) && (hover.cell.unpricedRequests ?? 0) > 0 ? (
-                <dd className="col-span-2 text-right text-[10px] text-muted-foreground">
-                  {unpricedNote(hover.cell.unpricedRequests ?? 0)}
-                </dd>
+      {hover && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={tooltipRef}
+              id={tooltipId}
+              role="tooltip"
+              className="pointer-events-none fixed z-[70] min-w-[232px] max-w-[min(360px,calc(100vw-24px))] rounded-lg bg-well px-3 py-1.5 text-[11px] leading-[16px] text-foreground shadow-panel transition-opacity duration-100 motion-reduce:transition-none"
+              style={{
+                top: `${coords.top}px`,
+                left: `${coords.left}px`,
+                opacity: coords.ready ? 1 : 0,
+              }}
+            >
+              <div className="num flex items-baseline justify-between gap-4 whitespace-nowrap">
+                <span className="font-semibold text-foreground">
+                  {formatMonthDay(hover.date)} {DOW_FULL[hover.dow]}
+                  {hover.date === grid.todayDate ? " · 今天" : ""}
+                </span>
+                {hover.totalTokens > 0 ? (
+                  <span className="font-semibold text-foreground">
+                    {fmtTokensCompact(hover.totalTokens)} Token
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">无用量</span>
+                )}
+              </div>
+              {hover.totalTokens > 0 ? (
+                <>
+                  <div className="num mt-0.5 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[10.5px] leading-[15px] text-muted-foreground">
+                    <span>{fmtInt(hover.requests)} 请求</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {isUnpriced(hover)
+                        ? "未定价"
+                        : fmtMoney(hover.costCny, currency, fxRate)}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>命中 {fmtPct(hover.cacheHitRate)}</span>
+                  </div>
+                  {!isUnpriced(hover) && (hover.unpricedRequests ?? 0) > 0 ? (
+                    <div className="num mt-0.5 text-[10px] leading-[14px] text-muted-foreground">
+                      {unpricedNote(hover.unpricedRequests ?? 0)}
+                    </div>
+                  ) : null}
+                </>
               ) : null}
-              <dt>缓存命中</dt>
-              <dd className="text-right text-foreground">{fmtPct(hover.cell.cacheHitRate)}</dd>
-            </dl>
-          ) : (
-            <div className="t-caption mt-1">无用量</div>
-          )}
-        </div>
-      ) : null}
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 });

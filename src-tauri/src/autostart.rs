@@ -93,6 +93,8 @@ pub fn set_enabled(enable: bool) -> std::io::Result<()> {
                 .to_string()
                 .replace('\\', "\\\\")
                 .replace('"', "\\\"")
+                .replace('$', "\\$")
+                .replace('`', "\\`")
                 .replace('%', "%%");
             let body = format!(
                 "[Desktop Entry]\nType=Application\nName=TokenPulse\nExec=\"{escaped}\"\nX-GNOME-Autostart-enabled=true\n"

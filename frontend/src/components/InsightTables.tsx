@@ -14,6 +14,7 @@ import { fetchUsageRecords, requestActivity } from "../lib/api";
 import { nextTableSort, sortInsightRows, type SortField, type TableSort } from "../lib/tableSort";
 import {
   computeCacheHitRate,
+  computeRequestOverallSpeed,
   computeRequestSpeed,
   downloadCsv,
   fmtFullTime,
@@ -33,6 +34,7 @@ import {
 import { ProviderMark } from "./ProviderMark";
 import { ModelMark } from "./ModelMark";
 import { SingleSelect } from "./FilterDropdown";
+import { HoverCard } from "./HoverCard";
 import { SegmentedTabs } from "./SegmentedControl";
 import { IconChevronLeft, IconChevronRight, IconDownload } from "./Icons";
 
@@ -62,8 +64,28 @@ interface InsightTablesProps {
 }
 
 type TableTab = "logs" | "models" | "tools" | "daily";
+type SpeedDisplayMode = "both" | "generation" | "overall";
 
 const TTFT_TITLE = "加权平均首字延迟（从发出请求到收到首个有效输出 Token 的耗时均值，仅统计有效首字样本并自动排除 >10 分钟异常突刺；~ 表示基于日志事件估算）";
+const SPEED_GEN_TIP = "生成速度（不含 TTFT）：输出 Token ÷ 流式生成耗时。仅统计 ≥100 tok、≥250ms、≤1,000 tok/s 的请求；无独立生成耗时时依次按 总延迟 − TTFT 或 总延迟 回退。";
+const SPEED_OVERALL_TIP = "整体速度（含 TTFT）：输出 Token ÷ 总响应延迟。仅统计 ≥100 tok、≥250ms、≤1,000 tok/s 的请求，反映端到端输出效率。";
+const SPEED_AVG_TITLE = "加权平均生成速度（不含 TTFT）：合格请求总输出 Token ÷ 总生成耗时，自动排除异常突刺";
+
+const SPEED_DISPLAY_STORAGE_KEY = "dm_log_speed_display";
+const SPEED_DISPLAY_OPTIONS: { value: SpeedDisplayMode; label: string; meta: string }[] = [
+  { value: "both", label: "双速度", meta: "生成与整体" },
+  { value: "generation", label: "生成速度", meta: "不含 TTFT" },
+  { value: "overall", label: "整体速度", meta: "含 TTFT" },
+];
+
+function readSpeedDisplayMode(): SpeedDisplayMode {
+  try {
+    const raw = localStorage.getItem(SPEED_DISPLAY_STORAGE_KEY);
+    return raw === "generation" || raw === "overall" || raw === "both" ? raw : "both";
+  } catch {
+    return "both";
+  }
+}
 
 const PAGE_SIZE_OPTIONS = [
   { value: "20", label: "每页 20" },
@@ -185,6 +207,7 @@ export function InsightTables({
   const [tab, setTab] = useState<TableTab>("logs");
   const [limit, setLimit] = useState(20);
   const [compact, setCompact] = useState(readCompactTableDensity);
+  const [speedDisplay, setSpeedDisplay] = useState<SpeedDisplayMode>(readSpeedDisplayMode);
   const filterKey = JSON.stringify(filter);
   const queryKey = `${filterKey}|${limit}`;
   const [cursorState, setCursorState] = useState<{
@@ -295,7 +318,10 @@ export function InsightTables({
   const hasMultiDevice =
     (meta?.devices?.length ?? 0) > 1 ||
     rows.some((r) => Boolean(r.device && r.device !== "local"));
-  const logColCount = hasMultiDevice ? 10 : 9;
+  const showGenSpeed = speedDisplay !== "overall";
+  const showOverallSpeed = speedDisplay !== "generation";
+  const logColCount =
+    8 + (hasMultiDevice ? 1 : 0) + (showGenSpeed ? 1 : 0) + (showOverallSpeed ? 1 : 0);
   const logTotal = recordsPage?.total ?? 0;
   const displayedPage = records?.pageIndex ?? 0;
   const offset = displayedPage * (records?.limit ?? limit);
@@ -400,6 +426,17 @@ export function InsightTables({
     );
   };
 
+  const handleSpeedDisplayChange = (next: string) => {
+    const mode: SpeedDisplayMode =
+      next === "generation" || next === "overall" ? next : "both";
+    setSpeedDisplay(mode);
+    try {
+      localStorage.setItem(SPEED_DISPLAY_STORAGE_KEY, mode);
+    } catch {
+      /* ignore */
+    }
+  };
+
   const canExportCsv =
     tab === "logs"
       ? !logsLocked && rows.length > 0
@@ -433,17 +470,27 @@ export function InsightTables({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {tab === "logs" ? (
-            <SingleSelect
-              ariaLabel="每页条数"
-              disabled={loading || mainFailed}
-              value={String(limit)}
-              onChange={(v) => setLimit(Number(v) || 20)}
-              options={PAGE_SIZE_OPTIONS}
-              className="num w-[96px]"
-              align="right"
-            />
+            <>
+              <SingleSelect
+                ariaLabel="速度显示方式"
+                value={speedDisplay}
+                onChange={handleSpeedDisplayChange}
+                options={SPEED_DISPLAY_OPTIONS}
+                className="w-[156px]"
+                align="right"
+              />
+              <SingleSelect
+                ariaLabel="每页条数"
+                disabled={loading || mainFailed}
+                value={String(limit)}
+                onChange={(v) => setLimit(Number(v) || 20)}
+                options={PAGE_SIZE_OPTIONS}
+                className="num w-[96px]"
+                align="right"
+              />
+            </>
           ) : null}
           <Button
             disabled={!canExportCsv}
@@ -499,7 +546,42 @@ export function InsightTables({
                   <th className="py-2.5 px-3 text-right font-medium">输入</th>
                   <th className="py-2.5 px-3 text-right font-medium">输出</th>
                   <th className="py-2.5 px-3 text-right font-medium">缓存命中</th>
-                  <th className="py-2.5 px-3 text-right font-medium">速度</th>
+                  {showGenSpeed ? (
+                    <th className="whitespace-nowrap px-3 py-1.5 text-right font-medium">
+                      <HoverCard
+                        className="inline-flex"
+                        widthClassName="w-[260px] max-w-[85vw]"
+                        trigger={
+                          <span
+                            tabIndex={0}
+                            className="inline-flex cursor-help flex-col items-end rounded leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                          >
+                            <span>生成速度</span>
+                            <span className="text-[10px] font-normal text-muted-foreground">不含 TTFT</span>
+                          </span>
+                        }
+                        content={<p className="text-xs leading-relaxed text-muted-foreground">{SPEED_GEN_TIP}</p>}
+                      />
+                    </th>
+                  ) : null}
+                  {showOverallSpeed ? (
+                    <th className="whitespace-nowrap px-3 py-1.5 text-right font-medium">
+                      <HoverCard
+                        className="inline-flex"
+                        widthClassName="w-[260px] max-w-[85vw]"
+                        trigger={
+                          <span
+                            tabIndex={0}
+                            className="inline-flex cursor-help flex-col items-end rounded leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                          >
+                            <span>整体速度</span>
+                            <span className="text-[10px] font-normal text-muted-foreground">含 TTFT</span>
+                          </span>
+                        }
+                        content={<p className="text-xs leading-relaxed text-muted-foreground">{SPEED_OVERALL_TIP}</p>}
+                      />
+                    </th>
+                  ) : null}
                   <th className="py-2.5 pl-3 pr-4 text-right font-medium">TTFT</th>
                 </tr>
               </thead>
@@ -523,7 +605,8 @@ export function InsightTables({
                     const devLabel = isLocalDevice
                       ? "本机"
                       : formatDeviceLabel(r.device!, deviceLabelMap);
-                    const speed = computeRequestSpeed(r);
+                    const speed = showGenSpeed ? computeRequestSpeed(r) : null;
+                    const overallSpeed = showOverallSpeed ? computeRequestOverallSpeed(r) : null;
                     const effort = resolveReasoningEffort(r.reasoningEffort, r.model);
                     const rowKey = records!.keys[i];
                     const isFresh = visiblePage && freshKeys.has(rowKey);
@@ -593,9 +676,16 @@ export function InsightTables({
                         <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
                           {fmtPct(computeCacheHitRate(r))}
                         </td>
-                        <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
-                          {fmtSpeed(speed, { decimals: 0 })}
-                        </td>
+                        {showGenSpeed ? (
+                          <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
+                            {fmtSpeed(speed, { decimals: 0 })}
+                          </td>
+                        ) : null}
+                        {showOverallSpeed ? (
+                          <td className={`whitespace-nowrap px-3 text-right text-muted-foreground num ${cellPad}`}>
+                            {fmtSpeed(overallSpeed, { decimals: 0 })}
+                          </td>
+                        ) : null}
                         <td className={`whitespace-nowrap pl-3 pr-4 text-right text-muted-foreground num ${cellPad}`}>
                           {fmtLatency(r.firstTokenMs, r.ttftApprox)}
                         </td>
@@ -664,13 +754,14 @@ export function InsightTables({
                   title={TTFT_TITLE}
                 />
                 <SortTh
-                  label="速度"
+                  label="生成速度"
+                  subLabel="不含 TTFT"
                   field="speed"
                   active={toolSort}
                   onClick={(f) => toggleSort(setToolSort, f)}
                   align="right"
                   className="pl-3 pr-4"
-                  title="加权平均输出速度（有耗时记录的请求总输出 Token ÷ 总生成耗时，自动排除异常突刺）"
+                  title={SPEED_AVG_TITLE}
                 />
               </tr>
             </thead>
@@ -736,13 +827,14 @@ export function InsightTables({
                   title={TTFT_TITLE}
                 />
                 <SortTh
-                  label="速度"
+                  label="生成速度"
+                  subLabel="不含 TTFT"
                   field="speed"
                   active={modelSort}
                   onClick={(f) => toggleSort(setModelSort, f)}
                   align="right"
                   className="pl-3 pr-4"
-                  title="加权平均输出速度（有耗时记录的请求总输出 Token ÷ 总生成耗时，自动排除异常突刺）"
+                  title={SPEED_AVG_TITLE}
                 />
               </tr>
             </thead>
@@ -934,6 +1026,7 @@ function TtftCell({ row, cellPad }: { row: ToolRow | ModelRow; cellPad: string }
 
 function SortTh({
   label,
+  subLabel,
   field,
   active,
   onClick,
@@ -942,6 +1035,7 @@ function SortTh({
   title,
 }: {
   label: string;
+  subLabel?: string;
   field: SortField;
   active: TableSort;
   onClick: (f: SortField) => void;
@@ -954,14 +1048,17 @@ function SortTh({
     <th
       title={title}
       aria-sort={isCurrent ? (active.dir === "desc" ? "descending" : "ascending") : "none"}
-      className={`py-2.5 font-medium ${align === "right" ? "text-right" : "text-left"} ${className}`}
+      className={`${subLabel ? "py-1.5" : "py-2.5"} whitespace-nowrap font-medium ${align === "right" ? "text-right" : "text-left"} ${className}`}
     >
       <button
         type="button"
         onClick={() => onClick(field)}
         className="inline-flex items-center gap-1 hover:text-foreground"
       >
-        <span>{label}</span>
+        <span className={subLabel ? "inline-flex flex-col items-end leading-tight" : undefined}>
+          <span>{label}</span>
+          {subLabel ? <span className="text-[10px] font-normal text-muted-foreground">{subLabel}</span> : null}
+        </span>
         {isCurrent ? <span className="text-[10px] text-primary">{active.dir === "desc" ? "↓" : "↑"}</span> : null}
       </button>
     </th>

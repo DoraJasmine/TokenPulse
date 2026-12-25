@@ -25,6 +25,42 @@ const BEDROCK_VENDORS: &[&str] = &[
 ];
 const OPENROUTER_ESTIMATED_ROUTING_TAGS: &[&str] = &["nitro", "floor", "exacto", "online"];
 const OPENROUTER_DISTINCT_VARIANT_TAGS: &[&str] = &["extended", "batch"];
+const PROVIDER_COLON_PREFIXES: &[&str] = &[
+    "openrouter",
+    "openai",
+    "anthropic",
+    "google",
+    "vertex",
+    "vertex-ai",
+    "vertex_ai",
+    "bedrock",
+    "azure",
+    "azure-openai",
+    "azure_openai",
+    "moonshot",
+    "kimi",
+    "deepseek",
+    "zhipu",
+    "glm",
+    "qwen",
+    "dashscope",
+    "alibaba",
+    "minimax",
+    "xai",
+    "grok",
+    "meta",
+    "mistral",
+    "cohere",
+    "perplexity",
+    "together",
+    "fireworks",
+    "groq",
+    "cerebras",
+    "nvidia",
+    "ollama",
+    "litellm",
+    "kettu-provider",
+];
 const SAFE_EFFORT_SUFFIXES: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
 const SAFE_DISPLAY_EFFORTS: &[&str] = &[
     "minimal",
@@ -489,9 +525,12 @@ fn parse_model(raw: &str) -> ParsedModel {
                 work = left.trim().to_owned();
             } else if is_bedrock_revision_colon(left, tag) {
                 work = strip_bedrock_version_v(left).to_owned();
-            } else if !OPENROUTER_DISTINCT_VARIANT_TAGS.contains(&tag) && !left.contains('/') {
-                // Provider namespace prefix like `openrouter:gpt-4.1` (only when right side
-                // is not a known variant tag or numeric Bedrock revision).
+            } else if !OPENROUTER_DISTINCT_VARIANT_TAGS.contains(&tag)
+                && !left.contains('/')
+                && PROVIDER_COLON_PREFIXES.contains(&left.trim())
+            {
+                // Strip only known provider namespace prefixes like `openrouter:gpt-4.1` so
+                // arbitrary labels such as `vendor:carbon` or `custom:o3` never hijack pricing.
                 work = tag.to_owned();
             }
         }
@@ -967,7 +1006,11 @@ impl<'a> Pricer<'a> {
             Some(row.id.as_str()),
             &self.settings.custom_prices,
         ) {
-            let factor = if custom.currency == "USD" { fx } else { 1.0 };
+            let factor = if custom.currency.eq_ignore_ascii_case("USD") {
+                fx
+            } else {
+                1.0
+            };
             let input = positive(custom.input);
             let output = positive(custom.output);
             let cache_hit = positive(custom.cache_hit);
@@ -1024,7 +1067,7 @@ impl<'a> Pricer<'a> {
             // A record that states no request count still stands for one request.
             return unpriced(record.requests.max(1));
         };
-        let factor = if custom.currency == "USD" {
+        let factor = if custom.currency.eq_ignore_ascii_case("USD") {
             self.fx()
         } else {
             1.0
@@ -1080,10 +1123,16 @@ fn best_custom<'a>(
     let parsed_raw = parse_model(raw_model);
     push_unique(&parsed_resolved.normalized_full);
     push_unique(&parsed_raw.normalized_full);
-    if !parsed_resolved.is_free_variant {
+    if !parsed_resolved.is_free_variant
+        || parsed_resolved.stripped_name.ends_with(":free")
+        || parsed_resolved.stripped_name.ends_with("-free")
+    {
         push_unique(&parsed_resolved.stripped_name);
     }
-    if !parsed_raw.is_free_variant {
+    if !parsed_raw.is_free_variant
+        || parsed_raw.stripped_name.ends_with(":free")
+        || parsed_raw.stripped_name.ends_with("-free")
+    {
         push_unique(&parsed_raw.stripped_name);
     }
 
@@ -1571,5 +1620,60 @@ mod tests {
         let quote = pricer.quote(&rec);
         assert_eq!(quote.price_id, "custom:gpt-5.4");
         assert!((quote.cost_cny - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn colon_prefix_strips_only_known_providers_and_custom_handles_lowercase_usd_and_free_routes() {
+        let settings = PriceSettings {
+            fx_rate: 7.0,
+            custom_prices: vec![
+                super::CustomPrice {
+                    model: "my-usd-model".to_owned(),
+                    currency: "usd".to_owned(),
+                    input: Some(2.0),
+                    output: Some(4.0),
+                    cache_hit: Some(0.5),
+                    cache_write: None,
+                    cache_write_long: None,
+                },
+                super::CustomPrice {
+                    model: "my-free-model:free".to_owned(),
+                    currency: "CNY".to_owned(),
+                    input: Some(0.0),
+                    output: Some(0.0),
+                    cache_hit: Some(0.0),
+                    cache_write: None,
+                    cache_write_long: None,
+                },
+            ],
+            ..PriceSettings::default()
+        };
+        let mut pricer = super::Pricer::new(&settings);
+
+        // Unknown colon prefixes must NOT strip the left side and hijack flagship models.
+        for raw in ["vendor:carbon", "foo:neon", "local:k3", "custom:o3"] {
+            let quote = pricer.quote(&request(raw));
+            assert_eq!(quote.price_id, "", "{raw}");
+            assert_eq!(quote.unpriced_requests, 1, "{raw}");
+        }
+        assert_eq!(
+            pricer.quote(&request("openrouter:gpt-4.1")).price_id,
+            "gpt-4.1"
+        );
+
+        let mut usd_req = request("my-usd-model");
+        usd_req.tokens = crate::Tokens {
+            input_other: 1_000_000,
+            ..crate::Tokens::default()
+        };
+        let usd_quote = pricer.quote(&usd_req);
+        assert_eq!(usd_quote.price_id, "custom:my-usd-model");
+        // 1M input at $2 * 7.0 = ¥14.0 (not ¥2.0).
+        assert!((usd_quote.cost_cny - 14.0).abs() < 1e-9);
+
+        let free_quote = pricer.quote(&request("openrouter/vendor/my-free-model:free"));
+        assert_eq!(free_quote.price_id, "custom:my-free-model:free");
+        assert_eq!(free_quote.unpriced_requests, 0);
+        assert!((free_quote.cost_cny - 0.0).abs() < 1e-9);
     }
 }

@@ -744,12 +744,22 @@ fn normalize_identity_file(raw: &str) -> String {
 /// Wrap a POSIX `sh` script so it runs reliably even when the remote user's default login
 /// shell is non-POSIX (e.g. `fish`, `csh`, `tcsh`, `nushell`), while preserving SSH `stdin`
 /// untouched for binary uploads or secret piping.
-fn wrap_posix_sh(script: &str) -> String {
+///
+/// Fails closed: when the remote `base64` is missing, rejects the payload, or decodes to an
+/// empty script, the wrapper exits with status 127 instead of running `eval ""` (exit 0).
+/// The script's own exit status is preserved otherwise.
+pub(crate) fn wrap_posix_sh(script: &str) -> String {
+    if script.trim().is_empty() {
+        return "sh -c ':'".to_owned();
+    }
     let normalized = script.replace("\r\n", "\n");
     let encoded = base64::engine::general_purpose::STANDARD.encode(normalized.as_bytes());
     // Single-quoted argument contains only ASCII without `'` or `\`, so fish/bash/zsh/csh/nu
     // all pass it verbatim to `/bin/sh -c`, while `printf | base64 -d` leaves stdin untouched.
-    format!("sh -c 'eval \"$(printf %s {encoded} | base64 -d)\"'")
+    // `base64 -D` covers BSD/macOS variants lacking `-d`.
+    format!(
+        "sh -c 's=$(printf %s {encoded} | (base64 -d 2>/dev/null || base64 -D)) && [ -n \"$s\" ] || exit 127; eval \"$s\"'"
+    )
 }
 
 /// Encode a PowerShell script as UTF-16LE Base64 for `powershell -EncodedCommand`, which works
@@ -4564,9 +4574,13 @@ Host *
 
     #[test]
     fn wraps_posix_sh_safely_for_fish_and_non_posix_shells() {
-        let wrapped = wrap_posix_sh("VER=\"\"\necho hi");
-        assert!(wrapped.starts_with("sh -c 'eval \"$(printf %s "));
-        assert!(wrapped.ends_with(" | base64 -d)\"'"));
+        let script = "VER=\"\"\r\necho hi";
+        let wrapped = wrap_posix_sh(script);
+        assert!(wrapped.starts_with("sh -c 's=$(printf %s "));
+        assert!(wrapped.ends_with(
+            " | (base64 -d 2>/dev/null || base64 -D)) && [ -n \"$s\" ] || exit 127; eval \"$s\"'"
+        ));
+        assert!(!wrapped.contains('\n'));
         // Inside the outer single quotes there must be no single quotes or backslashes (fish-safe).
         let inner = wrapped
             .strip_prefix("sh -c '")
@@ -4574,5 +4588,57 @@ Host *
             .expect("single-quoted sh -c arg");
         assert!(!inner.contains('\''));
         assert!(!inner.contains('\\'));
+        // The payload round-trips to the CRLF-normalized script.
+        let encoded = inner
+            .strip_prefix("s=$(printf %s ")
+            .and_then(|s| s.split(' ').next())
+            .expect("encoded payload");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("valid base64 payload");
+        assert_eq!(decoded, b"VER=\"\"\necho hi");
+    }
+
+    #[test]
+    fn wrap_posix_sh_fails_closed_and_never_evals_empty_scripts() {
+        // Empty or whitespace-only scripts become an explicit no-op, never `eval ""`.
+        assert_eq!(wrap_posix_sh(""), "sh -c ':'");
+        assert_eq!(wrap_posix_sh(" \r\n\t"), "sh -c ':'");
+        // A failed or empty decode must abort with 127 before `eval` runs.
+        let wrapped = wrap_posix_sh("exit 4");
+        let guard = wrapped.find("|| exit 127;").expect("fail-closed guard");
+        let eval = wrapped.find("eval \"$s\"").expect("eval of decoded script");
+        assert!(guard < eval);
+        assert!(wrapped.contains("[ -n \"$s\" ]"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrap_posix_sh_preserves_exit_codes_and_fails_closed_without_base64() {
+        use std::process::Command;
+
+        let run = |cmd: &str| {
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg(cmd)
+                .status()
+                .expect("spawn /bin/sh")
+                .code()
+        };
+        if run("command -v base64 >/dev/null") != Some(0) {
+            return;
+        }
+        assert_eq!(run(&wrap_posix_sh("echo hi >/dev/null; exit 4")), Some(4));
+        assert_eq!(run(&wrap_posix_sh("true")), Some(0));
+        assert_eq!(run(&wrap_posix_sh("")), Some(0));
+        // With no `base64` reachable the wrapper must exit 127 instead of succeeding. The outer
+        // `sh` is addressed by absolute path so only the inner `base64` lookup can fail.
+        let empty_dir = tempfile::tempdir().expect("tempdir");
+        let path = empty_dir.path().to_str().expect("utf-8 tempdir");
+        let wrapped = wrap_posix_sh("exit 0").replacen("sh -c ", "/bin/sh -c ", 1);
+        assert_eq!(
+            run(&format!("PATH={path}; export PATH; {wrapped}")),
+            Some(127)
+        );
     }
 }

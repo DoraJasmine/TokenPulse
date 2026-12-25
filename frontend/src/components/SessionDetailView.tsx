@@ -32,7 +32,7 @@ import {
   type ReadingViewMode,
   type ReadingWidth,
 } from "../lib/readingPrefs";
-import { sessionOriginMeta, shortSessionId } from "../lib/sessionsTree";
+import { originTagClass, sessionOriginMeta, shortSessionId } from "../lib/sessionsTree";
 import {
   fetchChildSessionsBatch,
   mergeUniqueSessions,
@@ -76,6 +76,7 @@ import {
   IconPanelLeftOpen,
   IconRefresh,
   IconSearch,
+  IconSwarm,
 } from "./Icons";
 
 export interface SessionDetailTarget {
@@ -842,7 +843,7 @@ export function SessionDetailView({
 
   const handleToggleLoadAll = useCallback(async () => {
     if (loadingAll) {
-      loadAllAbortRef.current?.abort();
+      loadAllAbortRef.current?.abort("user-stop");
       loadAllAbortRef.current = null;
       setLoadingAll(false);
       return;
@@ -854,6 +855,7 @@ export function SessionDetailView({
     setLoadingAll(true);
     setOlderError(null);
 
+    const fetchedPages: PreviewMessage[][] = [];
     let cursor: number = startIndex;
     let more: boolean = hasMoreBefore;
     try {
@@ -866,15 +868,11 @@ export function SessionDetailView({
           signal: controller.signal,
         });
         if (controller.signal.aborted) break;
-        const vp = viewportRef.current;
-        if (vp) {
-          pendingPrependAnchorRef.current = { height: vp.scrollHeight, top: vp.scrollTop };
-        }
         const nextStart = res.startIndex ?? 0;
         const nextMore = Boolean(res.hasMoreBefore) && nextStart < cursor && res.messages.length > 0;
-        setMessages((prev) => [...res.messages, ...prev]);
-        setStartIndex(nextStart);
-        setHasMoreBefore(nextMore);
+        if (res.messages.length > 0) {
+          fetchedPages.push(res.messages);
+        }
         cursor = nextStart;
         more = nextMore;
       }
@@ -883,10 +881,30 @@ export function SessionDetailView({
         setOlderError(err instanceof Error && err.message ? err.message : "加载全部消息失败");
       }
     } finally {
+      const userStopped = controller.signal.aborted && controller.signal.reason === "user-stop";
+      if ((!controller.signal.aborted || userStopped) && fetchedPages.length > 0) {
+        const vp = viewportRef.current;
+        if (vp) {
+          pendingPrependAnchorRef.current = { height: vp.scrollHeight, top: vp.scrollTop };
+        }
+        fetchedPages.reverse();
+        const prepended: PreviewMessage[] = [];
+        for (const page of fetchedPages) {
+          for (const msg of page) {
+            prepended.push(msg);
+          }
+        }
+        setMessages((prev) => [...prepended, ...prev]);
+        setStartIndex(cursor);
+        setHasMoreBefore(more);
+      } else if (!controller.signal.aborted && (cursor !== startIndex || more !== hasMoreBefore)) {
+        setStartIndex(cursor);
+        setHasMoreBefore(more);
+      }
       if (loadAllAbortRef.current === controller) {
         loadAllAbortRef.current = null;
+        setLoadingAll(false);
       }
-      setLoadingAll(false);
     }
   }, [
     loadingAll,
@@ -1390,8 +1408,12 @@ export function SessionDetailView({
             <span className="tp-tag tp-tag-soft hidden shrink-0 xl:inline-flex">{devLabel}</span>
           ) : null}
           {!focusMode && originMeta ? (
-            <span className="tp-tag tp-tag-soft hidden shrink-0 xl:inline-flex">
-              <IconGitBranch size={9} />
+            <span className={`tp-tag ${originTagClass(originMeta.tone)} hidden shrink-0 xl:inline-flex`}>
+              {originMeta.tone === "swarm" ? (
+                <IconSwarm size={11} className="shrink-0" />
+              ) : (
+                <IconGitBranch size={9} />
+              )}
               <span>{originMeta.label}</span>
             </span>
           ) : null}
@@ -1711,7 +1733,7 @@ export function SessionDetailView({
                             item: knownParent ?? undefined,
                           });
                         }}
-                        className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11.5px] font-medium text-primary hover:bg-primary/10"
+                        className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11.5px] font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                       >
                         <IconGitBranch size={12} className="shrink-0" />
                         <span className="truncate">所属父会话「{parentTitle}」</span>
@@ -1739,7 +1761,7 @@ export function SessionDetailView({
                           <button
                             type="button"
                             onClick={() => setChildrenRetrySeq((n) => n + 1)}
-                            className="shrink-0 text-primary underline"
+                            className="shrink-0 rounded text-primary underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                           >
                             重试
                           </button>
@@ -1770,10 +1792,15 @@ export function SessionDetailView({
                                   item: child,
                                 });
                               }}
-                              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors hover:bg-secondary disabled:cursor-default"
+                              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-default"
                             >
                               <ProviderMark tool={child.tool} label={child.toolLabel} size={12} />
-                              <span className="tp-tag tp-tag-soft shrink-0">{origin.label}</span>
+                              <span className={`tp-tag ${originTagClass(origin.tone)} shrink-0`}>
+                                {origin.tone === "swarm" ? (
+                                  <IconSwarm size={11} className="shrink-0" />
+                                ) : null}
+                                <span>{origin.label}</span>
+                              </span>
                               <span className="min-w-0 flex-1 truncate text-foreground">
                                 {child.title || child.threadSource || child.sessionId}
                               </span>
@@ -1789,7 +1816,7 @@ export function SessionDetailView({
                           type="button"
                           disabled={childrenLoadingMore}
                           onClick={handleLoadMoreChildren}
-                          className="mt-1.5 w-full rounded-md bg-[hsl(var(--well-sub))] py-1 text-[11px] text-primary hover:bg-accent disabled:opacity-50"
+                          className="mt-1.5 w-full rounded-md bg-[hsl(var(--well-sub))] py-1 text-[11px] text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50"
                         >
                           {childrenLoadingMore ? "加载中…" : "加载更多子会话"}
                         </button>

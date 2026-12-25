@@ -238,139 +238,154 @@ export function QuotaConsumptionGrid({
           })),
         ];
 
-        return (
-          <HoverCard
-            key={group.key}
-            className="tp-well min-w-0 px-3.5 pb-[13px] pt-3 [container:qcard/inline-size]"
-            content={
-              <div className="space-y-2 text-[11px]">
-                <div className="flex items-center gap-1.5 font-semibold">
-                  <ProviderMark tool={group.tool} label={group.label} size={15} />
-                  {group.label}
-                  <PlanTierBadge tool={group.tool} planType={group.planType} />
+        const hoverContent = (
+          <div className="space-y-2 text-[11px]">
+            <div className="flex items-center gap-1.5 font-semibold">
+              <ProviderMark tool={group.tool} label={group.label} size={15} />
+              {group.label}
+              <PlanTierBadge tool={group.tool} planType={group.planType} />
+            </div>
+            <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+              <dt className="text-muted-foreground">账号</dt>
+              <dd className="break-all text-right font-mono">{group.accountKey}</dd>
+              {devices ? (
+                <>
+                  <dt className="text-muted-foreground">设备</dt>
+                  <dd className="break-all text-right">{devices}</dd>
+                </>
+              ) : null}
+              {hoverWindows.map(({ item, fullLabel, val, status, scaleMax }) => (
+                <div key={item.window} className="contents">
+                  <dt className="text-muted-foreground">{fullLabel}</dt>
+                  <dd className="text-right">
+                    {val.text}
+                    <span className="text-muted-foreground">
+                      {" · "}
+                      {fmtInt(item.inRangeSampleCount ?? item.sampleCount)} 次采样
+                      {status ? ` · ${status}` : ""}
+                      {scaleMax > 100 ? ` · 量程 ${fmtInt(scaleMax)}%` : ""}
+                    </span>
+                  </dd>
                 </div>
-                <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
-                  <dt className="text-muted-foreground">账号</dt>
-                  <dd className="break-all text-right font-mono">{group.accountKey}</dd>
-                  {devices ? (
-                    <>
-                      <dt className="text-muted-foreground">设备</dt>
-                      <dd className="break-all text-right">{devices}</dd>
-                    </>
-                  ) : null}
-                  {hoverWindows.map(({ item, fullLabel, val, status, scaleMax }) => (
-                    <div key={item.window} className="contents">
-                      <dt className="text-muted-foreground">{fullLabel}</dt>
-                      <dd className="text-right">
-                        {val.text}
-                        <span className="text-muted-foreground">
-                          {" · "}
-                          {fmtInt(item.inRangeSampleCount ?? item.sampleCount)} 次采样
-                          {status ? ` · ${status}` : ""}
-                          {scaleMax > 100 ? ` · 量程 ${fmtInt(scaleMax)}%` : ""}
+              ))}
+            </dl>
+            {group.contributingTools.length > 0 ? (
+              <div className="space-y-1 border-t border-border/50 pt-2">
+                <div className="text-[10.5px] font-medium text-muted-foreground">
+                  本区间用量来源
+                </div>
+                <div className="space-y-1">
+                  {group.contributingTools.map((entry) => (
+                    <div
+                      key={entry.tool}
+                      className="flex items-center justify-between gap-3"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <ProviderMark tool={entry.tool} label={entry.label} size={13} />
+                        <span className="truncate text-foreground">{entry.label}</span>
+                      </span>
+                      <span className="num shrink-0 text-right text-muted-foreground">
+                        <span className="font-medium text-foreground">
+                          {fmtPct(entry.share)}
                         </span>
-                      </dd>
+                        {" · "}
+                        {fmtTokensCompact(entry.tokens)}
+                      </span>
                     </div>
                   ))}
-                </dl>
-                {group.contributingTools.length > 0 ? (
-                  <div className="space-y-1 border-t border-border/50 pt-2">
-                    <div className="text-[10.5px] font-medium text-muted-foreground">
-                      本区间用量来源
-                    </div>
-                    <div className="space-y-1">
-                      {group.contributingTools.map((entry) => (
-                        <div
-                          key={entry.tool}
-                          className="flex items-center justify-between gap-3"
-                        >
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <ProviderMark tool={entry.tool} label={entry.label} size={13} />
-                            <span className="truncate text-foreground">{entry.label}</span>
-                          </span>
-                          <span className="num shrink-0 text-right text-muted-foreground">
-                            <span className="font-medium text-foreground">
-                              {fmtPct(entry.share)}
-                            </span>
-                            {" · "}
-                            {fmtTokensCompact(entry.tokens)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                    {filteredByTools ? (
-                      <p className="pt-0.5 text-[10.5px] text-muted-foreground">
-                        官方额度百分比为账号总消耗，按工具拆分展示本区间用量占比。
-                      </p>
-                    ) : null}
-                  </div>
+                </div>
+                {filteredByTools ? (
+                  <p className="pt-0.5 text-[10.5px] text-muted-foreground">
+                    官方额度百分比为账号总消耗，按工具拆分展示本区间用量占比。
+                  </p>
                 ) : null}
               </div>
-            }
-            trigger={
-              <div>
-                <div className="mb-[9px] flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                  <div className="flex min-w-0 items-center gap-1.5">
+            ) : null}
+          </div>
+        );
+
+        return (
+          <div
+            key={group.key}
+            className="tp-well min-w-0 px-3.5 pb-[13px] pt-3 [container:qcard/inline-size]"
+          >
+            <div className="mb-[9px] flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <HoverCard
+                className="min-w-0 flex-1"
+                content={hoverContent}
+                trigger={
+                  <div
+                    tabIndex={0}
+                    className="flex min-w-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                  >
                     <ProviderMark tool={group.tool} label={group.label} size={15} />
                     <span className="min-w-0 truncate text-xs font-semibold text-foreground">
                       {group.label}
                     </span>
                     <PlanTierBadge tool={group.tool} planType={group.planType} compact />
                   </div>
-                  {group.devices.length > 0 ? (
-                    <DeviceChipList devices={group.devices} className="max-w-full" />
-                  ) : null}
-                </div>
+                }
+              />
+              {group.devices.length > 0 ? (
+                <DeviceChipList devices={group.devices} className="max-w-full" />
+              ) : null}
+            </div>
 
-                <div className="flex flex-col gap-[7px]">
-                  {windows.map(({ item, shortLabel, fullLabel, val, scaleMax }) => (
-                    <div
-                      key={item.window}
-                      className="grid grid-cols-[minmax(52px,auto)_minmax(0,1fr)_auto] items-center gap-x-2.5 [@container_qcard_(max-width:220px)]:grid-cols-[minmax(0,1fr)_auto] [@container_qcard_(max-width:220px)]:gap-y-1"
-                    >
-                      <span
-                        title={fullLabel}
-                        className="whitespace-nowrap text-[11.5px] text-muted-foreground"
+            <HoverCard
+              className="block w-full"
+              content={hoverContent}
+              trigger={
+                <div>
+                  <div className="flex flex-col gap-[7px]">
+                    {windows.map(({ item, shortLabel, fullLabel, val, scaleMax }) => (
+                      <div
+                        key={item.window}
+                        className="grid grid-cols-[minmax(52px,auto)_minmax(0,1fr)_auto] items-center gap-x-2.5 [@container_qcard_(max-width:220px)]:grid-cols-[minmax(0,1fr)_auto] [@container_qcard_(max-width:220px)]:gap-y-1"
                       >
-                        {shortLabel}
-                      </span>
-                      <div className="min-w-0 [@container_qcard_(max-width:220px)]:col-span-2 [@container_qcard_(max-width:220px)]:row-start-2">
-                        <ConsumptionMeter
-                          animate={animate}
-                          delta={item.deltaPercent}
-                          scaleMax={scaleMax}
-                          label={`${group.label} ${fullLabel} 消耗`}
-                        />
+                        <span
+                          title={fullLabel}
+                          className="whitespace-nowrap text-[11.5px] text-muted-foreground"
+                        >
+                          {shortLabel}
+                        </span>
+                        <div className="min-w-0 [@container_qcard_(max-width:220px)]:col-span-2 [@container_qcard_(max-width:220px)]:row-start-2">
+                          <ConsumptionMeter
+                            animate={animate}
+                            delta={item.deltaPercent}
+                            scaleMax={scaleMax}
+                            label={`${group.label} ${fullLabel} 消耗`}
+                          />
+                        </div>
+                        <span
+                          className={`num min-w-[46px] whitespace-nowrap text-right ${
+                            val.missing
+                              ? "text-[11px] font-normal text-muted-foreground"
+                              : "text-xs font-semibold text-foreground"
+                          }`}
+                        >
+                          {val.text}
+                        </span>
                       </div>
-                      <span
-                        className={`num min-w-[46px] whitespace-nowrap text-right ${
-                          val.missing
-                            ? "text-[11px] font-normal text-muted-foreground"
-                            : "text-xs font-semibold text-foreground"
-                        }`}
-                      >
-                        {val.text}
+                    ))}
+                  </div>
+                  {filteredByTools &&
+                  group.selectedUsageShare != null &&
+                  (group.selectedUsageTokens ?? 0) > 0 ? (
+                    <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/50 pt-2 text-[11px] text-muted-foreground">
+                      <span className="truncate">所选工具用量占比</span>
+                      <span className="num shrink-0 whitespace-nowrap">
+                        <span className="font-medium text-foreground">
+                          {fmtPct(group.selectedUsageShare)}
+                        </span>
+                        {" · "}
+                        {fmtTokensCompact(group.selectedUsageTokens)}
                       </span>
                     </div>
-                  ))}
+                  ) : null}
                 </div>
-                {filteredByTools &&
-                group.selectedUsageShare != null &&
-                (group.selectedUsageTokens ?? 0) > 0 ? (
-                  <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/50 pt-2 text-[11px] text-muted-foreground">
-                    <span className="truncate">所选工具用量占比</span>
-                    <span className="num shrink-0 whitespace-nowrap">
-                      <span className="font-medium text-foreground">
-                        {fmtPct(group.selectedUsageShare)}
-                      </span>
-                      {" · "}
-                      {fmtTokensCompact(group.selectedUsageTokens)}
-                    </span>
-                  </div>
-                ) : null}
-              </div>
-            }
-          />
+              }
+            />
+          </div>
         );
       })}
       {idleTile}

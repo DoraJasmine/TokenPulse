@@ -6,6 +6,7 @@ import {
   childGroupLabel,
   groupOrphanThreadedEntries,
   isSubSessionRow,
+  originTagClass,
   sessionOriginMeta,
   shortSessionId,
 } from "./sessionsTree.ts";
@@ -59,14 +60,58 @@ test("sessionOriginMeta classifies subagent, guardian, fork, routine, and parent
   );
   assert.deepEqual(
     sessionOriginMeta({ sessionOrigin: "subagent", threadSource: "swarm" }),
-    { label: "Swarm", tone: "primary", isSub: true },
+    { label: "Swarm", tone: "swarm", isSub: true },
+  );
+  assert.deepEqual(
+    sessionOriginMeta({ sessionOrigin: "swarm" }),
+    { label: "Swarm", tone: "swarm", isSub: true },
+  );
+  assert.deepEqual(
+    sessionOriginMeta({ sessionOrigin: "subagent", threadSource: "swarm_worker" }),
+    { label: "Swarm", tone: "swarm", isSub: true },
+  );
+  assert.equal(originTagClass("swarm"), "tp-tag-swarm");
+  assert.equal(originTagClass("primary"), "tp-tag-primary");
+  assert.equal(originTagClass("amber"), "tp-tag-amber");
+  assert.equal(originTagClass("soft"), "tp-tag-soft");
+
+  // Swarm, subagent, guardian, and subsession must remain visually distinct.
+  const swarmMeta = sessionOriginMeta({ sessionOrigin: "swarm" })!;
+  const subagentMeta = sessionOriginMeta({ sessionOrigin: "subagent" })!;
+  const guardianMeta = sessionOriginMeta({ sessionOrigin: "guardian" })!;
+  const subsessionMeta = sessionOriginMeta({ parentSessionId: "parent-1" })!;
+  assert.equal(
+    new Set([swarmMeta.tone, subagentMeta.tone, guardianMeta.tone, subsessionMeta.tone]).size,
+    4,
   );
   assert.equal(
-    childGroupLabel([{ sessionOrigin: "subagent", threadSource: "swarm" }, { sessionOrigin: "subagent", threadSource: "swarm" }], 2),
+    childGroupLabel(
+      [
+        { sessionOrigin: "subagent", threadSource: "swarm" },
+        { sessionOrigin: "swarm" },
+      ],
+      2,
+    ),
     "2 Swarm",
+  );
+  assert.equal(
+    childGroupLabel(
+      [
+        { parentSessionId: "p-1" },
+        { sessionOrigin: "subagent" },
+        { sessionOrigin: "swarm" },
+      ],
+      3,
+    ),
+    "1 子会话 · 1 子代理 · 1 Swarm",
+  );
+  assert.equal(
+    childGroupLabel([{ sessionOrigin: "swarm" }], 5),
+    "5 子项",
   );
   assert.equal(isSubSessionRow({ sessionOrigin: "routine" }), false);
   assert.equal(isSubSessionRow({ sessionOrigin: "subagent" }), true);
+  assert.equal(isSubSessionRow({ sessionOrigin: "swarm" }), true);
 });
 
 test("buildThreadedSessionEntries preserves recursive depth, cross-tool host links, and peer isolation", () => {
@@ -182,6 +227,34 @@ test("groupOrphanThreadedEntries groups sibling orphans sharing a missing parent
     assert.equal(grouped[0]!.entries.length, 2);
   }
   assert.equal(grouped[1]!.kind, "thread");
+});
+
+test("groupOrphanThreadedEntries groups Kettu sandbox orphans with plain antigravity siblings under one missing parent", () => {
+  const plain = makeSession({
+    tool: "antigravity",
+    sessionId: "c-plain",
+    parentSessionId: "missing-root",
+    parentTool: "antigravity",
+    sessionOrigin: "subsession",
+  });
+  const sandbox = makeSession({
+    tool: "antigravity@kettu:x",
+    sessionId: "c-kettu",
+    parentSessionId: "missing-root",
+    parentTool: "antigravity",
+    sessionOrigin: "subsession",
+  });
+
+  const grouped = groupOrphanThreadedEntries(buildThreadedSessionEntries([plain, sandbox]));
+  assert.equal(grouped.length, 1);
+  assert.equal(grouped[0]!.kind, "orphan-group");
+  if (grouped[0]!.kind === "orphan-group") {
+    assert.equal(grouped[0]!.parentTool, "antigravity");
+    assert.deepEqual(
+      grouped[0]!.entries.map((e) => e.row.sessionId).sort(),
+      ["c-kettu", "c-plain"],
+    );
+  }
 });
 
 test("buildThreadedSessionEntries links cross-tool child when parent is a Kettu sandbox tool key", () => {

@@ -15,17 +15,19 @@ export function QuotaTrend({
   hours,
   now,
   metric,
+  windowKind,
 }: {
   samples: QuotaSample[];
   hours: QuotaHours;
   now: number;
   metric: "remaining" | "used";
+  windowKind?: string;
 }) {
   const gradId = useId();
   const start = now - hours * 3_600_000;
   const { points, resetXs, segments } = useMemo(
-    () => buildTrendGeometry(samples, start, now, metric),
-    [samples, start, now, metric],
+    () => buildTrendGeometry(samples, start, now, metric, windowKind),
+    [samples, start, now, metric, windowKind],
   );
   const changePoints = useMemo(() => points.filter((p) => p.isChange).slice(-80), [points]);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);

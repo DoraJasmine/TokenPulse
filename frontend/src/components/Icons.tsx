@@ -385,6 +385,19 @@ export function IconGitBranch({ size = 12, ...rest }: IconProps) {
   );
 }
 
+export function IconSwarm({ size = 12, ...rest }: IconProps) {
+  return (
+    <svg {...base(size)} {...rest}>
+      <circle cx="12" cy="5.5" r="2.6" />
+      <circle cx="5.5" cy="17.5" r="2.6" />
+      <circle cx="18.5" cy="17.5" r="2.6" />
+      <path d="M10.75 7.8 6.75 15.2" />
+      <path d="M13.25 7.8 17.25 15.2" />
+      <path d="M8.1 17.5h7.8" />
+    </svg>
+  );
+}
+
 export function IconArrowUp({ size = 14, ...rest }: IconProps) {
   return (
     <svg {...base(size)} {...rest}>

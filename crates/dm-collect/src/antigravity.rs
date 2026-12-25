@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read as _;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -160,7 +161,7 @@ fn prepare_variant<'db>(
     }
 }
 
-const MAX_SWARM_MEMBERS_BYTES: u64 = 2 * 1024 * 1024;
+pub(super) const MAX_SWARM_MEMBERS_BYTES: u64 = 2 * 1024 * 1024;
 
 struct SwarmMemberRef {
     coordinator_id: String,
@@ -175,23 +176,47 @@ fn read_swarm_members(summary_db_path: &Path) -> HashMap<String, SwarmMemberRef>
     let Ok(entries) = fs::read_dir(brain_dir) else {
         return map;
     };
-    for entry in entries.flatten() {
-        // file_type() does not follow symlinks, skipping symlinked brain entries safely.
-        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-            continue;
-        }
-        let members_path = entry
-            .path()
-            .join(".system_generated")
-            .join("swarm")
-            .join("members.json");
+    let mut dirs: Vec<_> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_dir()))
+        .map(|entry| (entry.file_name(), entry.path()))
+        .collect();
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    for (dir_name, dir_path) in dirs {
+        let sys_dir = dir_path.join(".system_generated");
+        let swarm_dir = sys_dir.join("swarm");
+        let members_path = swarm_dir.join("members.json");
+        // Probe the leaf first so non-swarm conversations cost a single syscall.
         let Ok(meta) = fs::symlink_metadata(&members_path) else {
             continue;
         };
         if !meta.file_type().is_file() || meta.len() > MAX_SWARM_MEMBERS_BYTES {
             continue;
         }
-        let Ok(raw) = fs::read_to_string(&members_path) else {
+        // Reject symlinks on every intermediate directory as well as the leaf file.
+        if ![&sys_dir, &swarm_dir]
+            .into_iter()
+            .all(|dir| fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir()))
+        {
+            continue;
+        }
+        let Ok(file) = fs::File::open(&members_path) else {
+            continue;
+        };
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let mut raw_bytes = Vec::new();
+        let Ok(bytes_read) = file
+            .take(MAX_SWARM_MEMBERS_BYTES + 1)
+            .read_to_end(&mut raw_bytes)
+        else {
+            continue;
+        };
+        if u64::try_from(bytes_read).map_or(true, |len| len > MAX_SWARM_MEMBERS_BYTES) {
+            continue;
+        }
+        let Ok(raw) = String::from_utf8(raw_bytes) else {
             continue;
         };
         let Ok(doc) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
@@ -200,8 +225,7 @@ fn read_swarm_members(summary_db_path: &Path) -> HashMap<String, SwarmMemberRef>
         let Some(members) = doc.get("members").and_then(Value::as_object) else {
             continue;
         };
-        let fallback_coord = entry
-            .file_name()
+        let fallback_coord = dir_name
             .to_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -306,7 +330,11 @@ fn parse_summaries(db: &mut Connection, summary_db_path: &Path) -> Result<Parsed
         let title = raw_title.or_else(|| agent_name.map(str::to_owned));
         let relation = parent_id.map_or_else(SessionRelation::default, |pid| SessionRelation {
             parent_session_id: Some(pid.to_owned()),
-            session_origin: Some("subagent".to_owned()),
+            session_origin: Some(if swarm_info.is_some() {
+                "swarm".to_owned()
+            } else {
+                "subagent".to_owned()
+            }),
             thread_source: if swarm_info.is_some() {
                 Some("swarm".to_owned())
             } else {
@@ -901,14 +929,14 @@ mod tests {
         let w1 = &parsed.catalog["worker-1"];
         assert_eq!(w1.title.as_deref(), Some("codec-auditor"));
         assert_eq!(w1.relation.parent_session_id.as_deref(), Some("coord-1"));
-        assert_eq!(w1.relation.session_origin.as_deref(), Some("subagent"));
+        assert_eq!(w1.relation.session_origin.as_deref(), Some("swarm"));
         assert_eq!(w1.relation.thread_source.as_deref(), Some("swarm"));
 
         // Falls back to swarm coordinator ID and member name when summary columns are blank.
         let w2 = &parsed.catalog["worker-2"];
         assert_eq!(w2.title.as_deref(), Some("roster-only"));
         assert_eq!(w2.relation.parent_session_id.as_deref(), Some("coord-1"));
-        assert_eq!(w2.relation.session_origin.as_deref(), Some("subagent"));
+        assert_eq!(w2.relation.session_origin.as_deref(), Some("swarm"));
         assert_eq!(w2.relation.thread_source.as_deref(), Some("swarm"));
 
         // Regular subagent uses spawner_conversation_id fallback and keeps agent_name as thread_source.
@@ -935,6 +963,24 @@ mod tests {
         assert_eq!(self_loop.relation.parent_session_id, None);
         assert_eq!(self_loop.relation.session_origin, None);
 
+        Ok(())
+    }
+
+    #[test]
+    fn read_swarm_members_skips_oversized_files() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let swarm_dir = root
+            .path()
+            .join("brain")
+            .join("coord-big")
+            .join(".system_generated")
+            .join("swarm");
+        std::fs::create_dir_all(&swarm_dir)?;
+        let oversized_len = usize::try_from(MAX_SWARM_MEMBERS_BYTES + 16)?;
+        std::fs::write(swarm_dir.join("members.json"), vec![b' '; oversized_len])?;
+
+        let summary_db = root.path().join("conversation_summaries.db");
+        assert!(read_swarm_members(&summary_db).is_empty());
         Ok(())
     }
 }

@@ -191,7 +191,12 @@ export function TrendAreaChart({
     const measure = () => {
       const width = Math.floor(container.clientWidth);
       if (width > 120) {
-        setSize({ width, legendHeight: Math.ceil(legend.getBoundingClientRect().height) });
+        const legendHeight = Math.ceil(legend.getBoundingClientRect().height);
+        setSize((prev) =>
+          prev.width === width && prev.legendHeight === legendHeight
+            ? prev
+            : { width, legendHeight },
+        );
       }
     };
     const observer = new ResizeObserver(measure);

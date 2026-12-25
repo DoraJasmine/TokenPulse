@@ -180,9 +180,23 @@ function useClock() {
   return now;
 }
 
-function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => void }) {
+function RefreshButton({
+  loading,
+  disabled = false,
+  onClick,
+}: {
+  loading: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
   return (
-    <Button variant="surface" size="md" disabled={loading} onClick={onClick}>
+    <Button
+      variant="surface"
+      size="md"
+      disabled={loading || disabled}
+      title={disabled ? "只读模式不支持刷新" : undefined}
+      onClick={onClick}
+    >
       <IconRefresh size={13} className={loading ? "icon-spin" : ""} />
       <span>{loading ? "正在刷新" : "刷新额度"}</span>
     </Button>
@@ -1045,11 +1059,13 @@ function ProviderStatus({
   now,
   onRetry,
   loading,
+  readOnly = false,
 }: {
   provider: ProviderQuota;
   now: number;
   onRetry: () => void;
   loading: boolean;
+  readOnly?: boolean;
 }) {
   if (isHistoricalProvider(provider)) return null;
   const freshness = resolveQuotaFreshness(provider, now);
@@ -1067,12 +1083,13 @@ function ProviderStatus({
       <span className="min-w-0 flex-1 leading-relaxed">{message}</span>
       <button
         type="button"
-        className="shrink-0 font-medium text-primary hover:underline disabled:opacity-45"
+        className="shrink-0 rounded font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45"
         onClick={(e) => {
           e.stopPropagation();
-          onRetry();
+          if (!readOnly) onRetry();
         }}
-        disabled={loading}
+        disabled={loading || readOnly}
+        title={readOnly ? "只读模式不支持刷新" : undefined}
       >
         重试
       </button>
@@ -1123,7 +1140,8 @@ export function QuotaPage({ readOnly }: QuotaProps) {
   const [notice, setNotice] = useState<string | null>(null);
 
   const app = savedApp ?? settings.data?.app;
-  const locked = readOnly || settings.data?.readOnly === true || pending;
+  const isReadOnly = readOnly || settings.data?.readOnly === true;
+  const locked = isReadOnly || pending;
   const data = quota.data;
 
   const devices: QuotaDevice[] = useMemo(() => data?.devices ?? [], [data?.devices]);
@@ -1375,11 +1393,17 @@ export function QuotaPage({ readOnly }: QuotaProps) {
               更新于 {dateLabel(data.fetchedAt)}
             </time>
           )}
-          <RefreshButton loading={quota.loading} onClick={() => quota.refresh()} />
+          <RefreshButton
+            loading={quota.loading}
+            disabled={isReadOnly}
+            onClick={() => {
+              if (!isReadOnly) quota.refresh();
+            }}
+          />
         </div>
       </header>
 
-      {quota.error && <LoadError message={quota.error} retry={() => quota.refresh()} />}
+      {quota.error && <LoadError message={quota.error} retry={() => quota.refresh(!isReadOnly)} />}
       {data?.sampleError && (
         <div role="alert" className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-warning">
           后台额度采样写入异常：{data.sampleError}（展示为最近缓存快照，请检查数据目录权限或磁盘空间）
@@ -1566,7 +1590,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                   variant="card"
                   cardControl={hasTrend ? cardTrigger : undefined}
                   row2Right={row2Right}
-                  onRetry={() => quota.refresh()}
+                  onRetry={isReadOnly ? undefined : () => quota.refresh()}
                   loading={quota.loading}
                 />
               </header>
@@ -1689,7 +1713,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                   {plannedGrid.items.map(({ card, span }) => renderQuotaCard(card, span))}
                   {topUnready ? (
                     <div
-                      data-units={plannedGrid.fillerSpan >= 4 ? "4" : "2"}
+                      data-units={plannedGrid.fillerSpan >= 6 ? "6" : plannedGrid.fillerSpan >= 4 ? "4" : "2"}
                       className="tp-well flex flex-col justify-between gap-3 p-4 sm:px-[18px] sm:py-[15px]"
                       aria-label="未就绪的额度来源"
                     >
@@ -1727,8 +1751,11 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                           <Button
                             variant="surface"
                             size="sm"
-                            disabled={quota.loading}
-                            onClick={() => quota.refresh()}
+                            disabled={quota.loading || isReadOnly}
+                            title={isReadOnly ? "只读模式不支持刷新" : undefined}
+                            onClick={() => {
+                              if (!isReadOnly) quota.refresh();
+                            }}
                           >
                             重试
                           </Button>
@@ -1807,7 +1834,13 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
                         <header className="flex items-start justify-between gap-2">
                           <ProviderHeading provider={provider} now={now} />
                         </header>
-                        <ProviderStatus provider={provider} now={now} loading={quota.loading} onRetry={() => quota.refresh()} />
+                        <ProviderStatus
+                          provider={provider}
+                          now={now}
+                          loading={quota.loading}
+                          readOnly={isReadOnly}
+                          onRetry={() => quota.refresh()}
+                        />
                         {provider.windows.map((window, idx) => (
                           <WindowBar key={`${window.kind}:${window.label ?? ""}:${idx}`} window={window} provider={provider} now={now} />
                         ))}
@@ -1993,8 +2026,11 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
                         <Button
                           size="sm"
                           variant="surface"
-                          disabled={quota.loading}
-                          onClick={() => quota.refresh()}
+                          disabled={quota.loading || isReadOnly}
+                          title={isReadOnly ? "只读模式不支持刷新" : undefined}
+                          onClick={() => {
+                            if (!isReadOnly) quota.refresh();
+                          }}
                         >
                           重试
                         </Button>
@@ -2064,7 +2100,7 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
             ompAccounts={data?.ompAccounts ?? []}
             disabled={locked}
             save={save}
-            onRemoteUpdated={() => quota.refresh()}
+            onRemoteUpdated={() => quota.refresh(!isReadOnly)}
           />
         )}
       </section>

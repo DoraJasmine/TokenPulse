@@ -21,6 +21,7 @@ export function QuotaTrendPanel({
   loading,
   error,
   retry,
+  windowKind,
 }: {
   metric: (typeof METRIC_MODES)[number]["value"];
   hours: QuotaHours;
@@ -33,6 +34,7 @@ export function QuotaTrendPanel({
   loading: boolean;
   error: string | null;
   retry: () => void;
+  windowKind?: string;
 }) {
   const latest = summary
     ? metric === "remaining"
@@ -49,7 +51,13 @@ export function QuotaTrendPanel({
           </div>
         ) : null}
         {samples && fetchedAt != null ? (
-          <QuotaTrend samples={samples} hours={hours} now={fetchedAt} metric={metric} />
+          <QuotaTrend
+            samples={samples}
+            hours={hours}
+            now={fetchedAt}
+            metric={metric}
+            windowKind={windowKind}
+          />
         ) : loading ? (
           <div className="tp-qtrend-empty grid place-items-center">
             <span className="t-caption">正在加载采样…</span>

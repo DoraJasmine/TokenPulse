@@ -195,6 +195,9 @@ export function isSameQuotaResetWindow(
   prev: { usedPercent: number; resetsAt: string | null },
   curr: { usedPercent: number; resetsAt: string | null },
 ): boolean {
+  if (!Number.isFinite(prev.usedPercent) || !Number.isFinite(curr.usedPercent)) {
+    return !Number.isFinite(prev.usedPercent) && !Number.isFinite(curr.usedPercent);
+  }
   const prevUsed = clampPercent(prev.usedPercent);
   if (prevUsed <= 0.05) return true;
   const currUsed = clampPercent(curr.usedPercent);

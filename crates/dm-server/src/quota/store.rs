@@ -355,19 +355,6 @@ pub(super) fn upsert_alias(data_dir: &Path, provider: &str, alias_key: &str, can
     }
 }
 
-pub(super) fn aliases(data_dir: &Path) -> BTreeMap<(String, String), String> {
-    try_for_dir(data_dir)
-        .ok()
-        .and_then(|store| store.query_aliases().ok())
-        .map(|records| {
-            records
-                .into_iter()
-                .map(|r| ((r.provider, r.alias_key), r.canonical_key))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 pub(super) fn apply_aliases_with_map(
     aliases: &BTreeMap<(String, String), String>,
     samples: &mut [QuotaSample],
@@ -375,23 +362,29 @@ pub(super) fn apply_aliases_with_map(
     if aliases.is_empty() {
         return;
     }
+    let lookup: std::collections::HashMap<(&str, &str), &str> = aliases
+        .iter()
+        .map(|((provider, alias), canonical)| {
+            ((provider.as_str(), alias.as_str()), canonical.as_str())
+        })
+        .collect();
     for sample in samples {
+        let mut current = sample.account_key.as_str();
+        let mut changed = false;
         for _ in 0..4 {
-            let Some(next) = aliases.get(&(sample.provider.clone(), sample.account_key.clone()))
-            else {
+            let Some(&next) = lookup.get(&(sample.provider.as_str(), current)) else {
                 break;
             };
-            if next == &sample.account_key {
+            if next == current {
                 break;
             }
-            sample.account_key.clone_from(next);
+            current = next;
+            changed = true;
+        }
+        if changed {
+            sample.account_key = current.to_owned();
         }
     }
-}
-
-pub(super) fn apply_aliases(data_dir: &Path, samples: &mut [QuotaSample]) {
-    let map = aliases(data_dir);
-    apply_aliases_with_map(&map, samples);
 }
 
 pub(super) fn samples_since(data_dir: &Path, cutoff: i64) -> Result<Vec<QuotaSample>> {

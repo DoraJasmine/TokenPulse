@@ -319,8 +319,15 @@ pub(crate) async fn probe_stdio(spec: &ResolvedLocalSpec, limit: Duration) -> Mc
 #[allow(clippy::too_many_lines)]
 pub(crate) async fn probe_http(spec: &ResolvedLocalSpec, limit: Duration) -> McpHealthResult {
     let started = Instant::now();
-    let is_loopback =
-        spec.target.starts_with("http://127.0.0.1") || spec.target.starts_with("http://localhost");
+    let is_loopback = reqwest::Url::parse(&spec.target).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some_and(|host| {
+                let h = host.trim_matches(['[', ']']);
+                h.eq_ignore_ascii_case("localhost")
+                    || h.parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            })
+    });
     let mut builder = reqwest::Client::builder()
         .timeout(limit)
         .redirect(reqwest::redirect::Policy::none());

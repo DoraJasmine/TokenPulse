@@ -291,7 +291,7 @@ export function ShellHeader({
                 {/* Explicit update channel notice */}
                 <div className="mt-2 border-t border-border/60 pt-2 text-[10px] leading-relaxed text-muted-foreground">
                   <div className="font-medium text-foreground">{t("update_channel_title")}</div>
-                  <p className="mt-0.5">{t("update_channel_unavailable")}</p>
+                  <p className="mt-0.5">{t("update_channel_summary")}</p>
                 </div>
               </div>
             ) : null}

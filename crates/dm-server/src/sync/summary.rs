@@ -1116,7 +1116,7 @@ impl Summary {
         if filter.empty {
             return Vec::new();
         }
-        if filter.from.is_some() || filter.to.is_some() {
+        if filter.from.is_some() || filter.to.is_some() || filter.session.is_some() {
             return self.timed_rows(filter, workspace_secret);
         }
         if !filter.workspace.is_empty() {
@@ -1163,12 +1163,12 @@ impl Summary {
                     }
                     if selected(
                         filter,
-                        day,
-                        time,
+                        (day, time),
                         tool_key,
                         model,
                         resolved_model(model, cell.mr.as_deref()),
                         "",
+                        None,
                     ) {
                         rows.push(
                             workspaces.cell_row(day, time, tool, instance, model, None, cell),
@@ -1198,7 +1198,12 @@ impl Summary {
     }
 
     pub(super) fn has_uncovered_daily_in_window(&self, filter: &Filter) -> bool {
-        if filter.empty || (filter.from.is_none() && filter.to.is_none()) {
+        // Daily aggregates never carry session attribution, so a session drilldown can only be
+        // answered from per-request details; uncovered daily cells are irrelevant to it.
+        if filter.empty
+            || filter.session.is_some()
+            || (filter.from.is_none() && filter.to.is_none())
+        {
             return false;
         }
         let min_day = filter
@@ -1269,7 +1274,8 @@ impl Summary {
         let detailed_only = !filter.model.is_empty()
             || !filter.resolved.is_empty()
             || filter.from.is_some()
-            || filter.to.is_some();
+            || filter.to.is_some()
+            || filter.session.is_some();
         let mut workspaces = Workspaces::new(self, workspace_secret);
         let mut rows = Vec::new();
         let mut aggregates = BTreeSet::new();
@@ -1418,7 +1424,13 @@ impl<'a> Workspaces<'a> {
         let summary = self.summary;
         let (key, name) = self.identity(request.w.as_deref());
         if selected(
-            filter, &day, request.t, &request.l, &request.m, resolved, key,
+            filter,
+            (&day, request.t),
+            &request.l,
+            &request.m,
+            resolved,
+            key,
+            request.s.as_deref(),
         ) {
             let ttft_approx = request.ta.unwrap_or_default();
             rows.push(PeerRow {
@@ -1482,7 +1494,15 @@ impl<'a> Workspaces<'a> {
     ) {
         let (key, _) = self.identity(Some(slot));
         let tool_key = dm_core::format_tool_key(tool, instance);
-        if selected(filter, day, time, &tool_key, "unknown", "unknown", key) {
+        if selected(
+            filter,
+            (day, time),
+            &tool_key,
+            "unknown",
+            "unknown",
+            key,
+            None,
+        ) {
             rows.push(self.cell_row(day, time, tool, instance, "unknown", Some(slot), cell));
         }
     }
@@ -1550,12 +1570,12 @@ fn peer_cost(cost: Option<f64>, credits: f64) -> Option<f64> {
 
 fn selected(
     filter: &Filter,
-    day: &str,
-    time: i64,
+    (day, time): (&str, i64),
     tool_key: &str,
     model: &str,
     resolved: &str,
     workspace: &str,
+    session: Option<&str>,
 ) -> bool {
     fn includes(values: &[String], key: &str) -> bool {
         values.is_empty() || values.iter().any(|value| value == key)
@@ -1574,6 +1594,10 @@ fn selected(
         && includes(&filter.workspace, workspace)
         && (includes_model(&filter.model, model) || includes_model(&filter.model, resolved))
         && includes_model(&filter.resolved, resolved)
+        && filter
+            .session
+            .as_deref()
+            .is_none_or(|sid| session == Some(sid))
         && filter.start.as_deref().is_none_or(|start| day >= start)
         && filter.end.as_deref().is_none_or(|end| day <= end)
         && filter.from.is_none_or(|from| time >= from)
@@ -2996,6 +3020,93 @@ mod tests {
         ] {
             assert!(decode(&serde_json::to_vec(&bad)?).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn session_filter_selects_only_matching_peer_requests_across_rows_and_workspaces() -> Result<()>
+    {
+        let day = "2026-12-25";
+        let ts = DateTime::parse_from_rfc3339("2026-12-25T10:00:00Z")?.timestamp_millis();
+        let sid_a = "11111111-2222-3333-4444-555555555555";
+        let sid_b = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let wire = json!({
+            "version": 7,
+            "device": "remote-peer",
+            "days": {
+                (day): {
+                    "codex": {
+                        "gpt-5": { "i": 999, "o": 100, "req": 5 }
+                    }
+                }
+            },
+            "wsDaily": {
+                (day): {
+                    "codex": {
+                        "slot1": { "i": 999, "o": 100, "req": 5 }
+                    }
+                }
+            },
+            "wsNames": { "slot1": "repo" },
+            "requestsDays": [day],
+            "requests": [
+                { "i": "r1", "t": ts, "l": "codex", "m": "gpt-5", "iv": 100, "o": 25, "w": "slot1", "d": day, "s": sid_a },
+                { "i": "r2", "t": ts + 1000, "l": "codex", "m": "gpt-5", "iv": 200, "o": 50, "w": "slot1", "d": day, "s": sid_b },
+                { "i": "r3", "t": ts + 2000, "l": "codex", "m": "gpt-5", "iv": 300, "o": 75, "w": "slot1", "d": day }
+            ]
+        });
+        let summary = decode(&serde_json::to_vec(&wire)?)?;
+        let filter = Filter {
+            session: Some(sid_a.to_owned()),
+            ..Filter::default()
+        };
+
+        let timed = summary.timed_rows(&filter, "");
+        assert_eq!(timed.len(), 1);
+        assert_eq!(timed[0].record.native_id.as_deref(), Some("r1"));
+        assert_eq!(timed[0].record.tokens.total(), 125);
+
+        let rows = summary.rows(&filter, "");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].record.native_id.as_deref(), Some("r1"));
+        assert_eq!(rows[0].record.tokens.total(), 125);
+
+        let ws_rows = summary.workspace_rows(&filter, "");
+        assert_eq!(ws_rows.len(), 1);
+        assert_eq!(ws_rows[0].record.native_id.as_deref(), Some("r1"));
+        assert_eq!(ws_rows[0].record.workspace_name, "repo");
+        Ok(())
+    }
+
+    #[test]
+    fn uncovered_daily_window_ignores_session_filters() -> Result<()> {
+        let day = "2026-12-25";
+        let wire = json!({
+            "version": 7,
+            "device": "remote-peer",
+            "days": {
+                (day): {
+                    "codex": {
+                        "gpt-5": { "i": 999, "o": 100, "req": 5 }
+                    }
+                }
+            }
+        });
+        let summary = decode(&serde_json::to_vec(&wire)?)?;
+        let from = DateTime::parse_from_rfc3339("2026-12-20T00:00:00Z")?.timestamp_millis();
+        let to = DateTime::parse_from_rfc3339("2026-12-30T00:00:00Z")?.timestamp_millis();
+        let window = Filter {
+            from: Some(from),
+            to: Some(to),
+            ..Filter::default()
+        };
+        assert!(summary.has_uncovered_daily_in_window(&window));
+
+        let session_window = Filter {
+            session: Some("11111111-2222-3333-4444-555555555555".to_owned()),
+            ..window
+        };
+        assert!(!summary.has_uncovered_daily_in_window(&session_window));
         Ok(())
     }
 }

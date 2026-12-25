@@ -266,6 +266,7 @@ pub(super) fn enrich_native_items(
     conn: &Connection,
     items: &mut [&mut SessionListItem],
     has_archived: bool,
+    has_tool_instance: bool,
 ) -> Result<()> {
     let archived_expr = if has_archived { "l.archived" } else { "0" };
     for batch in items.chunks_mut(super::SESSION_BATCH) {
@@ -331,8 +332,9 @@ pub(super) fn enrich_native_items(
                 let parent_tool_raw: Option<String> = row.get(9)?;
                 let parent_agent_id: Option<String> = row.get(10)?;
                 item.parent_tool = parent_tool_raw.map(|raw| {
-                    if let (Some(base), Some(agent_id)) =
-                        (Tool::from_id(&raw), parent_agent_id.as_deref())
+                    if has_tool_instance
+                        && let (Some(base), Some(agent_id)) =
+                            (Tool::from_id(&raw), parent_agent_id.as_deref())
                     {
                         desktop_host::host_agent_tool_key(base, agent_id)
                     } else {
@@ -340,7 +342,15 @@ pub(super) fn enrich_native_items(
                     }
                 });
             }
-            if item.session.relation.session_origin.is_none() {
+            // A native swarm thread keeps its native classification over the link origin.
+            if item.session.relation.session_origin.is_none()
+                && !item
+                    .session
+                    .relation
+                    .thread_source
+                    .as_deref()
+                    .is_some_and(|source| source.eq_ignore_ascii_case("swarm"))
+            {
                 item.session.relation.session_origin = row.get(5)?;
             }
             if item.primary_model.is_none() {
@@ -476,6 +486,7 @@ fn load_parent_ids_with_children(
     } else {
         String::new()
     };
+    let native_parent_guard = super::link_native_parent_guard_sql(table);
     let link_sql = format!(
         "SELECT DISTINCT
             COALESCE((SELECT p.tool FROM session_links p
@@ -494,7 +505,7 @@ fn load_parent_ids_with_children(
             l.acp_session_id
         FROM session_links l
         WHERE l.parent_host_session_id IS NOT NULL
-          AND TRIM(l.parent_host_session_id) != ''{archived_clause}"
+          AND TRIM(l.parent_host_session_id) != ''{archived_clause}{native_parent_guard}"
     );
     let mut lstmt = conn.prepare(&link_sql)?;
     for row in lstmt.query_map([], |r| {
@@ -519,7 +530,7 @@ fn is_host_only_sub_session(parent_session_id: Option<&str>, origin: Option<&str
     }
     matches!(
         origin.map(str::to_ascii_lowercase).as_deref(),
-        Some("subagent" | "guardian" | "fork")
+        Some("subagent" | "swarm" | "guardian" | "fork")
     )
 }
 
@@ -572,7 +583,8 @@ fn host_only_row_to_item(
         .parent_session_id
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        && (acp_session_id == want_parent || parent_session_id.as_deref() != Some(want_parent))
+        && (acp_session_id == want_parent
+            || parent_session_id.as_deref().map(str::trim) != Some(want_parent))
     {
         return Ok(None);
     }

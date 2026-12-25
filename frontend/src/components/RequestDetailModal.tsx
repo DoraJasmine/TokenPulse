@@ -2,6 +2,7 @@ import { Modal } from "./Modal";
 import type { Currency, PricedRequestRecord } from "../types";
 import {
   computeCacheHitRate,
+  computeRequestOverallSpeed,
   computeRequestSpeed,
   fmtFullTime,
   fmtInt,
@@ -77,6 +78,7 @@ export function RequestDetailModal({
   const resolvedDevice = deviceLabel || (isLocalDevice ? "本机" : record.device!);
   const effort = resolveReasoningEffort(record.reasoningEffort, record.model);
   const speed = computeRequestSpeed(record);
+  const overallSpeed = computeRequestOverallSpeed(record);
 
   return (
     <Modal ariaLabel="请求详情" onClose={onClose} widthClassName="max-w-xl" panelClassName="p-5">
@@ -249,8 +251,21 @@ export function RequestDetailModal({
 
           {speed != null ? (
             <>
-              <dt className="text-muted-foreground">输出速度</dt>
-              <dd className="num text-foreground">{fmtSpeed(speed, { decimals: 1 })}</dd>
+              <dt className="leading-tight text-muted-foreground">
+                <div>生成速度</div>
+                <div className="text-[10px] font-normal text-muted-foreground">不含 TTFT</div>
+              </dt>
+              <dd className="num self-center text-foreground">{fmtSpeed(speed, { decimals: 1 })}</dd>
+            </>
+          ) : null}
+
+          {overallSpeed != null ? (
+            <>
+              <dt className="leading-tight text-muted-foreground">
+                <div>整体速度</div>
+                <div className="text-[10px] font-normal text-muted-foreground">含 TTFT</div>
+              </dt>
+              <dd className="num self-center text-foreground">{fmtSpeed(overallSpeed, { decimals: 1 })}</dd>
             </>
           ) : null}
 

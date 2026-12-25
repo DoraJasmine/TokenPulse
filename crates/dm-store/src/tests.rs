@@ -3516,3 +3516,389 @@ fn canonical_model_aliases_merge_across_usage_trends_and_filters_without_collaps
     assert!(perf.iter().all(|p| p.model == "gemini-4-neon"));
     Ok(())
 }
+
+fn make_ag_host_link(
+    host_session_id: &str,
+    acp_session_id: &str,
+    parent_host_session_id: Option<&str>,
+    origin: &str,
+    updated_at: i64,
+) -> crate::desktop_host::HostSessionLink {
+    crate::desktop_host::HostSessionLink {
+        host_instance_id: "h1".into(),
+        host_session_id: host_session_id.into(),
+        agent_id: "antigravity".into(),
+        tool: Tool::Antigravity,
+        acp_session_id: acp_session_id.into(),
+        parent_host_session_id: parent_host_session_id.map(str::to_owned),
+        title: Some(format!("Host {acp_session_id}")),
+        project_path: Some("/ws".into()),
+        origin: Some(origin.into()),
+        model: None,
+        created_at: Some(updated_at),
+        updated_at: Some(updated_at),
+        takeover_linked: false,
+        archived: false,
+    }
+}
+
+fn indexed_with_rel(
+    scope: &[u8],
+    id: &str,
+    updated_at: i64,
+    parent: Option<&str>,
+    origin: Option<&str>,
+    thread_source: Option<&str>,
+) -> dm_core::IndexedSession {
+    let mut session = indexed(scope, id);
+    session.updated_at = Some(updated_at);
+    session.relation = dm_core::SessionRelation {
+        parent_session_id: parent.map(str::to_owned),
+        session_origin: origin.map(str::to_owned),
+        thread_source: thread_source.map(str::to_owned),
+    };
+    session
+}
+
+#[test]
+fn swarm_sessions_sub_only_includes_native_and_link_origins() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(dir.path())?;
+    let pricing = PriceSettings::default();
+    let native_scope = br"C:\Users\demo\.gemini\antigravity";
+
+    writer.sync(
+        Tool::Antigravity,
+        &[],
+        &[],
+        &[
+            indexed_with_rel(
+                native_scope,
+                "swarm-both",
+                4_000,
+                None,
+                Some("swarm"),
+                Some("swarm"),
+            ),
+            indexed_with_rel(
+                native_scope,
+                "swarm-thread-only",
+                3_500,
+                None,
+                None,
+                Some("swarm"),
+            ),
+            // Native `session_origin = swarm` with no thread_source: only `IN (..)` matches.
+            indexed_with_rel(
+                native_scope,
+                "swarm-origin-no-thread",
+                3_400,
+                None,
+                Some("swarm"),
+                None,
+            ),
+            // Native row with no hierarchy signal; only its link `origin = swarm` matches.
+            indexed_with_rel(native_scope, "native-link-swarm", 3_300, None, None, None),
+            indexed_with_rel(native_scope, "plain-root", 3_100, None, None, None),
+        ],
+        &checkpoint(),
+    )?;
+    writer.sync_desktop_host_links(&[
+        make_ag_host_link("hs-host-swarm", "host-only-swarm", None, "swarm", 2_000),
+        make_ag_host_link("hs-native-swarm", "native-link-swarm", None, "swarm", 3_300),
+    ])?;
+
+    let subs = reader.list_sessions(
+        &super::SessionListFilter {
+            hierarchy: Some(super::SessionHierarchyFilter::SubOnly),
+            limit: 50,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    let sub_ids: Vec<&str> = subs
+        .items
+        .iter()
+        .map(|i| i.session.key.id.as_str())
+        .collect();
+    for expected in [
+        "swarm-both",
+        "swarm-thread-only",
+        "swarm-origin-no-thread",
+        "native-link-swarm",
+        "host-only-swarm",
+    ] {
+        assert!(sub_ids.contains(&expected), "missing {expected}");
+    }
+    assert!(!sub_ids.contains(&"plain-root"));
+    Ok(())
+}
+
+#[test]
+fn swarm_sessions_preserve_kettu_and_sandbox_link_parent_tool() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(dir.path())?;
+    let pricing = PriceSettings::default();
+    let native_scope = br"C:\Users\demo\.gemini\antigravity";
+    let kettu_scope = br"C:\Users\demo\.kettu\agents\antigravity~agent\.gemini\antigravity-cli";
+
+    let mut coord = indexed_with_rel(kettu_scope, "kettu-coord", 5_000, None, None, None);
+    coord.title = Some("Sandbox Coordinator".into());
+    let mut kettu_worker = indexed_with_rel(
+        kettu_scope,
+        "kettu-worker",
+        4_500,
+        Some("kettu-coord"),
+        Some("swarm"),
+        Some("swarm"),
+    );
+    kettu_worker.title = Some("sandbox-worker".into());
+    // Native child whose parent exists only as a sandboxed host link.
+    let sbx_child = indexed_with_rel(
+        native_scope,
+        "sbx-linked-child",
+        3_200,
+        Some("sbx-host-parent"),
+        Some("subagent"),
+        None,
+    );
+
+    writer.sync(
+        Tool::Antigravity,
+        &[],
+        &[],
+        &[coord, kettu_worker, sbx_child],
+        &checkpoint(),
+    )?;
+    writer.sync_desktop_host_links(&[
+        make_ag_host_link("hs-sbx-child", "sbx-linked-child", None, "desktop", 3_200),
+        crate::desktop_host::HostSessionLink {
+            agent_id: "antigravity~agent".into(),
+            ..make_ag_host_link("hs-sbx-parent", "sbx-host-parent", None, "desktop", 1_500)
+        },
+    ])?;
+
+    let subs = reader.list_sessions(
+        &super::SessionListFilter {
+            hierarchy: Some(super::SessionHierarchyFilter::SubOnly),
+            limit: 50,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    let find = |id: &str| {
+        subs.items
+            .iter()
+            .find(|i| i.session.key.id == id)
+            .unwrap_or_else(|| panic!("{id} present"))
+    };
+    assert!(subs.items.iter().all(|i| i.session.key.id != "kettu-coord"));
+    assert!(
+        subs.items
+            .iter()
+            .all(|i| i.session.key.id != "sbx-host-parent")
+    );
+
+    let sbx_item = find("sbx-linked-child");
+    assert!(sbx_item.host_linked);
+    assert_eq!(
+        sbx_item.parent_tool.as_deref(),
+        Some("antigravity@kettu:antigravity~agent")
+    );
+    assert_eq!(
+        sbx_item.parent_title.as_deref(),
+        Some("Host sbx-host-parent")
+    );
+
+    let worker_item = find("kettu-worker");
+    assert_eq!(worker_item.tool_key, "antigravity@kettu:antigravity~agent");
+    assert_eq!(
+        worker_item.parent_tool.as_deref(),
+        Some("antigravity@kettu:antigravity~agent")
+    );
+    assert_eq!(
+        worker_item.parent_title.as_deref(),
+        Some("Sandbox Coordinator")
+    );
+    Ok(())
+}
+
+#[test]
+fn host_links_preserve_native_swarm_classification() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(dir.path())?;
+    let pricing = PriceSettings::default();
+    let native_scope = br"C:\Users\demo\.gemini\antigravity";
+
+    writer.sync(
+        Tool::Antigravity,
+        &[],
+        &[],
+        &[
+            indexed_with_rel(
+                native_scope,
+                "swarm-origin-only",
+                4_000,
+                None,
+                Some("swarm"),
+                Some("swarm"),
+            ),
+            indexed_with_rel(
+                native_scope,
+                "swarm-thread-only",
+                3_500,
+                None,
+                None,
+                Some("swarm"),
+            ),
+        ],
+        &checkpoint(),
+    )?;
+    writer.sync_desktop_host_links(&[
+        make_ag_host_link("hs-swarm-1", "swarm-origin-only", None, "desktop", 4_000),
+        make_ag_host_link("hs-swarm-2", "swarm-thread-only", None, "desktop", 3_500),
+    ])?;
+
+    let page = reader.list_sessions(
+        &super::SessionListFilter {
+            limit: 50,
+            ..Default::default()
+        },
+        &pricing,
+    )?;
+    let find = |id: &str| {
+        page.items
+            .iter()
+            .find(|i| i.session.key.id == id)
+            .unwrap_or_else(|| panic!("{id} present"))
+    };
+
+    let origin_item = find("swarm-origin-only");
+    assert!(origin_item.host_linked);
+    assert_eq!(
+        origin_item.session.relation.session_origin.as_deref(),
+        Some("swarm")
+    );
+    assert_eq!(
+        origin_item.session.relation.thread_source.as_deref(),
+        Some("swarm")
+    );
+
+    let thread_item = find("swarm-thread-only");
+    assert!(thread_item.host_linked);
+    assert_eq!(thread_item.session.relation.session_origin, None);
+    assert_eq!(
+        thread_item.session.relation.thread_source.as_deref(),
+        Some("swarm")
+    );
+    Ok(())
+}
+
+#[test]
+fn host_links_native_parent_takes_precedence_over_stale_link_parent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut writer, reader) = Writer::open(dir.path())?;
+    let pricing = PriceSettings::default();
+    let scope = br"C:\Users\demo\.gemini\antigravity";
+    let sess = |id, ts, parent, origin, src| indexed_with_rel(scope, id, ts, parent, origin, src);
+    let link = |hid, id, parent, ts| make_ag_host_link(hid, id, parent, "desktop", ts);
+
+    writer.sync(
+        Tool::Antigravity,
+        &[],
+        &[],
+        &[
+            sess(
+                "native-child-a",
+                3_000,
+                Some("native-parent-a"),
+                Some("subagent"),
+                Some("research"),
+            ),
+            sess("stale-parent-native", 2_900, None, None, None),
+            sess(
+                "native-child-c",
+                2_800,
+                Some("native-parent-c"),
+                Some("subagent"),
+                None,
+            ),
+            sess("linked-parent-ok", 2_700, None, None, None),
+        ],
+        &checkpoint(),
+    )?;
+    writer.sync_desktop_host_links(&[
+        link("hs-stale-parent", "stale-parent-b", None, 1_000),
+        link(
+            "hs-child-a",
+            "native-child-a",
+            Some("hs-stale-parent"),
+            3_000,
+        ),
+        link("hs-stale-native", "stale-parent-native", None, 2_900),
+        link(
+            "hs-child-c",
+            "native-child-c",
+            Some("hs-stale-native"),
+            2_800,
+        ),
+        link("hs-ok-parent", "linked-parent-ok", None, 2_700),
+        link(
+            "hs-ok-child",
+            "host-only-ok-child",
+            Some("hs-ok-parent"),
+            2_600,
+        ),
+    ])?;
+
+    let list_with = |filter: super::SessionListFilter<'_>| reader.list_sessions(&filter, &pricing);
+    let page = list_with(super::SessionListFilter {
+        limit: 50,
+        ..Default::default()
+    })?;
+    let find = |id: &str| {
+        page.items
+            .iter()
+            .find(|i| i.session.key.id == id)
+            .unwrap_or_else(|| panic!("{id} present"))
+    };
+
+    // Counts and `WithSubs` must agree with the parent filter: native parents take precedence.
+    assert!(find("stale-parent-b").host_only);
+    assert_eq!(find("stale-parent-b").subsession_count, 0);
+    assert_eq!(find("stale-parent-native").subsession_count, 0);
+    assert_eq!(find("linked-parent-ok").subsession_count, 1);
+
+    for stale_parent in ["stale-parent-b", "stale-parent-native"] {
+        let children = list_with(super::SessionListFilter {
+            parent_session_id: Some(stale_parent),
+            limit: 50,
+            ..Default::default()
+        })?;
+        assert!(children.items.is_empty(), "{stale_parent} had children");
+    }
+
+    let with_subs = list_with(super::SessionListFilter {
+        hierarchy: Some(super::SessionHierarchyFilter::WithSubs),
+        limit: 50,
+        ..Default::default()
+    })?;
+    let with_subs_ids: Vec<&str> = with_subs
+        .items
+        .iter()
+        .map(|i| i.session.key.id.as_str())
+        .collect();
+    assert!(!with_subs_ids.contains(&"stale-parent-b"));
+    assert!(!with_subs_ids.contains(&"stale-parent-native"));
+    assert!(with_subs_ids.contains(&"linked-parent-ok"));
+    assert_eq!(with_subs.total, with_subs.items.len());
+
+    let native_children = list_with(super::SessionListFilter {
+        parent_session_id: Some("native-parent-a"),
+        limit: 50,
+        ..Default::default()
+    })?;
+    assert_eq!(native_children.items.len(), 1);
+    assert_eq!(native_children.items[0].session.key.id, "native-child-a");
+    Ok(())
+}

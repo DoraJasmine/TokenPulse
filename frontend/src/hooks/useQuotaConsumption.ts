@@ -138,6 +138,7 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
           consumptionCache.delete(oldest);
         }
         params.commitAux(controller.signal, () => {
+          if (controller.signal.aborted || seq !== requestSeq.current) return;
           window.clearTimeout(hint);
           const visible = !document.hidden;
           setState((previous) => ({
@@ -162,16 +163,20 @@ export function useQuotaConsumption(params: QuotaConsumptionParams): {
     };
   }, [queryKey, resolved, params.revision, params.boundary, params.commitAux]);
 
-  const matched = state.boundary === params.boundary && state.key === queryKey;
+  const sameBoundary = state.boundary === params.boundary;
+  const matched = sameBoundary && state.key === queryKey;
   const cached = matched ? undefined : consumptionCache.get(queryKey);
   return {
-    items: matched ? state.items : (cached?.items ?? []),
+    items: matched
+      ? state.items
+      : (cached?.items ?? (sameBoundary ? state.items : [])),
     filteredByTools: matched
       ? state.filteredByTools
-      : (cached?.filteredByTools ?? Boolean(toolsKey)),
+      : (cached?.filteredByTools ??
+        (sameBoundary ? state.filteredByTools : Boolean(toolsKey))),
     hiddenQuotaCards,
     animate: matched ? state.animate : false,
-    updating: matched ? updating : !cached,
+    updating: (matched ? updating : !cached) && !error,
     error,
   };
 }

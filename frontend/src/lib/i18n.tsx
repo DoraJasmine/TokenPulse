@@ -33,7 +33,8 @@ const DICT = {
     rescan_now: "立即重扫",
     rescanning: "扫描中...",
     update_channel_title: "版本更新状态",
-    update_channel_unavailable: "当前版本尚未接入自动更新渠道，请通过 GitHub Releases 手动检查更新。",
+    update_channel_summary:
+      "已接入 GitHub Releases 软件内更新（含 SHA-256 校验），可在「设置」页面检查并一键升级。",
     command_palette: "命令面板",
     command_placeholder: "输入页面、工具或操作命令...",
     command_empty: "未找到匹配的命令",
@@ -80,8 +81,8 @@ const DICT = {
     rescan_now: "Rescan Now",
     rescanning: "Scanning...",
     update_channel_title: "Update Channel",
-    update_channel_unavailable:
-      "Auto-update channel is not configured in this build. Check GitHub Releases manually.",
+    update_channel_summary:
+      "In-app GitHub Releases updater enabled with SHA-256 verification. Check and install updates from Settings.",
     command_palette: "Command Palette",
     command_placeholder: "Jump to page, tool, or action...",
     command_empty: "No matching commands",

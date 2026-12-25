@@ -1,6 +1,6 @@
 # 构建与发布指南
 
-正式发布的验收对象是**同一个提交、同一个版本号、七个安装或分发包以及覆盖这七个包的 `SHA256SUMS.txt`**。发布工作流会在各平台构建完成后分别上传，不是原子发布；能看到 Release 页面或校验清单不代表产物已经齐全。
+正式发布的验收对象是**同一个提交、同一个版本号、七个安装或分发包以及覆盖这七个包的 `SHA256SUMS.txt`**。正常标签推送期间 Release 保持草稿，待预期资产与校验清单全部核对通过后才公开发布；但各平台仍分步上传，且手动补发可仅构建 Linux，发布后仍应独立校验全部资产与摘要。
 
 ## 1. 确定版本和发布提交
 
@@ -17,25 +17,21 @@
 
 ## 2. 发布前检查
 
-[CI](../.github/workflows/ci.yml) 在 `main`、`工作分支` 的推送及拉取请求上运行，矩阵为 Ubuntu、Windows、macOS，使用 Node.js 22 和稳定版 Rust（含 `rustfmt`、`clippy`）。工作区声明 Rust 2024、`rust-version = "1.85"`。**推送版本标签并不会等待 CI 验证通过**，发布前应先确认目标提交的结果。
+[CI](../.github/workflows/ci.yml) 在 `main`、`工作分支` 的推送及拉取请求上运行，矩阵为 Ubuntu 与 Windows，使用 Node.js 22 和稳定版 Rust（含 `rustfmt`、`clippy`）。工作区声明 Rust 2024、`rust-version = "1.85"`。**推送版本标签并不会等待 CI 验证通过**，发布前应先确认目标提交的结果。
 
 ```bash
 npm --prefix frontend ci
 npm --prefix frontend run build
-node --experimental-strip-types --test frontend/src/lib/routing.test.ts
+npm --prefix frontend test
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --locked -p dm-cli
 ```
 
-前端构建先做 `tsc --noEmit`，再由 Vite 生成 `frontend/dist`。[dm-server](../crates/dm-server/src/routes.rs) 从该目录嵌入资源，**无头包也需要前端**。上述命令对应 CI；仓库发布前检查还包括以下两个前端测试文件：
+前端构建先做 `tsc --noEmit`，再由 Vite 生成 `frontend/dist`。[dm-server](../crates/dm-server/src/routes.rs) 从该目录嵌入资源，**无头包也需要前端**。`npm --prefix frontend test` 运行 `frontend/src` 下全部 17 个纯逻辑测试文件。
 
-```bash
-node --experimental-strip-types --test frontend/src/lib/quotaPresentation.test.ts frontend/src/lib/heatmapStats.test.ts
-```
-
-CI 的最后一步是独立编译 CLI，不是制作安装包；macOS 参与检查，但当前发布工作流不上传 macOS 安装包。开发环境配置见[开发指南](./development.md)。
+CI 的最后一步是独立编译 CLI，不是制作安装包；当前不维护 macOS CI 或安装包发布。开发环境配置见[开发指南](./development.md)。
 
 ## 3. 在本地复现打包
 
@@ -53,7 +49,7 @@ npm.cmd --prefix frontend ci
 
 [构建脚本](../scripts/build-setup-windows.ps1) 依次查找 `%LOCALAPPDATA%\tauri\NSIS-3.13`、两个 Program Files 目录下的 NSIS、`PATH` 中的 `makensis`。脚本编译 `dm-desktop` 的 `TokenPulse.exe` 和 `dm-cli` 的 `tokenpulse-cli.exe`，重建 `target/installer-stage/bin/`，加入 `tokenpulse.cmd`、`doramonitor.cmd`，最后向 [installer.nsi](../scripts/installer.nsi) 传入 `/DAPP_VERSION`、暂存路径、输出文件名和图标。
 
-安装器使用当前用户权限，安装前按安装目录处理旧进程。**直接执行静默安装并不等于禁止重启**：`/S` 成功后，若 `TOKENPULSE_UPDATER_RELAUNCH` 不为 `1`，安装器会尝试启动桌面程序；软件内更新脚本设置该变量为 `1`，自行处理重启。
+安装器使用当前用户权限，安装前按安装目录处理旧进程。**直接执行静默安装并不等于禁止重启**：`/S` 成功后，若 `TOKENPULSE_UPDATER_RELAUNCH` 不为 `1`，安装器会尝试启动桌面程序；应用内更新（`updater.rs`）将该变量设为 `0` 由 NSIS `.onInstSuccess` 负责重启，而远程 SSH 升级（`remote_provision.rs`）设为 `1` 以抑制桌面重启。
 
 ### 3.2 Linux x86_64
 
@@ -108,16 +104,17 @@ git tag -a "$TAG" -m "TokenPulse $TAG"
 git push origin "$TAG"
 ```
 
-[release.yml](../.github/workflows/release.yml) 匹配 `v*` 标签推送，使用 `contents: write`。执行关系如下：
+[release.yml](../.github/workflows/release.yml) 匹配 `v*` 标签推送，使用 `contents: write`。各任务均检出目标标签（手动补发时为输入的 `tag`）。执行关系如下：
 
-1. `build-linux-deb` 与 `build-windows-setup` 可并行执行。每个任务都先查询对应 Release，不存在则以 `--generate-notes` 创建，再通过 `gh release upload --clobber` 上传本平台文件。相同文件名会被覆盖，不同文件名的旧资产不会自动删除。
-2. `publish-checksums` 依赖上述两个任务；**任一平台成功**就会尝试执行，不要求两者同时成功。若两个任务都失败或跳过，则不会执行。先同步说明，再生成摘要。
-3. 说明步骤取标签去掉前导 `v` 后的版本，在 `CHANGELOG.md` 中匹配 `## [版本]` 到下一个同类标题之间的正文。找不到章节时保留现有说明；能解析上一个标签时追加版本比较链接。
-4. 清单步骤重新列出 Release **当前全部资产**，按名称排序，跳过 `SHA256SUMS.txt` 自身和没有 `sha256:` 摘要的文件，输出 `摘要  文件名`，再覆盖上传。它复用平台提供的 `digest`，不下载文件重新计算。只有一项可用也能生成清单；没有可用摘要时报 `No release assets with sha256 digests found`。
+1. `prepare-release` 先用 `[workspace.package].version` 校验 `$TAG == "v$VERSION"`，不一致直接失败；随后幂等创建**草稿**（`--draft`）Release，避免 `build-linux-deb` 与 `build-windows-setup` 并行上传时竞态报错，也避免构建期间 `releases/latest` 指向空版本。两个平台任务均通过 `gh release upload --clobber` 上传各自产物；相同文件名会被覆盖，不同文件名的旧资产不会自动删除。
+2. `publish-checksums` 在双平台都成功时执行（或在手动 `workflow_dispatch` 且未勾选 `include_windows` 时于 Linux 打包成功后执行）。先同步说明，再校验资产、生成摘要并发布。
+3. 说明步骤取标签去掉前导 `v` 后的版本，在 `CHANGELOG.md` 中匹配 `## [版本]` 到下一个同类标题之间的正文。找不到对应章节时直接失败退出，防止发布空说明；能解析上一个标签时追加版本比较链接。
+4. 发布步骤再次校验 `$TAG == "v$VERSION"`，然后核对预期资产齐全且均带 `sha256:` 摘要：六个 Linux 包（桌面与无头 DEB、RPM、AppImage、两个压缩包），推送标签或勾选 `include_windows` 时另加 Windows `setup.exe`。任一缺失即失败，Release 保持草稿。校验通过后列出 Release **当前全部资产**，按名称排序，跳过 `SHA256SUMS.txt` 自身和没有 `sha256:` 摘要的文件，输出 `摘要  文件名`，以 `--clobber` 上传 `SHA256SUMS.txt`。它复用平台提供的 `digest`，不下载文件重新计算。
+5. 清单上传成功后执行 `gh release edit "$TAG" --draft=false` 公开发布。
 
 ### 手动补发
 
-`workflow_dispatch` 的 `tag` 是**上传目标**，不是 `actions/checkout` 的 `ref`。默认输入是固定历史标签，不会自动取当前版本。若从新分支运行却填写旧标签，可能把新代码产物和说明写进旧 Release。应让工作流运行引用、输入标签、工作区版本和变更记录一致。例如在已设置 `TAG` 的 Bash 终端：
+`workflow_dispatch` 必须提供 `tag` 输入（无默认值），各任务均以 `ref: ${{ inputs.tag || github.ref }}` 检出该标签，并在 `prepare-release` 与 `publish-checksums` 中校验其与该标签下 `Cargo.toml` 的 `[workspace.package].version` 一致。建议同时通过 `--ref "$TAG"` 指定工作流定义所在标签，确保工作流脚本、标签代码、工作区版本和变更记录一致。例如在已设置 `TAG` 的 Bash 终端：
 
 ```bash
 gh workflow run release.yml --ref "$TAG" -f tag="$TAG" -f include_windows=true

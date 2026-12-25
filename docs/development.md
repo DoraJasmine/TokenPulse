@@ -138,22 +138,18 @@ node --experimental-strip-types --test frontend/src/lib/routing.test.ts
 
 ### 2.2 提交前检查与 CI 的区别
 
-[仓库协作规则](../AGENTS.md) 要求前端构建、三组前端逻辑测试及 Rust 工作空间检查。以下同时包含 CI 的独立 CLI 构建步骤；首次安装或锁文件变化后先运行 `npm --prefix frontend ci`。
+[仓库协作规则](../AGENTS.md) 要求前端构建、全量前端逻辑测试（`npm --prefix frontend test`）及 Rust 工作空间检查。以下同时包含 CI 的独立 CLI 构建步骤；首次安装或锁文件变化后先运行 `npm --prefix frontend ci`。
 
 ```bash
 npm --prefix frontend run build
-node --experimental-strip-types --test frontend/src/lib/routing.test.ts frontend/src/lib/quotaPresentation.test.ts frontend/src/lib/heatmapStats.test.ts
+npm --prefix frontend test
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --locked -p dm-cli
 ```
 
-[ci.yml](../.github/workflows/ci.yml) 在 Ubuntu、Windows 和 macOS 上运行；其 Node 测试步骤当前只指定 `routing.test.ts`，不会自动覆盖全部前端测试。修改其他纯逻辑时运行对应文件；需要覆盖 `lib` 和 `components` 等目录的全部 TypeScript 测试时，可使用：
-
-```bash
-node --experimental-strip-types --test "frontend/src/**/*.test.ts"
-```
+[ci.yml](../.github/workflows/ci.yml) 在 Ubuntu 和 Windows 上同样执行 `npm --prefix frontend test`，覆盖 `frontend/src` 下全部 17 个纯逻辑测试文件。
 
 类型检查和纯逻辑测试不验证 WebView 的导航、键盘交互、隐藏恢复或多视口布局。界面变更另按[前端设计系统](./frontend-design-system.md)走查。打包与发布使用[发布指南](./release.md)，不属于每次页面修改的开发循环。
 

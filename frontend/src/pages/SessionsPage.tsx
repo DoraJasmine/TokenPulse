@@ -32,6 +32,7 @@ import {
   childGroupLabel,
   groupOrphanThreadedEntries,
   isSubSessionRow,
+  originTagClass,
   sessionOriginMeta,
   shortSessionId,
   type SessionDisplayEntry,
@@ -62,6 +63,7 @@ import {
   IconRefresh,
   IconSearch,
   IconSessions,
+  IconSwarm,
   IconTrash,
 } from "../components/Icons";
 
@@ -1139,7 +1141,7 @@ export function SessionsPage({
           type="button"
           aria-label="关闭操作提示"
           onClick={() => setKimiNotice(null)}
-          className="text-muted-foreground hover:text-foreground"
+          className="rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
         >
           <IconClose size={12} />
         </button>
@@ -1215,16 +1217,12 @@ export function SessionsPage({
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-1.5">
                 {origin ? (
-                  <span
-                    className={`tp-tag ${
-                      origin.tone === "amber"
-                        ? "tp-tag-amber"
-                        : origin.tone === "primary"
-                          ? "tp-tag-primary"
-                          : "tp-tag-soft"
-                    }`}
-                  >
-                    <IconGitBranch size={9} />
+                  <span className={`tp-tag ${originTagClass(origin.tone)}`}>
+                    {origin.tone === "swarm" ? (
+                      <IconSwarm size={11} className="shrink-0" />
+                    ) : (
+                      <IconGitBranch size={9} />
+                    )}
                     <span>{origin.label}</span>
                   </span>
                 ) : null}
@@ -1296,7 +1294,12 @@ export function SessionsPage({
                     onClick={() => toggleParent(row, rowKey, expanded)}
                     className="pointer-events-auto relative z-[1] ml-0.5 inline-flex items-center gap-1 rounded-full bg-primary/12 px-2 py-[1px] text-[10.5px] font-medium text-accent-foreground transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
                   >
-                    <IconGitBranch size={10} />
+                    {mergedChildren.length > 0 &&
+                    mergedChildren.every((c) => sessionOriginMeta(c)?.tone === "swarm") ? (
+                      <IconSwarm size={10} className="shrink-0" />
+                    ) : (
+                      <IconGitBranch size={10} />
+                    )}
                     <span>{childGroupLabel(mergedChildren, totalSubCount)}</span>
                     {expanded ? <IconChevronDown size={10} /> : <IconChevronRight size={10} />}
                   </button>
@@ -1395,16 +1398,12 @@ export function SessionsPage({
                         className="absolute inset-0 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45"
                       />
                       <div className="pointer-events-none relative flex min-w-0 items-center gap-2">
-                        <span
-                          className={`tp-tag ${
-                            cOrigin.tone === "amber"
-                              ? "tp-tag-amber"
-                              : cOrigin.tone === "primary"
-                                ? "tp-tag-primary"
-                                : "tp-tag-soft"
-                          }`}
-                        >
-                          <IconGitBranch size={9} />
+                        <span className={`tp-tag ${originTagClass(cOrigin.tone)}`}>
+                          {cOrigin.tone === "swarm" ? (
+                            <IconSwarm size={11} className="shrink-0" />
+                          ) : (
+                            <IconGitBranch size={9} />
+                          )}
                           <span>{cOrigin.label}</span>
                         </span>
                         <div className="min-w-0 flex-1">
@@ -1426,7 +1425,12 @@ export function SessionsPage({
                                 onClick={() => toggleParent(child, cKey, cExpanded)}
                                 className="pointer-events-auto relative z-[1] ml-0.5 inline-flex items-center gap-1 rounded-full bg-primary/12 px-1.5 py-[1px] text-[10px] font-medium text-accent-foreground transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
                               >
-                                <IconGitBranch size={9} />
+                                {cMergedKids.length > 0 &&
+                                cMergedKids.every((k) => sessionOriginMeta(k)?.tone === "swarm") ? (
+                                  <IconSwarm size={10} className="shrink-0" />
+                                ) : (
+                                  <IconGitBranch size={9} />
+                                )}
                                 <span>{childGroupLabel(cMergedKids, cTotalSubs)}</span>
                                 {cExpanded ? <IconChevronDown size={9} /> : <IconChevronRight size={9} />}
                               </button>
@@ -1483,16 +1487,12 @@ export function SessionsPage({
                                 className="tp-subsession-row focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
                               >
                                 <div className="flex min-w-0 items-center gap-2">
-                                  <span
-                                    className={`tp-tag ${
-                                      gOrigin.tone === "amber"
-                                        ? "tp-tag-amber"
-                                        : gOrigin.tone === "primary"
-                                          ? "tp-tag-primary"
-                                          : "tp-tag-soft"
-                                    }`}
-                                  >
-                                    <IconGitBranch size={9} />
+                                  <span className={`tp-tag ${originTagClass(gOrigin.tone)}`}>
+                                    {gOrigin.tone === "swarm" ? (
+                                      <IconSwarm size={11} className="shrink-0" />
+                                    ) : (
+                                      <IconGitBranch size={9} />
+                                    )}
                                     <span>{gOrigin.label}</span>
                                   </span>
                                   <div className="min-w-0 flex-1">
@@ -1713,7 +1713,7 @@ export function SessionsPage({
                   setSearchInput("");
                   setDebouncedSearch("");
                 }}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
               >
                 <IconClose size={12} />
               </button>
@@ -1819,7 +1819,7 @@ export function SessionsPage({
                       type="button"
                       aria-expanded={open}
                       onClick={() => toggleGroup(group.key, idx)}
-                      className="flex w-full flex-wrap items-center justify-between gap-2 border-b border-border/50 px-[18px] py-3 text-left transition-colors hover:bg-foreground/[0.025]"
+                      className="flex w-full flex-wrap items-center justify-between gap-2 border-b border-border/50 px-[18px] py-3 text-left transition-colors hover:bg-foreground/[0.025] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         {open ? (
@@ -1868,6 +1868,9 @@ export function SessionsPage({
                           }
                           const parentShort = shortSessionId(display.parentSessionId);
                           const parentName = display.parentTitle || parentShort;
+                          const orphanAllSwarm =
+                            display.entries.length > 0 &&
+                            display.entries.every((e) => sessionOriginMeta(e.row)?.tone === "swarm");
                           return (
                             <div
                               key={`orphan:${display.key}`}
@@ -1884,11 +1887,18 @@ export function SessionsPage({
                                       {parentShort}
                                     </span>
                                   ) : null}
-                                  <span className="tp-tag tp-tag-soft num">
-                                    {childGroupLabel(
-                                      display.entries.map((e) => e.row),
-                                      display.entries.length,
-                                    )}
+                                  <span
+                                    className={`tp-tag ${
+                                      orphanAllSwarm ? originTagClass("swarm") : "tp-tag-soft"
+                                    } num`}
+                                  >
+                                    {orphanAllSwarm ? <IconSwarm size={11} className="shrink-0" /> : null}
+                                    <span>
+                                      {childGroupLabel(
+                                        display.entries.map((e) => e.row),
+                                        display.entries.length,
+                                      )}
+                                    </span>
                                   </span>
                                 </span>
                                 <button
@@ -1956,6 +1966,9 @@ export function SessionsPage({
                     }
                     const parentShort = shortSessionId(display.parentSessionId);
                     const parentName = display.parentTitle || parentShort;
+                    const orphanAllSwarm =
+                      display.entries.length > 0 &&
+                      display.entries.every((e) => sessionOriginMeta(e.row)?.tone === "swarm");
                     return (
                       <div
                         key={`orphan:${display.key}`}
@@ -1972,11 +1985,18 @@ export function SessionsPage({
                                 {parentShort}
                               </span>
                             ) : null}
-                            <span className="tp-tag tp-tag-soft num">
-                              {childGroupLabel(
-                                display.entries.map((e) => e.row),
-                                display.entries.length,
-                              )}
+                            <span
+                              className={`tp-tag ${
+                                orphanAllSwarm ? originTagClass("swarm") : "tp-tag-soft"
+                              } num`}
+                            >
+                              {orphanAllSwarm ? <IconSwarm size={11} className="shrink-0" /> : null}
+                              <span>
+                                {childGroupLabel(
+                                  display.entries.map((e) => e.row),
+                                  display.entries.length,
+                                )}
+                              </span>
                             </span>
                           </span>
                           <button
@@ -2048,7 +2068,7 @@ export function SessionsPage({
             <aside
               ref={previewRef}
               aria-label="会话速览面板"
-              className="tp-well flex min-w-0 flex-col gap-3 px-5 py-[18px] xl:sticky top-14 [.shell-sidebar_&]:top-0 xl:max-h-[calc(100dvh-208px)]"
+              className="tp-well flex min-w-0 flex-col gap-3 px-5 py-[18px] xl:sticky top-14 [.shell-sidebar_&]:top-0 xl:max-h-[calc(100dvh-208px)] xl:[.shell-sidebar_&]:max-h-[calc(100dvh-68px)]"
             >
               {/* Header */}
               <div className="flex items-center justify-between gap-2 border-b border-border/45 pb-2.5">
@@ -2056,16 +2076,12 @@ export function SessionsPage({
                   <ProviderMark tool={selectedSession.tool} label={selectedSession.toolLabel} size={15} />
                   <span className="truncate text-xs">{selectedSession.toolLabel}</span>
                   {selectedOrigin ? (
-                    <span
-                      className={`tp-tag ${
-                        selectedOrigin.tone === "amber"
-                          ? "tp-tag-amber"
-                          : selectedOrigin.tone === "primary"
-                            ? "tp-tag-primary"
-                            : "tp-tag-soft"
-                      }`}
-                    >
-                      <IconGitBranch size={9} />
+                    <span className={`tp-tag ${originTagClass(selectedOrigin.tone)}`}>
+                      {selectedOrigin.tone === "swarm" ? (
+                        <IconSwarm size={11} className="shrink-0" />
+                      ) : (
+                        <IconGitBranch size={9} />
+                      )}
                       <span>{selectedOrigin.label}</span>
                     </span>
                   ) : null}
@@ -2263,16 +2279,11 @@ export function SessionsPage({
                                 className="flex w-full items-center justify-between gap-2 rounded-lg bg-foreground/[0.03] px-2.5 py-1.5 text-left text-[11.5px] transition-colors hover:bg-foreground/[0.065] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                               >
                                 <div className="flex min-w-0 items-center gap-1.5">
-                                  <span
-                                    className={`tp-tag ${
-                                      cOrigin.tone === "amber"
-                                        ? "tp-tag-amber"
-                                        : cOrigin.tone === "primary"
-                                          ? "tp-tag-primary"
-                                          : "tp-tag-soft"
-                                    }`}
-                                  >
-                                    {cOrigin.label}
+                                  <span className={`tp-tag ${originTagClass(cOrigin.tone)}`}>
+                                    {cOrigin.tone === "swarm" ? (
+                                      <IconSwarm size={11} className="shrink-0" />
+                                    ) : null}
+                                    <span>{cOrigin.label}</span>
                                   </span>
                                   <span className="truncate font-medium text-foreground">
                                     {child.title || child.threadSource || shortSessionId(child.sessionId)}
@@ -2388,7 +2399,7 @@ export function SessionsPage({
                         sessionScope: selectedSession.sessionScope,
                       })
                     }
-                    className="text-[11px] font-medium text-primary hover:underline"
+                    className="rounded text-[11px] font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   >
                     查看精确请求日志 →
                   </button>

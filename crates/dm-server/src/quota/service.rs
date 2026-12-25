@@ -285,22 +285,54 @@ impl QuotaService {
         }
     }
 
+    async fn refresh_antigravity_only(&self) -> Vec<ProviderQuota> {
+        let snap = self.usage.snapshot();
+        let app = AppSettings::load_from_dir(&snap.data_dir).unwrap_or_default();
+        let antigravity_roots: Vec<PathBuf> = snap
+            .source_roots
+            .get(&Tool::Antigravity)
+            .into_iter()
+            .flatten()
+            .map(PathBuf::from)
+            .collect();
+        let refreshed = antigravity::fetch_all(
+            &snap.data_dir,
+            antigravity_roots,
+            app.enable_agy_cli_quota,
+            false,
+        )
+        .await;
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        replace_antigravity_in_place(&mut cache.providers, refreshed);
+        cache.providers.clone()
+    }
+
     pub async fn current_providers(self: &Arc<Self>, force: bool) -> Vec<ProviderQuota> {
         let _gate = self.fetch_gate.lock().await;
         if !force {
-            let cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if cache
-                .fetched_at
-                .is_some_and(|t| t.elapsed() < FETCH_CACHE_TTL)
-                && !cache
-                    .providers
-                    .iter()
-                    .any(|p| p.source.as_deref() == Some("agy-cli"))
-            {
-                return cache.providers.clone();
+            let (cached_providers, cache_fresh, has_agy_cli) = {
+                let cache = self
+                    .cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let fresh = cache
+                    .fetched_at
+                    .is_some_and(|t| t.elapsed() < FETCH_CACHE_TTL);
+                let has_cli = fresh
+                    && cache
+                        .providers
+                        .iter()
+                        .any(|p| p.source.as_deref() == Some("agy-cli"));
+                (cache.providers.clone(), fresh, has_cli)
+            };
+            if cache_fresh && !has_agy_cli {
+                return cached_providers;
+            }
+            if has_agy_cli {
+                return self.refresh_antigravity_only().await;
             }
         }
 
@@ -384,5 +416,89 @@ impl QuotaService {
             Err(_) => self.note_sample_result(Err(anyhow::anyhow!("quota sampler task failed"))),
         }
         providers
+    }
+}
+
+/// Swap the cached Antigravity cards for freshly fetched ones at the slot the first old card
+/// occupied, so the fast Antigravity-only refresh never reorders the quota page.
+fn replace_antigravity_in_place(providers: &mut Vec<ProviderQuota>, refreshed: Vec<ProviderQuota>) {
+    let insert_at = providers.iter().position(|p| p.provider == "antigravity");
+    providers.retain(|p| p.provider != "antigravity");
+    match insert_at {
+        Some(idx) => {
+            providers.splice(idx..idx, refreshed);
+        }
+        None => providers.extend(refreshed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(provider: &str, account_key: &str) -> ProviderQuota {
+        ProviderQuota {
+            provider: provider.to_owned(),
+            tool: provider.to_owned(),
+            label: provider.to_owned(),
+            available: true,
+            reason: None,
+            source: None,
+            plan_type: None,
+            credits_balance: None,
+            reset_credits: None,
+            account_key: account_key.to_owned(),
+            fetched_at: None,
+            windows: Vec::new(),
+            balances: None,
+            device: "local".to_owned(),
+            device_label: "local".to_owned(),
+            account_state: None,
+            transport_source: None,
+            freshness: None,
+            last_error: None,
+        }
+    }
+
+    fn keys(providers: &[ProviderQuota]) -> Vec<&str> {
+        providers.iter().map(|p| p.account_key.as_str()).collect()
+    }
+
+    #[test]
+    fn antigravity_refresh_keeps_card_position() {
+        let mut providers = vec![
+            card("codex", "codex:a"),
+            card("antigravity", "antigravity:old1"),
+            card("claude", "claude:a"),
+            card("antigravity", "antigravity:old2"),
+            card("kimi", "kimi:a"),
+        ];
+        replace_antigravity_in_place(
+            &mut providers,
+            vec![
+                card("antigravity", "antigravity:new1"),
+                card("antigravity", "antigravity:new2"),
+            ],
+        );
+        assert_eq!(
+            keys(&providers),
+            [
+                "codex:a",
+                "antigravity:new1",
+                "antigravity:new2",
+                "claude:a",
+                "kimi:a"
+            ]
+        );
+    }
+
+    #[test]
+    fn antigravity_refresh_appends_when_no_previous_cards() {
+        let mut providers = vec![card("codex", "codex:a")];
+        replace_antigravity_in_place(&mut providers, vec![card("antigravity", "antigravity:x")]);
+        assert_eq!(keys(&providers), ["codex:a", "antigravity:x"]);
+
+        replace_antigravity_in_place(&mut providers, Vec::new());
+        assert_eq!(keys(&providers), ["codex:a"]);
     }
 }

@@ -233,6 +233,7 @@ export function SyncSettingsPanel({
     if (busy) return;
     const controller = new AbortController();
     let timer: number | undefined;
+    let needsReloadOnVisible = false;
     async function loadSyncStatus() {
       try {
         const result = await fetchJson<SyncStatus>("/api/sync", { signal: controller.signal });
@@ -248,11 +249,37 @@ export function SyncSettingsPanel({
         if (previous !== null && previous !== signature) onChangedRef.current();
         window.clearTimeout(timer);
         if (result.running) {
-          timer = window.setTimeout(() => void loadSyncStatus(), 15_000);
+          if (document.hidden) {
+            needsReloadOnVisible = true;
+          } else {
+            needsReloadOnVisible = false;
+            timer = window.setTimeout(() => {
+              if (document.hidden) {
+                needsReloadOnVisible = true;
+              } else {
+                void loadSyncStatus();
+              }
+            }, 15_000);
+          }
+        } else {
+          needsReloadOnVisible = false;
         }
       } catch (error) {
         if (!controller.signal.aborted) {
           setLoadError(error instanceof Error ? formatError(error.message) : "未知错误");
+          // A transient failure must not stop polling for good: retry on the next visible tick.
+          window.clearTimeout(timer);
+          if (document.hidden) {
+            needsReloadOnVisible = true;
+          } else {
+            timer = window.setTimeout(() => {
+              if (document.hidden) {
+                needsReloadOnVisible = true;
+              } else {
+                void loadSyncStatus();
+              }
+            }, 15_000);
+          }
         }
       }
     }
@@ -281,14 +308,23 @@ export function SyncSettingsPanel({
     const onWake = () => {
       void loadSyncStatus();
     };
+    const onVisibilityChange = () => {
+      if (!document.hidden && needsReloadOnVisible) {
+        needsReloadOnVisible = false;
+        window.clearTimeout(timer);
+        void loadSyncStatus();
+      }
+    };
     void loadSyncStatus();
     window.addEventListener("dm:sse", onSse);
     window.addEventListener(WAKE_EVENT, onWake);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
       window.removeEventListener("dm:sse", onSse);
       window.removeEventListener(WAKE_EVENT, onWake);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [busy]);
 
@@ -322,6 +358,7 @@ export function SyncSettingsPanel({
       setSshKeyMsg({ kind: "error", text: "请输入一次 SSH 登录密码（仅用于写入公钥，绝不保存）。" });
       return;
     }
+    const submittedPassword = sshKeyPassword;
     clearSecrets();
     setSshKeyBusy(true);
     try {
@@ -337,7 +374,7 @@ export function SyncSettingsPanel({
           host,
           port,
           user: draft.ssh.user.trim(),
-          password: sshKeyPassword,
+          password: submittedPassword,
           identityFile: draft.ssh.identityFile.trim(),
         }),
       });

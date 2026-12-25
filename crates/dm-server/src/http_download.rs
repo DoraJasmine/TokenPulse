@@ -327,6 +327,47 @@ pub(crate) async fn resolve_latest_tag_via_redirect(
     Err(last_err.unwrap_or_else(|| anyhow!("无法获取最新 Release 版本标签")))
 }
 
+/// Strip ANSI CSI and OSC escape sequences so raw terminal control codes never leak into UI errors.
+pub(crate) fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                // CSI sequence: ESC [ ... <final byte in '@'..'~'>
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // OSC sequence: ESC ] ... (BEL | ST)
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    // Drop isolated ESC or 2-byte escape sequence prefix.
+                    let _ = chars.next();
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 async fn resolve_latest_tag_via_curl(
     url: &str,
     user_agent: &str,
@@ -363,7 +404,7 @@ async fn resolve_latest_tag_via_curl(
     if !out.status.success() {
         bail!(
             "curl 解析重定向失败：{}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            strip_ansi(String::from_utf8_lossy(&out.stderr).trim())
         );
     }
     let loc = String::from_utf8_lossy(&out.stdout);
@@ -537,6 +578,7 @@ async fn download_via_system_curl(
 ) -> Result<DownloadSummary> {
     let proxy = detect_system_curl_proxy();
     let mut cmd = tokio::process::Command::new(resolve_curl_exe());
+    let max_filesize = max_bytes.to_string();
     cmd.args([
         "-fSL",
         "--retry",
@@ -551,6 +593,8 @@ async fn download_via_system_curl(
         "25",
         "--max-time",
         "240",
+        "--max-filesize",
+        &max_filesize,
         "-C",
         "-",
         "-A",
@@ -570,7 +614,7 @@ async fn download_via_system_curl(
 
     let out = cmd.output().await.context("调用系统 curl 下载失败")?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        let stderr = strip_ansi(String::from_utf8_lossy(&out.stderr).trim());
         bail!(
             "系统 curl 下载失败：{}",
             stderr.lines().last().unwrap_or("网络异常")
@@ -888,6 +932,12 @@ mod tests {
         let digest = sha256_file(&file).expect("hash");
         assert_eq!(digest.len(), 64);
         assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn strips_csi_and_osc_ansi_escape_sequences() {
+        let raw = "\x1b[31merror\x1b[0m: \x1b]8;;https://example.com\x07link\x1b]8;;\x1b\\ 失败\x1b]0;title\x07!";
+        assert_eq!(strip_ansi(raw), "error: link 失败!");
     }
 
     #[tokio::test]

@@ -274,7 +274,7 @@ export function DesktopShell({
               onClick={onGoBack}
               aria-label={lang === "en" ? "Back" : "后退"}
               title={lang === "en" ? "Back (Alt+←)" : "后退 (Alt+←)"}
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
+              className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-30"
             >
               <IconChevronLeft size={13} />
             </button>
@@ -284,7 +284,7 @@ export function DesktopShell({
               onClick={onGoForward}
               aria-label={lang === "en" ? "Forward" : "前进"}
               title={lang === "en" ? "Forward (Alt+→)" : "前进 (Alt+→)"}
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
+              className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-30"
             >
               <IconChevronRight size={13} />
             </button>
@@ -618,7 +618,7 @@ export function DesktopShell({
           id="main-content"
           tabIndex={-1}
           className={`min-w-0 flex-1 select-text focus:outline-none ${
-            fullHeight ? "flex flex-col overflow-hidden" : "overflow-y-auto"
+            fullHeight ? "flex flex-col overflow-hidden" : "overflow-y-auto [scrollbar-gutter:stable]"
           }`}
         >
           {fullHeight ? (
@@ -728,7 +728,7 @@ export function DesktopShell({
             type="button"
             onClick={onToggleCurrency}
             title={lang === "en" ? "Switch currency" : "切换币种"}
-            className="h-[20px] rounded px-1.5 font-mono text-[10px] font-medium hover:bg-secondary hover:text-foreground"
+            className="h-[20px] rounded px-1.5 font-mono text-[10px] font-medium hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             {currency}
           </button>
@@ -736,7 +736,7 @@ export function DesktopShell({
             type="button"
             onClick={toggleLang}
             title={lang === "en" ? "Switch language" : "切换语言"}
-            className="h-[20px] rounded px-1.5 text-[10px] font-medium hover:bg-secondary hover:text-foreground"
+            className="h-[20px] rounded px-1.5 text-[10px] font-medium hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             {lang === "zh-CN" ? "中" : "EN"}
           </button>
@@ -745,7 +745,7 @@ export function DesktopShell({
             onClick={onCycleTheme}
             aria-label={t("cycle_theme")}
             title={t("cycle_theme")}
-            className="inline-flex h-[20px] items-center gap-1 rounded px-1.5 text-[10px] hover:bg-secondary hover:text-foreground"
+            className="inline-flex h-[20px] items-center gap-1 rounded px-1.5 text-[10px] hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             {theme === "dark" ? (
               <IconMoon size={11} />
@@ -761,7 +761,7 @@ export function DesktopShell({
               type="button"
               onClick={onOpenUpdate}
               title={`发现新版本 v${updateVersion}，点击一键更新`}
-              className="ml-1 inline-flex h-[20px] items-center gap-1 rounded bg-primary/15 px-1.5 font-mono text-[10px] font-semibold text-primary hover:bg-primary/25"
+              className="ml-1 inline-flex h-[20px] items-center gap-1 rounded bg-primary/15 px-1.5 font-mono text-[10px] font-semibold text-primary hover:bg-primary/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
               <span className="num">↑ 新版本 v{updateVersion}</span>
             </button>

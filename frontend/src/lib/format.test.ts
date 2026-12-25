@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computeRequestSpeed, fmtBalance, isUnpriced, unpricedNote } from "./format.ts";
+import {
+  computeRequestOverallSpeed,
+  computeRequestSpeed,
+  fmtBalance,
+  isUnpriced,
+  unpricedNote,
+} from "./format.ts";
 
 test("fmtBalance shows an amount in its own currency", () => {
   assert.equal(fmtBalance("CNY", 4.08), "¥4.08");
@@ -38,4 +44,15 @@ test("computeRequestSpeed filters short replies, micro-bursts, and >1000 tok/s o
     null,
   );
   assert.equal(computeRequestSpeed({ output: 2500, durationMs: 1000 }), null);
+});
+
+test("computeRequestOverallSpeed computes end-to-end speed including TTFT and enforces the same bounds", () => {
+  assert.equal(Math.round((computeRequestOverallSpeed({ output: 475, latencyMs: 8796 }) ?? 0) * 10), 540);
+  assert.equal(Math.round((computeRequestOverallSpeed({ output: 255, latencyMs: 8328 }) ?? 0) * 10), 306);
+  assert.equal(computeRequestOverallSpeed({ output: 99, latencyMs: 2000 }), null);
+  assert.equal(computeRequestOverallSpeed({ output: 200, latencyMs: 200 }), null);
+  assert.equal(computeRequestOverallSpeed({ output: 200, latencyMs: null }), null);
+  assert.equal(computeRequestOverallSpeed({ output: 200, latencyMs: 0 }), null);
+  assert.equal(computeRequestOverallSpeed({ output: 200, latencyMs: Number.NaN }), null);
+  assert.equal(computeRequestOverallSpeed({ output: 2500, latencyMs: 1000 }), null);
 });

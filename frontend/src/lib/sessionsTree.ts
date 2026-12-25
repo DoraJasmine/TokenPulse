@@ -2,8 +2,19 @@ import type { SessionListItem } from "../types.ts";
 
 export interface OriginMeta {
   label: string;
-  tone: "primary" | "amber" | "soft";
+  tone: "primary" | "amber" | "soft" | "swarm";
   isSub: boolean;
+}
+
+const ORIGIN_TAG_CLASS: Record<OriginMeta["tone"], string> = {
+  swarm: "tp-tag-swarm",
+  primary: "tp-tag-primary",
+  amber: "tp-tag-amber",
+  soft: "tp-tag-soft",
+};
+
+export function originTagClass(tone: OriginMeta["tone"]): string {
+  return ORIGIN_TAG_CLASS[tone];
 }
 
 export interface ThreadedSessionEntry {
@@ -41,8 +52,8 @@ export function sessionOriginMeta(
   if (src.includes("guardian") || org === "guardian") {
     return { label: "复核子线程", tone: "amber", isSub: true };
   }
-  if (src === "swarm" || src.includes("swarm")) {
-    return { label: "Swarm", tone: "primary", isSub: true };
+  if (org === "swarm" || src.includes("swarm")) {
+    return { label: "Swarm", tone: "swarm", isSub: true };
   }
   if (org === "subagent" || src.includes("subagent") || src.includes("thread_spawn")) {
     return { label: "子代理", tone: "primary", isSub: true };
@@ -204,7 +215,7 @@ export function groupOrphanThreadedEntries(
   const groupKeyOf = (row: SessionListItem): string | null => {
     const pid = row.parentSessionId?.trim();
     if (!pid || pid === row.sessionId) return null;
-    return `${row.peerDevice ?? "local"}:${row.parentTool ?? row.tool}:${pid}`;
+    return `${row.peerDevice ?? "local"}:${baseToolKey(row.parentTool ?? row.tool)}:${pid}`;
   };
   for (const entry of entries) {
     const key = groupKeyOf(entry.row);
@@ -214,8 +225,9 @@ export function groupOrphanThreadedEntries(
   const out: SessionDisplayEntry[] = [];
   const emitted = new Map<string, OrphanParentGroup>();
   for (const entry of entries) {
+    const pid = entry.row.parentSessionId?.trim();
     const key = groupKeyOf(entry.row);
-    if (key && (counts.get(key) ?? 0) >= 2) {
+    if (key && pid && (counts.get(key) ?? 0) >= 2) {
       const existing = emitted.get(key);
       if (existing) {
         existing.entries.push(entry);
@@ -226,7 +238,7 @@ export function groupOrphanThreadedEntries(
         const group: OrphanParentGroup = {
           kind: "orphan-group",
           key,
-          parentSessionId: entry.row.parentSessionId!.trim(),
+          parentSessionId: pid,
           parentTool: entry.row.parentTool || entry.row.tool,
           parentTitle: entry.row.parentTitle ?? null,
           peerDevice: entry.row.peerDevice || undefined,

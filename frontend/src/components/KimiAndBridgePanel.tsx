@@ -51,6 +51,9 @@ const INTERVAL_OPTIONS = [
 
 export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
   const [bridge, setBridge] = useState<BridgeStatus | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -71,11 +74,19 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
     run: () => Promise<void>;
   } | null>(null);
 
-  const loadBridge = useCallback((signal?: AbortSignal) => {
-    fetchJson<BridgeStatus>("/api/ccswitch/status", { signal })
+  const loadBridge = useCallback(() => {
+    setReloadSeq((seq) => seq + 1);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoadingStatus(true);
+    fetchJson<BridgeStatus>("/api/ccswitch/status", { signal: controller.signal })
       .then((st) => {
-        if (signal?.aborted) return;
+        if (controller.signal.aborted) return;
         setBridge(st);
+        setLoadError(null);
+        setLoadingStatus(false);
         if (st.settings) {
           setBridgeEnabled(st.settings.enabled);
           setBridgeDbPath(st.settings.dbPath);
@@ -85,14 +96,13 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
           setAllowCoexist(st.settings.allowCoexist);
         }
       })
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    loadBridge(controller.signal);
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setLoadError(err instanceof Error && err.message ? err.message : "加载桥接状态失败");
+        setLoadingStatus(false);
+      });
     return () => controller.abort();
-  }, [loadBridge]);
+  }, [reloadSeq]);
 
 
   const handleSaveBridgeSettings = async () => {
@@ -256,6 +266,18 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
         </div>
       ) : null}
 
+      {loadError ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
+        >
+          <span>加载 CC Switch 桥接状态失败：{loadError}</span>
+          <Button variant="surface" size="sm" disabled={loadingStatus} onClick={loadBridge}>
+            重试
+          </Button>
+        </div>
+      ) : null}
+
       {/* Status Overview Card */}
       <section className="tp-well space-y-4 p-4 text-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -264,17 +286,33 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
               <h2 className="t-set-group">数据库与同步状态</h2>
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                  bridge?.dbExists
-                    ? "bg-success/15 text-success"
-                    : "bg-secondary text-muted-foreground"
+                  loadError
+                    ? "bg-destructive/15 text-destructive"
+                    : loadingStatus && !bridge
+                      ? "bg-secondary text-muted-foreground"
+                      : bridge?.dbExists
+                        ? "bg-success/15 text-success"
+                        : "bg-secondary text-muted-foreground"
                 }`}
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    bridge?.dbExists ? "bg-success" : "bg-muted-foreground/60"
+                    loadError
+                      ? "bg-destructive"
+                      : loadingStatus && !bridge
+                        ? "bg-muted-foreground/60"
+                        : bridge?.dbExists
+                          ? "bg-success"
+                          : "bg-muted-foreground/60"
                   }`}
                 />
-                {bridge?.dbExists ? "已检测到 cc-switch.db" : "未检测到 cc-switch.db"}
+                {loadError
+                  ? "状态加载失败"
+                  : loadingStatus && !bridge
+                    ? "正在检测 cc-switch.db…"
+                    : bridge?.dbExists
+                      ? "已检测到 cc-switch.db"
+                      : "未检测到 cc-switch.db"}
               </span>
               {bridgeEnabled ? (
                 <span className="rounded-full bg-primary/12 px-2 py-0.5 text-[11px] font-medium text-primary">
@@ -290,11 +328,11 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
             <Button
               variant="surface"
               size="lg"
-              disabled={busy}
-              onClick={() => loadBridge()}
+              disabled={busy || loadingStatus}
+              onClick={loadBridge}
               title="刷新桥接状态"
             >
-              <IconRefresh size={13} className={syncing ? "icon-spin" : ""} />
+              <IconRefresh size={13} className={syncing || loadingStatus ? "icon-spin" : ""} />
               <span>刷新状态</span>
             </Button>
             <Button

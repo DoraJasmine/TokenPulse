@@ -358,14 +358,10 @@ impl LocalUsage {
         let (ui, visibility) = self.query_settings();
         let allowed_sql_devices = visibility.visible_sql_devices();
         let sql_filter = build_sql_filter(&filter, &selection, &ui, allowed_sql_devices.as_deref());
-        let peers = if filter.session.is_some() {
-            None
-        } else {
-            selection
-                .peer_arg()
-                .and_then(|arg| self.peer_view(Some(&arg), &visibility, &ui))
-                .filter(PeerView::has_selection)
-        };
+        let peers = selection
+            .peer_arg()
+            .and_then(|arg| self.peer_view(Some(&arg), &visibility, &ui))
+            .filter(PeerView::has_selection);
         let subday = resolve_subday_window(params, &filter, now);
         let include_hourly = matches!(params.range.as_deref(), Some("24h" | "today"))
             && params.start.is_none()
@@ -1317,8 +1313,11 @@ fn summary_payload(
         .map(|(model, totals)| {
             let mut value = ranked("model", model, totals);
             if let Some((display, via)) = result.model_meta.get(model) {
-                value["modelDisplay"] =
-                    json!(pricing.display_alias(model).unwrap_or(display.as_str()));
+                value["modelDisplay"] = json!(
+                    pricing
+                        .display_alias_for(display.as_str(), model)
+                        .unwrap_or(display.as_str())
+                );
                 value["tools"] = json!(via.iter().collect::<Vec<_>>());
             }
             value
@@ -1553,7 +1552,9 @@ fn build_daily_model_series(
                 .model_meta
                 .get(&model)
                 .map_or(model.as_str(), |(d, _)| d.as_str());
-            let label = pricing.display_alias(&model).unwrap_or(display);
+            let label = pricing
+                .display_alias_for(display, &model)
+                .unwrap_or(display);
             json!({
                 "key": model,
                 "label": label,
@@ -1587,6 +1588,28 @@ fn local_day_start_ms(day: NaiveDate) -> Option<i64> {
         .map(|dt| dt.timestamp_millis())
 }
 
+fn rolling_24h_bounds(from_ms: Option<i64>, now: DateTime<Local>) -> (i64, i64) {
+    let now_ms = now.timestamp_millis();
+    let current_hour_ms = now
+        .with_minute(0)
+        .and_then(|dt| dt.with_second(0))
+        .and_then(|dt| dt.with_nanosecond(0))
+        .map_or(now_ms, |dt| dt.timestamp_millis());
+    let from = from_ms.unwrap_or(now_ms - DAY_MS);
+    let start_ms = Local
+        .timestamp_millis_opt(from)
+        .earliest()
+        .and_then(|dt| dt.with_minute(0)?.with_second(0)?.with_nanosecond(0))
+        .map_or(current_hour_ms - 24 * HOUR_MS, |dt| dt.timestamp_millis());
+    let end_ms = if now_ms > current_hour_ms {
+        current_hour_ms + HOUR_MS
+    } else {
+        current_hour_ms
+    }
+    .max(start_ms + HOUR_MS);
+    (start_ms, end_ms)
+}
+
 fn resolve_subday_window(
     params: &UsageQuery,
     filter: &Filter,
@@ -1615,7 +1638,7 @@ fn resolve_subday_window(
         }
     }
 
-    // Explicit `24h` rolling preset -> 24 one-hour buckets ending at current hour.
+    // Explicit `24h` rolling preset -> cover the full [from, to) span including the leading partial hour.
     if params.range.as_deref() == Some("24h")
         && params.day.is_none()
         && params.start.is_none()
@@ -1623,9 +1646,10 @@ fn resolve_subday_window(
         && params.from.is_none()
         && params.to.is_none()
     {
+        let (start_ms, end_ms) = rolling_24h_bounds(filter.from, now);
         return Some(SubdayWindow {
-            start_ms: current_hour_ms - 23 * HOUR_MS,
-            end_ms: current_hour_ms + HOUR_MS,
+            start_ms,
+            end_ms,
             bucket_ms: HOUR_MS,
             granularity: "1h",
             begun_hours: None,
@@ -1808,7 +1832,7 @@ fn build_subday_trend(
         .into_iter()
         .map(|(model, (display, values, values_cost, perf, _))| {
             let (values_speed, values_ttft, values_cache) = perf_series_arrays(&perf);
-            let label = pricing.display_alias(model).unwrap_or(display);
+            let label = pricing.display_alias_for(display, model).unwrap_or(display);
             json!({
                 "key": model,
                 "label": label,
@@ -1848,26 +1872,38 @@ fn build_hourly_tool_series(
     rolling: bool,
     kettu_labels: &BTreeMap<String, String>,
 ) -> Value {
-    const HOUR_MS: i64 = 3_600_000;
     let current_hour = now.hour() as usize;
-    let labels: Vec<String> = if rolling {
-        (0..24)
-            .map(|offset| format!("{:02}:00", (current_hour + 1 + offset) % 24))
-            .collect()
-    } else {
-        (0..=current_hour)
-            .map(|hour| format!("{hour:02}:00"))
-            .collect()
-    };
     let current_hour_ms = now
         .with_minute(0)
         .and_then(|d| d.with_second(0))
         .and_then(|d| d.with_nanosecond(0))
         .map_or_else(|| now.timestamp_millis(), |d| d.timestamp_millis());
-    let start_ms = if rolling {
-        current_hour_ms - 23 * HOUR_MS
+    let (start_ms, bucket_count) = if rolling {
+        let (start, end) = rolling_24h_bounds(None, now);
+        let count = usize::try_from((end - start) / HOUR_MS)
+            .unwrap_or(24)
+            .clamp(1, 26);
+        (start, count)
     } else {
-        local_day_start_ms(now.date_naive()).unwrap_or(current_hour_ms)
+        (
+            local_day_start_ms(now.date_naive()).unwrap_or(current_hour_ms),
+            current_hour.saturating_add(1),
+        )
+    };
+    let labels: Vec<String> = if rolling {
+        (0..bucket_count)
+            .map(|offset| {
+                let ts = start_ms + i64::try_from(offset).unwrap_or(0) * HOUR_MS;
+                Local
+                    .timestamp_millis_opt(ts)
+                    .earliest()
+                    .map_or_else(String::new, |dt| dt.format("%H:00").to_string())
+            })
+            .collect()
+    } else {
+        (0..bucket_count)
+            .map(|hour| format!("{hour:02}:00"))
+            .collect()
     };
     let mut buckets = BTreeMap::<&str, (Vec<i64>, Vec<f64>)>::new();
     for point in points {
@@ -2721,5 +2757,262 @@ mod tests {
             assert!(res["recentDaily"][5].get(key).is_none());
         }
         Ok(())
+    }
+
+    #[test]
+    fn remote_peer_session_drilldown_aggregates_summary_and_filters_records() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (usage, _worker) = crate::usage::UsageState::initialize(crate::usage::Options {
+            data_dir: dir.path().to_path_buf(),
+            sources: dm_collect::SOURCES
+                .iter()
+                .map(|s| {
+                    (
+                        s.tool,
+                        dm_collect::Locations::new(dir.path().join(s.tool.id())),
+                    )
+                })
+                .collect(),
+            legacy_db: None,
+            pricing: None,
+            include_wsl: false,
+            wsl_distros: Vec::new(),
+            skip_synced_distros: true,
+            scan_interval_sec: 300,
+            path_settings: None,
+        })?;
+        crate::app_settings::AppSettings::update_in_dir(dir.path(), |app| {
+            app.sync.session_peers = vec![crate::app_settings::SessionPeerEntry {
+                device: "xiaoxin".into(),
+                base_url: "ssh-tunnel://192.168.3.175:3849".into(),
+                token: "tok".into(),
+                enabled: true,
+                ssh_tunnel: None,
+                ssh_target: None,
+            }];
+            Ok(())
+        })?;
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let sid_target = "11111111-2222-3333-4444-555555555555";
+        let sid_other = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let peer_summary: crate::sync::Summary = serde_json::from_value(json!({
+            "version": 7,
+            "device": "xiaoxin",
+            "deviceId": "peer-xiaoxin-1",
+            "generatedAt": chrono::Utc::now().to_rfc3339(),
+            "days": {
+                (&day): {
+                    "codex": {
+                        "gpt-5": { "i": 900, "o": 300, "req": 4 }
+                    }
+                }
+            },
+            "requestsDays": [&day],
+            "requests": [
+                { "i": "r-target", "t": now_ms - 10_000, "l": "codex", "m": "gpt-5", "iv": 100, "o": 40, "d": &day, "s": sid_target },
+                { "i": "r-other", "t": now_ms - 5_000, "l": "codex", "m": "gpt-5", "iv": 500, "o": 200, "d": &day, "s": sid_other }
+            ]
+        }))?;
+        let cache = usage.query().peer_cache().context("peer_cache")?;
+        cache.upsert_remote_peer(dir.path(), "xiaoxin", peer_summary)?;
+
+        let peer_device_id = usage
+            .query()
+            .devices()
+            .into_iter()
+            .find(|d| d["label"] == "xiaoxin")
+            .and_then(|d| d["id"].as_str().map(str::to_owned))
+            .context("peer device id")?;
+
+        let drill_query = UsageQuery {
+            device: Some(peer_device_id),
+            session: Some(sid_target.to_owned()),
+            range: Some("all".into()),
+            ..UsageQuery::default()
+        };
+        let summary = usage.query().summary(&drill_query)?;
+        assert_eq!(summary["totals"]["totalTokens"], 140);
+        assert_eq!(summary["totals"]["requests"], 1);
+
+        let records = usage.query().records(&drill_query)?;
+        assert_eq!(records["total"], 1);
+        let rows = records["rows"].as_array().context("records rows")?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["nativeId"], "r-target");
+        assert_eq!(rows[0]["totalTokens"], 140);
+
+        // Session drilldowns opened from the sessions list address the peer by its
+        // configured device name (`peer:<device>`) rather than the stable peer id.
+        let by_name_query = UsageQuery {
+            device: Some("peer:xiaoxin".to_owned()),
+            session: Some(sid_target.to_owned()),
+            range: Some("all".into()),
+            ..UsageQuery::default()
+        };
+        let summary = usage.query().summary(&by_name_query)?;
+        assert_eq!(summary["totals"]["totalTokens"], 140);
+        assert_eq!(summary["totals"]["requests"], 1);
+        let records = usage.query().records(&by_name_query)?;
+        assert_eq!(records["total"], 1);
+        let rows = records["rows"].as_array().context("records rows")?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["nativeId"], "r-target");
+
+        // An unknown peer name must not leak another peer's session.
+        let unknown_query = UsageQuery {
+            device: Some("peer:someone-else".to_owned()),
+            ..by_name_query
+        };
+        let records = usage.query().records(&unknown_query)?;
+        assert_eq!(records["total"], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn rolling_24h_trend_and_hourly_series_include_leading_partial_hour() -> Result<()> {
+        let now = Local
+            .with_ymd_and_hms(2035, 6, 4, 16, 35, 0)
+            .single()
+            .context("fixed mid-hour fixture")?;
+        let q = UsageQuery {
+            range: Some("24h".into()),
+            ..UsageQuery::default()
+        };
+        let filter = q.filter_at(now)?;
+        let from_ms = filter.from.context("24h from")?;
+        let to_ms = filter.to.context("24h to")?;
+        let window =
+            resolve_subday_window(&q, &filter, now).context("24h should produce subday window")?;
+        assert!(window.start_ms <= from_ms);
+        assert!(to_ms <= window.end_ms);
+
+        // Point inside the leading partial hour [yesterday 16:35, yesterday 17:00)
+        // and point inside the trailing partial hour [today 16:00, today 16:35).
+        let leading_time = from_ms + 5 * 60_000;
+        let trailing_time = to_ms - 5 * 60_000;
+        let mk_point = |time: i64, tokens: i64| TimedPoint {
+            time,
+            tool: Tool::Codex,
+            tool_key: Tool::Codex.id().to_owned(),
+            model: "gemini-neon".into(),
+            model_display: "Gemini Neon".into(),
+            tokens,
+            cost_cny: 1.0,
+            perf: PerfBucket::default(),
+            speed: None,
+            ttft_ms: None,
+            cache_read: 0,
+            cache_write: 0,
+            input_other: tokens,
+        };
+        let points = vec![
+            mk_point(leading_time, 1_000),
+            mk_point(trailing_time, 2_500),
+        ];
+
+        let mut pricing = PriceSettings::default();
+        pricing
+            .model_aliases
+            .insert("gemini-4-neon".into(), "Canonical Neon".into());
+
+        let trend = build_subday_trend(&points, window, &pricing, &BTreeMap::new());
+        let labels = trend["labels"].as_array().context("trend labels")?;
+        assert_eq!(labels.len(), 25);
+        let tool_vals = trend["byTool"][0]["values"]
+            .as_array()
+            .context("byTool values")?;
+        let tool_sum: i64 = tool_vals.iter().filter_map(Value::as_i64).sum();
+        assert_eq!(tool_sum, 3_500);
+        assert_eq!(tool_vals[0], 1_000);
+        assert_eq!(tool_vals[24], 2_500);
+        // Canonical alias resolution applies through display_alias_for.
+        assert_eq!(trend["byModel"][0]["label"], "Canonical Neon");
+
+        let hourly = build_hourly_tool_series(&points, now, true, &BTreeMap::new());
+        let hourly_vals = hourly["series"][0]["values"]
+            .as_array()
+            .context("hourly values")?;
+        assert_eq!(hourly_vals.len(), 25);
+        assert_eq!(hourly_vals[0], 1_000);
+        assert_eq!(hourly_vals[24], 2_500);
+        Ok(())
+    }
+
+    #[test]
+    fn summary_and_daily_model_series_use_display_alias_for_precedence() {
+        let mut pricing = PriceSettings::default();
+        pricing
+            .model_aliases
+            .insert("gemini-4-neon".into(), "Canonical Neon".into());
+        pricing
+            .model_aliases
+            .insert("Gemini Carbon".into(), "Raw Carbon".into());
+        pricing
+            .model_aliases
+            .insert("gemini-4-carbon".into(), "Canonical Carbon".into());
+
+        let mut usage = dm_store::Usage::default();
+        let day = "2035-06-04".to_owned();
+        usage.models.insert("gemini-neon".into(), Totals::default());
+        usage.model_meta.insert(
+            "gemini-neon".into(),
+            (
+                "Gemini Neon".into(),
+                BTreeSet::from(["antigravity".to_owned()]),
+            ),
+        );
+        usage
+            .daily_by_model
+            .insert((day.clone(), "gemini-neon".into()), (100, 0.1));
+
+        usage
+            .models
+            .insert("gemini-4-carbon".into(), Totals::default());
+        usage.model_meta.insert(
+            "gemini-4-carbon".into(),
+            (
+                "Gemini Carbon".into(),
+                BTreeSet::from(["antigravity".to_owned()]),
+            ),
+        );
+        usage
+            .daily_by_model
+            .insert((day.clone(), "gemini-4-carbon".into()), (200, 0.2));
+
+        let payload = summary_payload(
+            std::slice::from_ref(&day),
+            &usage,
+            &pricing,
+            &UiSettings::default(),
+            Vec::new(),
+            &BTreeMap::new(),
+        );
+        let models = payload["models"].as_array().expect("models array");
+        let neon = models
+            .iter()
+            .find(|m| m["model"] == "gemini-neon")
+            .expect("neon row");
+        assert_eq!(neon["modelDisplay"], "Canonical Neon");
+        let carbon = models
+            .iter()
+            .find(|m| m["model"] == "gemini-4-carbon")
+            .expect("carbon row");
+        assert_eq!(carbon["modelDisplay"], "Raw Carbon");
+
+        let series = payload["dailyByModel"]["series"]
+            .as_array()
+            .expect("dailyByModel series");
+        let neon_s = series
+            .iter()
+            .find(|m| m["key"] == "gemini-neon")
+            .expect("neon series");
+        assert_eq!(neon_s["label"], "Canonical Neon");
+        let carbon_s = series
+            .iter()
+            .find(|m| m["key"] == "gemini-4-carbon")
+            .expect("carbon series");
+        assert_eq!(carbon_s["label"], "Raw Carbon");
     }
 }

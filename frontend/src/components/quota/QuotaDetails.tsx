@@ -74,13 +74,18 @@ export function QuotaDetails({
   const loadSamples = useCallback(
     async (signal: AbortSignal) => {
       if (!selected?.value) return { samples: [], fetchedAt: Date.now() };
-      const samples = await fetchQuotaSamples(
+      const raw = await fetchQuotaSamples(
         { provider: provider.provider, accountKey: provider.accountKey, window: selected.value },
         hours,
         signal,
         { device: deviceId },
       );
-      samples.sort((a, b) => Date.parse(a.sampledAt) - Date.parse(b.sampledAt));
+      const samples = raw
+        .filter((s) => {
+          const t = Date.parse(s.sampledAt);
+          return Number.isFinite(t) && t > 0 && Number.isFinite(s.usedPercent) && s.usedPercent >= 0;
+        })
+        .sort((a, b) => Date.parse(a.sampledAt) - Date.parse(b.sampledAt));
       const entry = { samples, fetchedAt: Date.now() };
       if (!signal.aborted) rememberQuotaEntry(quotaSamplesCache, sampleCacheKey, entry, 24);
       return entry;
@@ -96,10 +101,13 @@ export function QuotaDetails({
   );
 
   const rawSamples = samplesReq.data?.samples ?? null;
-  const changeEvents = useMemo(() => deriveChangeEvents(rawSamples ?? []), [rawSamples]);
+  const changeEvents = useMemo(
+    () => deriveChangeEvents(rawSamples ?? [], selected?.value),
+    [rawSamples, selected?.value],
+  );
   const summary = useMemo(
-    () => (rawSamples ? summarizeQuotaSamples(rawSamples, changeEvents) : null),
-    [rawSamples, changeEvents],
+    () => (rawSamples ? summarizeQuotaSamples(rawSamples, changeEvents, selected?.value) : null),
+    [rawSamples, changeEvents, selected?.value],
   );
 
   const shortKey =
@@ -192,6 +200,7 @@ export function QuotaDetails({
       {selected ? (
         <Fragment key={`${deviceId}:${selected.value}`}>
           <QuotaTrendPanel
+            windowKind={selected?.value}
             metric={metric}
             hours={hours}
             samples={rawSamples}

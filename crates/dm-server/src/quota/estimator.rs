@@ -141,7 +141,11 @@ fn collect_window_observations<'a>(
     ) {
         let t = entry.sampled_at_ms;
         let sample = &entry.sample;
-        if t <= 0 || sample.window != query.window || !sample.used_percent.is_finite() {
+        if t <= 0
+            || sample.window != query.window
+            || !sample.used_percent.is_finite()
+            || sample.used_percent < 0.0
+        {
             continue;
         }
         if t < query.from_ms {
@@ -378,6 +382,7 @@ pub fn compute_quota_consumption<'a>(
     let mut seg_start_used = obs[0].1.used_percent;
     let mut seg_end_used = seg_start_used;
     let mut confirmed_used = seg_start_used;
+    let mut seg_peak = seg_start_used;
     for pair in obs.windows(2) {
         let (t0, prev) = pair[0];
         let (t1, curr) = pair[1];
@@ -386,18 +391,28 @@ pub fn compute_quota_consumption<'a>(
         let exceeded_cycle = prev.used_percent > 0.05
             && (prev.resets_at.is_none() || curr.resets_at.is_none())
             && cycle_ms.is_some_and(|c| gap >= c);
-        if !exceeded_cycle && same_reset_chain(prev, curr) {
+        // Check out-of-band resets against the running segment peak too so multi-step
+        // drops (e.g. 30 -> 20 -> 10 -> 0) still break the cycle.
+        let cliff_reset = prev.used_percent > 0.05
+            && (is_out_of_band_reset(seg_peak, curr.used_percent)
+                || (prev.resets_at.is_none()
+                    && curr.resets_at.is_none()
+                    && seg_peak - curr.used_percent >= 20.0
+                    && curr.used_percent <= 10.0));
+        if !exceeded_cycle && !cliff_reset && same_reset_chain(prev, curr) {
             // Net out small reservation jitter. A larger correction must not
             // erase usage already observed or count its recovery twice.
             if prev.used_percent - curr.used_percent > 1.0 {
                 confirmed_used = confirmed_used.max(prev.used_percent);
             }
+            seg_peak = seg_peak.max(curr.used_percent);
             seg_end_used = confirmed_used.max(curr.used_percent);
         } else {
             delta += (seg_end_used - seg_start_used).max(0.0);
             reset_count += 1;
             seg_start_used = 0.0;
             confirmed_used = 0.0;
+            seg_peak = curr.used_percent;
             seg_end_used = curr.used_percent;
         }
     }
@@ -545,6 +560,11 @@ fn parse_iso_ms(raw: &str) -> i64 {
     DateTime::parse_from_rfc3339(raw).map_or(0, |dt| dt.timestamp_millis())
 }
 
+fn is_third_party_window(window: &str) -> bool {
+    let lower = window.to_ascii_lowercase();
+    lower.starts_with("bucket:3p-") || lower.starts_with("bucket:3p_")
+}
+
 pub(super) fn belongs_to_provider(entry: &UsageEntry, provider: &str, window: &str) -> bool {
     let inferred = crate::quota::registry::infer_usage_provider(
         entry.tool,
@@ -556,7 +576,7 @@ pub(super) fn belongs_to_provider(entry: &UsageEntry, provider: &str, window: &s
     }
     if provider == "antigravity" {
         return entry.model_resolved.to_ascii_lowercase().contains("gemini")
-            != window.starts_with("bucket:3p-");
+            != is_third_party_window(window);
     }
     true
 }
@@ -1030,6 +1050,69 @@ mod tests {
     }
 
     #[test]
+    fn multi_step_descent_to_zero_breaks_cycle_via_segment_peak() {
+        let reset = "2026-12-25T12:19:26Z";
+        // Multi-step descent to zero with unchanged `resets_at` still breaks the cycle via segment peak.
+        let multi_step = vec![
+            QuotaSample {
+                provider: "antigravity".into(),
+                account_key: "antigravity:2b4f891111222233".into(),
+                window: "weekly".into(),
+                ..mk_sample("2026-12-24T20:00:00Z", 30.0, reset)
+            },
+            QuotaSample {
+                provider: "antigravity".into(),
+                account_key: "antigravity:2b4f891111222233".into(),
+                window: "weekly".into(),
+                ..mk_sample("2026-12-24T21:00:00Z", 20.0, reset)
+            },
+            QuotaSample {
+                provider: "antigravity".into(),
+                account_key: "antigravity:2b4f891111222233".into(),
+                window: "weekly".into(),
+                ..mk_sample("2026-12-24T22:00:00Z", 10.0, reset)
+            },
+            QuotaSample {
+                provider: "antigravity".into(),
+                account_key: "antigravity:2b4f891111222233".into(),
+                window: "weekly".into(),
+                ..mk_sample("2026-12-24T23:00:00Z", 0.0, reset)
+            },
+            QuotaSample {
+                provider: "antigravity".into(),
+                account_key: "antigravity:2b4f891111222233".into(),
+                window: "weekly".into(),
+                ..mk_sample("2026-12-25T01:00:00Z", 15.0, reset)
+            },
+        ];
+        let ms_index = ResolvedSampleIndex::new(multi_step);
+        let ms_bucket = ms_index
+            .bucket_for_key("antigravity", "antigravity:2b4f891111222233")
+            .expect("device-local bucket");
+        let ms_item = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "antigravity",
+                tool: "antigravity",
+                label: "Antigravity",
+                account_key: "antigravity:2b4f891111222233",
+                bucket: &ms_bucket,
+                window: "weekly",
+                from_ms: parse_iso_ms("2026-12-24T19:00:00Z"),
+                to_ms: parse_iso_ms("2026-12-25T02:00:00Z"),
+                attribution_supported: true,
+                share_attribution_supported: true,
+                selected_tools: None,
+                tool_labels: None,
+            },
+            &ms_index,
+            &[],
+        );
+        assert_eq!(ms_item.status, "reset");
+        assert_eq!(ms_item.reset_count, 1);
+        assert_eq!(ms_item.delta_percent, Some(15.0));
+    }
+
+    #[test]
     fn quota_antigravity_separates_third_party_models() {
         let reset = "2026-12-14T05:00:00Z";
         let samples = [12.250, 11.068, 13.068]
@@ -1254,5 +1337,31 @@ mod tests {
         assert_eq!(item.sample_count, 2);
         assert_eq!(item.delta_percent, Some(15.0));
         assert_eq!(item.reset_count, 0);
+    }
+
+    #[test]
+    fn antigravity_belongs_to_provider_handles_hyphen_and_underscore_3p_windows() {
+        let mut gemini = mk_usage("2026-12-14T00:00:00Z", 10.0, 0.0, 5.0, 0.1);
+        gemini.tool = Tool::Antigravity;
+        gemini.tool_key = Tool::Antigravity.id().to_owned();
+        gemini.model_resolved = "gemini-2.5-pro".into();
+
+        let mut claude = gemini.clone();
+        claude.model_resolved = "claude-sonnet-4".into();
+
+        for window in ["bucket:3p-5h", "bucket:3p_5h", "bucket:3P_weekly"] {
+            assert!(
+                !belongs_to_provider(&gemini, "antigravity", window),
+                "{window} should not attribute Gemini usage"
+            );
+            assert!(
+                belongs_to_provider(&claude, "antigravity", window),
+                "{window} should attribute Claude usage"
+            );
+        }
+        for window in ["session", "weekly"] {
+            assert!(belongs_to_provider(&gemini, "antigravity", window));
+            assert!(!belongs_to_provider(&claude, "antigravity", window));
+        }
     }
 }
