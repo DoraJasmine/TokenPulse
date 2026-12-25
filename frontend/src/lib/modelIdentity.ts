@@ -49,9 +49,15 @@ function matchExplicitFamily(raw: string): ModelFamilyId | null {
 function matchCodenameFamily(raw: string): ModelFamilyId | null {
   const s = raw.trim().toLowerCase();
   if (!s) return null;
-  if (/fable/.test(s)) return "claude";
+  if (/(?:^|[^a-z0-9])fable(?:$|[^a-z0-9])/.test(s)) return "claude";
   if (/^auto$/.test(s)) return "cursor";
-  if (/(?:neon|hydrogen|argon|atria)/.test(s)) return "gemini";
+  if (
+    /^(?:(?:orchestrator|worker)\s*)?\(?\s*(?:neon|hydrogen|helium|carbon|argon|atria)(?:[-_ ](?:eap|high|medium|low|xhigh|minimal|thinking))*\s*\)?$/.test(
+      s,
+    )
+  ) {
+    return "gemini";
+  }
   return null;
 }
 

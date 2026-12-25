@@ -3,8 +3,9 @@
 mod pricing;
 
 pub use pricing::{
-    CatalogEntry, CustomPrice, PriceSettings, Pricer, Quote, catalog_entries, model_display,
-    model_pricing_key,
+    CatalogEntry, CustomPrice, PriceSettings, Pricer, Quote, canonical_model_id, catalog_entries,
+    is_known_catalog_model, model_display, model_identity_variants, model_pricing_key,
+    models_share_identity,
 };
 
 use std::collections::BTreeMap;

@@ -1491,12 +1491,16 @@ impl Reader {
             let input_total = rec.tokens.input_other
                 + rec.tokens.input_cache_read
                 + rec.tokens.input_cache_creation;
+            let canonical = dm_core::canonical_model_id(&rec.model_resolved)
+                .or_else(|| dm_core::canonical_model_id(&rec.model));
+            let model_key = canonical.map_or(rec.model_resolved, str::to_owned);
+            let model_display = canonical.map_or(rec.model_display, dm_core::model_display);
             points.push(TimedPoint {
                 time: rec.time,
                 tool: rec.tool,
                 tool_key,
-                model: rec.model_resolved,
-                model_display: rec.model_display,
+                model: model_key,
+                model_display,
                 tokens: rec.tokens.total(),
                 cost_cny: quote.cost_cny,
                 perf: PerfBucket::from_contributions(
@@ -1561,7 +1565,8 @@ impl Reader {
             };
             let time: i64 = row.get(1)?;
             let day: String = row.get(2)?;
-            let model: String = row.get::<_, Option<String>>(3)?.unwrap_or_default();
+            let raw_model: String = row.get::<_, Option<String>>(3)?.unwrap_or_default();
+            let model = dm_core::canonical_model_id(&raw_model).map_or(raw_model, str::to_owned);
             let input_other: i64 = row.get(4)?;
             let output: i64 = row.get(5)?;
             let cache_read: i64 = row.get(6)?;
@@ -1730,8 +1735,12 @@ impl Reader {
             let Some(row) = query.next()? else { break };
             let mut record = record(row)?;
             record.metadata = read_metadata(row)?;
-            if let Some(alias) = settings.display_alias(&record.model) {
+            if let Some(alias) = settings.display_alias_for(&record.model, &record.model_resolved) {
                 alias.clone_into(&mut record.model_display);
+            } else if let Some(canonical) = dm_core::canonical_model_id(&record.model_resolved)
+                .or_else(|| dm_core::canonical_model_id(&record.model))
+            {
+                record.model_display = dm_core::model_display(canonical);
             }
             if index + 1 == limit {
                 last_cursor = Some(RecordCursor {
@@ -2319,18 +2328,23 @@ impl Filter {
             append_list(&mut clause, &mut values, column, choices);
         }
         if !self.model.is_empty() {
-            let placeholders = vec!["?"; self.model.len()].join(",");
-            let _ = write!(
-                clause,
-                " AND (model IN ({placeholders}) OR {resolved_column} IN ({placeholders}))"
-            );
-            values.extend(
-                self.model
-                    .iter()
-                    .chain(&self.model)
-                    .cloned()
-                    .map(Value::from),
-            );
+            let mut expanded: Vec<String> = Vec::new();
+            for model in &self.model {
+                for variant in dm_core::model_identity_variants(model) {
+                    let lower = variant.to_ascii_lowercase();
+                    if !expanded.iter().any(|existing| existing == &lower) {
+                        expanded.push(lower);
+                    }
+                }
+            }
+            if !expanded.is_empty() {
+                let placeholders = vec!["?"; expanded.len()].join(",");
+                let _ = write!(
+                    clause,
+                    " AND (LOWER(model) IN ({placeholders}) OR LOWER({resolved_column}) IN ({placeholders}))"
+                );
+                values.extend(expanded.iter().chain(&expanded).cloned().map(Value::from));
+            }
         }
         for (predicate, value) in [
             (" AND day >= ?", self.start.clone().map(Value::from)),
@@ -2766,6 +2780,11 @@ impl Usage {
         ttft: Option<(i64, i64, i64)>,
     ) {
         let tool_key = record.tool_key();
+        let canonical = dm_core::canonical_model_id(&record.model_resolved)
+            .or_else(|| dm_core::canonical_model_id(&record.model));
+        let model_key = canonical.map_or_else(|| record.model_resolved.clone(), str::to_owned);
+        let default_display =
+            canonical.map_or_else(|| record.model_display.clone(), dm_core::model_display);
         self.totals.add(record, quote, speed, ttft);
         self.daily
             .entry(record.day.clone())
@@ -2776,13 +2795,13 @@ impl Usage {
             .or_default()
             .add(record, quote, speed, ttft);
         self.models
-            .entry(record.model_resolved.clone())
+            .entry(model_key.clone())
             .or_default()
             .add(record, quote, speed, ttft);
         let meta = self
             .model_meta
-            .entry(record.model_resolved.clone())
-            .or_insert_with(|| (record.model_display.clone(), BTreeSet::new()));
+            .entry(model_key.clone())
+            .or_insert_with(|| (default_display, BTreeSet::new()));
         meta.1.insert(tool_key.clone());
         let tokens_total = record.tokens.total();
         let input_total = record.tokens.input_other
@@ -2800,12 +2819,12 @@ impl Usage {
             .add(speed, ttft, record.tokens.input_cache_read, input_total);
         let model_cell = self
             .daily_by_model
-            .entry((record.day.clone(), record.model_resolved.clone()))
+            .entry((record.day.clone(), model_key.clone()))
             .or_default();
         model_cell.0 = model_cell.0.saturating_add(tokens_total);
         model_cell.1 += quote.cost_cny;
         self.daily_perf_by_model
-            .entry((record.day.clone(), record.model_resolved.clone()))
+            .entry((record.day.clone(), model_key))
             .or_default()
             .add(speed, ttft, record.tokens.input_cache_read, input_total);
         if include_workspace {

@@ -1560,14 +1560,20 @@ fn selected(
     fn includes(values: &[String], key: &str) -> bool {
         values.is_empty() || values.iter().any(|value| value == key)
     }
+    fn includes_model(values: &[String], key: &str) -> bool {
+        values.is_empty()
+            || values
+                .iter()
+                .any(|value| dm_core::models_share_identity(value, key))
+    }
     includes(&filter.tool, tool_key)
         && !filter
             .excluded_device_tools
             .iter()
             .any(|(_, hidden)| hidden == tool_key)
         && includes(&filter.workspace, workspace)
-        && (includes(&filter.model, model) || includes(&filter.model, resolved))
-        && includes(&filter.resolved, resolved)
+        && (includes_model(&filter.model, model) || includes_model(&filter.model, resolved))
+        && includes_model(&filter.resolved, resolved)
         && filter.start.as_deref().is_none_or(|start| day >= start)
         && filter.end.as_deref().is_none_or(|end| day <= end)
         && filter.from.is_none_or(|from| time >= from)

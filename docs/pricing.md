@@ -53,14 +53,15 @@ TokenPulse 的费用计算由 `crates/dm-core/src/pricing.rs` 的定价引擎实
 
 ### 价目行匹配规则
 
-- **第一轮**：取模型名最后一个 `/` 之后的部分，以及完整模型名，分别对每行的 `patterns`（正则，多数带 `(?i)`）
-  做完整搜索，按行顺序取首个命中。
-- **第二轮**（第一轮未命中）：以 `sn-` / `sd-` / `sv-` 开头的名称先去掉该前缀，此情形视为确定匹配；
-  然后从右向左逐段去掉以 `-`、`_`、空格分隔的尾段，每去掉一段就用剩余部分重试第一轮。
-  尾段是短版本号（如 `4`、`5.1`）或 `model`、`router`、`default`、`auto`、`chat`、`base`、`mini`、`latest`、`preview`
-  时停止剥离；尾段是上下文长度（如 `256k`、`1m`）或 4 位 / 8 位数字服务标记时，视为确定匹配。
-  其他情况下剥离得到的命中记为推测，`costEstimated` 为 true。
-- 两轮都未命中时不再套用回退价，而是交由 `uncatalogued` 判定：点数计费记录（`credits > 0`）费用为 0 且不记未定价；若自定义价格同时填齐 `input`、`output`、`cacheHit` 三项则按 `custom:<model>` 计价；其余情况记为未定价（费用与缓存节省为 0、`priceId` 为空、`costEstimated` 为 `false`、`unpricedRequests` 累加请求数）。
+采用多阶段确定性解析流水线，禁止任意逐段删词或子串猜测：
+
+1. **词法与平台路由规范化**：小写化并将空格/`_` 统一为 `-`，解包括号推理档位（如 `(High)`）、上下文标记（`[1m]` / `[200k]`）、Vertex 修订（`@20260101` / `@default`）、Bedrock 区域与厂商前缀及版本（`bedrock/us.anthropic....-v1:0`）、OpenRouter 路由后缀（`:nitro` / `:floor` / `:exacto` / `:online` 标记 `costEstimated`）、斜杠/冒号供应方前缀以及国内代理前缀（`sn-` / `sd-` / `sv-`）。
+   - **免费路由隔离**：`:free` 与 `-free` 变体绝不静默继承付费目录价；若未配置独立免费条目或自定义价格，保持未定价。
+2. **O(1) 规范键与显式别名直查**：优先查 `row.id`、行内显式 `aliases`（如 `gemini-neon` / `gemini-carbon` / `gemini-argon`）与 `pricingKeys` 索引；未命中时对完整候选串执行全串锚定正则匹配（要求匹配区间覆盖整个候选，杜绝子串误命中）。
+3. **白名单安全修饰词剥离**：仅允许逐层剥离不改变模型档位的修饰词——合法 ISO/紧凑/4 位日期（`YYYY-MM-DD` / `YYYYMMDD` / `MMDD`）、上下文长度（`128k` / `256k` / `512k` / `1m` 及 `-internal`）、明确推理档位（`minimal` / `low` / `medium` / `high` / `xhigh`）与 `thinking` / `nothinking` / `reasoning` / `eap`。型号档位词（如 `mini` / `nano` / `lite` / `codex` / `coder` / `fast` / `pro` / `max` / `plus` / `flash`）与版本号永不剥离。
+4. **未定价回退**：上述阶段均未命中时交由 `uncatalogued` 判定：点数计费记录（`credits > 0`）费用为 0 且不记未定价；若自定义价格同时填齐 `input`、`output`、`cacheHit` 三项则按 `custom:<model>` 计价；其余情况记为未定价（费用与缓存节省为 0、`priceId` 为空、`costEstimated` 为 `false`、`unpricedRequests` 累加请求数）。
+
+**显式身份归并与筛选一致性**：仅在目录行声明了 `aliases` 的同模型异写（例如 `gemini-neon` 与 `gemini-4-neon`、`gemini-carbon` 与 `gemini-4-carbon`）会在查询聚合时归并到同一规范模型 ID，并在筛选模型时自动扩展全部历史等价写法；纯计价映射（`pricingKeys`）与共享同价的不同模型（如 `gpt-5` 与 `o3`）不会互相合并。
 
 ### 峰谷分时
 
@@ -115,8 +116,8 @@ K3 系列的两档写入价只有记录提供 `inputCacheCreationShort` / `input
 
 | id | 缓存命中 | 输入 | 输出 | 长上下文 |
 | --- | ---: | ---: | ---: | --- |
-| `gemini-4-carbon` | 0.10 | 2.00 | 10.00 | — |
-| `gemini-4-argon` | 0.10 | 2.00 | 10.00 | — |
+| `gemini-4-carbon`（含 `gemini-carbon`） | 0.10 | 2.00 | 10.00 | — |
+| `gemini-4-argon`（含 `gemini-argon`） | 0.10 | 2.00 | 10.00 | — |
 | `gemini-4-neon`（含 `gemini-neon`） | 0.15 | 3.00 | 15.00 | — |
 | `gemini-4-hydrogen`（含 `gemini-hydrogen`） | 0.075 | 1.50 | 7.50 | — |
 | `gemini-4-helium`（含 `gemini-helium`） | 0.075 | 1.50 | 7.50 | — |
@@ -277,7 +278,7 @@ Codex rollout 的 `cache_write_input_tokens` 没有 TTL 类型，非零写入按
 }
 ```
 
-- **`customPrices`**：`model` 为匹配模式。匹配时把 `modelResolved` 与模式都转为小写，取所有被包含的模式中最长的一条
+- **`customPrices`**：`model` 按严格候选键匹配（不区分 ASCII 大小写），优先级依次为原始模型名 → 已解析键 → 规范化键/去路由前缀键 → 显式规范身份/命中目录 ID → 剥离安全修饰词后的键；不再进行任意子串包含匹配，避免 `gpt-5` 误覆盖 `gpt-5.4-mini` 或 `gpt-5-nano`。
   （`best_custom`）。`currency` 为 `USD`、`CNY` 或空字符串（校验允许三者，界面默认 `USD`）；仅 `USD` 价格乘以 `fxRate`，
   其余按原值使用。只覆盖已填写的分项：`input`、`output`、`cacheHit`、`cacheWrite`、`cacheWriteLong`，未填写的分项
   沿用价目行费率。命中后 `priceId` 为 `custom:<model>`。

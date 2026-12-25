@@ -3409,3 +3409,110 @@ fn incremental_delta_preserves_kettu_tool_instance_rollups_events_and_host_only_
     );
     Ok(())
 }
+
+#[test]
+fn canonical_model_aliases_merge_across_usage_trends_and_filters_without_collapsing_distinct_models()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("usage.sqlite3");
+    let (mut writer, reader) = Writer::open(&path)?;
+
+    let mut legacy_neon = request(1_000, 100);
+    legacy_neon.tool = Tool::Antigravity;
+    legacy_neon.day = "2026-12-24".to_owned();
+    legacy_neon.model = "Gemini Neon".to_owned();
+    legacy_neon.model_display = "Gemini Neon".to_owned();
+    legacy_neon.model_resolved = "gemini-neon".to_owned();
+
+    let mut canonical_neon = request(2_000, 200);
+    canonical_neon.tool = Tool::Antigravity;
+    canonical_neon.day = "2026-12-24".to_owned();
+    canonical_neon.model = "gemini-4-neon".to_owned();
+    canonical_neon.model_display = "Gemini 4 Neon".to_owned();
+    canonical_neon.model_resolved = "gemini-4-neon".to_owned();
+
+    let mut legacy_carbon = request(3_000, 150);
+    legacy_carbon.tool = Tool::Antigravity;
+    legacy_carbon.day = "2026-12-24".to_owned();
+    legacy_carbon.model = "Gemini Carbon".to_owned();
+    legacy_carbon.model_display = "Gemini Carbon".to_owned();
+    legacy_carbon.model_resolved = "gemini-carbon".to_owned();
+
+    let mut gpt5 = request(4_000, 80);
+    gpt5.day = "2026-12-24".to_owned();
+    gpt5.model = "gpt-5".to_owned();
+    gpt5.model_display = "gpt-5".to_owned();
+    gpt5.model_resolved = "gpt-5".to_owned();
+
+    let mut o3 = request(5_000, 90);
+    o3.day = "2026-12-24".to_owned();
+    o3.model = "o3".to_owned();
+    o3.model_display = "o3".to_owned();
+    o3.model_resolved = "o3".to_owned();
+
+    writer.sync(
+        Tool::Antigravity,
+        &[
+            usage_row(b"legacy-neon", legacy_neon),
+            usage_row(b"canonical-neon", canonical_neon),
+            usage_row(b"legacy-carbon", legacy_carbon),
+        ],
+        &[],
+        &[],
+        &checkpoint(),
+    )?;
+    writer.sync(
+        Tool::Codex,
+        &[usage_row(b"gpt5", gpt5), usage_row(b"o3", o3)],
+        &[],
+        &[],
+        &checkpoint(),
+    )?;
+
+    let pricing = PriceSettings {
+        fx_rate: 1.0,
+        ..PriceSettings::default()
+    };
+
+    let usage = reader.usage(&Filter::default(), &pricing)?;
+    // `gemini-neon` and `gemini-4-neon` merge into one `gemini-4-neon` bucket;
+    // `gemini-carbon` normalizes to `gemini-4-carbon`; `gpt-5` and `o3` stay distinct.
+    assert!(usage.models.contains_key("gemini-4-neon"));
+    assert!(!usage.models.contains_key("gemini-neon"));
+    assert_eq!(usage.models["gemini-4-neon"].requests, 2);
+    assert_eq!(
+        usage
+            .model_meta
+            .get("gemini-4-neon")
+            .map(|(d, _)| d.as_str()),
+        Some("Gemini 4 Neon")
+    );
+    assert!(usage.models.contains_key("gemini-4-carbon"));
+    assert!(!usage.models.contains_key("gemini-carbon"));
+    assert_eq!(usage.models["gemini-4-carbon"].unpriced_requests, 0);
+    assert!(usage.models.contains_key("gpt-5"));
+    assert!(usage.models.contains_key("o3"));
+
+    // Filtering by canonical `gemini-4-neon` returns BOTH legacy `gemini-neon` and `gemini-4-neon`.
+    let neon_filter = Filter {
+        model: vec!["gemini-4-neon".to_owned()],
+        ..Filter::default()
+    };
+    let page = reader.records(&neon_filter, 10, super::RecordPage::Offset(0), &pricing)?;
+    assert_eq!(page.total, 2);
+    assert_eq!(page.rows.len(), 2);
+    assert!(
+        page.rows
+            .iter()
+            .all(|row| row.record.model_display == "Gemini 4 Neon")
+    );
+
+    // Timed points and perf samples align with canonical grouping.
+    let points = reader.timed_points(&neon_filter, &pricing)?;
+    assert_eq!(points.len(), 2);
+    assert!(points.iter().all(|p| p.model == "gemini-4-neon"));
+    let perf = reader.perf_samples(&neon_filter, None)?;
+    assert_eq!(perf.len(), 2);
+    assert!(perf.iter().all(|p| p.model == "gemini-4-neon"));
+    Ok(())
+}

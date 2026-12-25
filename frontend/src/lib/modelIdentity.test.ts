@@ -3,11 +3,26 @@ import test from "node:test";
 import { resolveModelFamily } from "./modelIdentity.ts";
 
 test("resolveModelFamily identifies Gemini and its codenames cleanly", () => {
-  for (const name of ["gemini-2.5-pro", "gemma-3-27b", "Gemini 4 Neon", "gemini-4-hydrogen", "argon", "atria"]) {
+  for (const name of [
+    "gemini-2.5-pro",
+    "gemma-3-27b",
+    "Gemini 4 Neon",
+    "Gemini Neon",
+    "gemini-4-hydrogen",
+    "Gemini Carbon",
+    "carbon",
+    "Gemini Helium",
+    "helium",
+    "argon",
+    "atria",
+  ]) {
     const fam = resolveModelFamily(name);
-    assert.equal(fam.id, "gemini");
-    assert.equal(fam.colorVar, "var(--model-gemini)");
+    assert.equal(fam.id, "gemini", name);
+    assert.equal(fam.colorVar, "var(--model-gemini)", name);
   }
+  // Token boundary guard: unrelated custom identifiers containing a codename substring stay fallback.
+  assert.equal(resolveModelFamily("my-neon-sign").id, "fallback");
+  assert.equal(resolveModelFamily("hydrocarbon-model").id, "fallback");
 });
 
 test("resolveModelFamily routes grok-build and grok variants to grok instead of cursor", () => {

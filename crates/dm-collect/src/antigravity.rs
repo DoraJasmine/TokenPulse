@@ -362,25 +362,24 @@ fn model_name(response: &str, display: &str) -> Option<ModelName> {
 
     let raw = display.trim();
     let response_trimmed = response.trim();
-    let effort = EFFORT
-        .captures(raw)
-        .and_then(|caps| caps.get(1))
-        .and_then(|m| dm_core::normalize_reasoning_effort(m.as_str()))
+    let response_is_known = dm_core::is_known_catalog_model(response_trimmed);
+    let capture_effort = |re: &Regex, text: &str| {
+        re.captures(text)
+            .and_then(|caps| caps.get(1))
+            .and_then(|m| dm_core::normalize_reasoning_effort(m.as_str()))
+    };
+    let effort = capture_effort(&EFFORT, raw)
         .or_else(|| {
-            RESPONSE_TIER
-                .captures(response_trimmed)
-                .and_then(|caps| caps.get(1))
-                .and_then(|m| dm_core::normalize_reasoning_effort(m.as_str()))
+            (!response_is_known).then(|| capture_effort(&RESPONSE_TIER, response_trimmed))?
         })
-        .or_else(|| {
-            EFFORT
-                .captures(response_trimmed)
-                .and_then(|caps| caps.get(1))
-                .and_then(|m| dm_core::normalize_reasoning_effort(m.as_str()))
-        });
+        .or_else(|| capture_effort(&EFFORT, response_trimmed));
 
     let cleaned = EFFORT.replace(response_trimmed, "");
-    let tierless = RESPONSE_TIER.replace(&cleaned, "");
+    let tierless = if response_is_known {
+        std::borrow::Cow::Borrowed(cleaned.as_ref())
+    } else {
+        RESPONSE_TIER.replace(&cleaned, "")
+    };
     let response = tierless.trim();
     if raw.is_empty() {
         return (!response.is_empty()).then(|| ModelName {
@@ -721,5 +720,10 @@ mod tests {
         let mini = model_name("gpt-5.4-mini", "GPT 5.4 (Medium)").expect("mini model");
         assert_eq!(mini.price.as_deref(), Some("gpt-5.4-mini"));
         assert_eq!(mini.effort.as_deref(), Some("medium"));
+
+        // Known catalog models ending in `-max` must never lose `-max` as an effort suffix.
+        let qwen_max = model_name("qwen3-max", "Qwen3-Max").expect("qwen3-max model");
+        assert_eq!(qwen_max.price.as_deref(), Some("qwen3-max"));
+        assert_eq!(qwen_max.effort, None);
     }
 }
