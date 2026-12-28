@@ -20,6 +20,13 @@ const WINDOWS_BROWSER_ARGS: &str = concat!(
 );
 
 #[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RestoreTransition {
+    generation: u64,
+    was_hidden: bool,
+}
+
+#[cfg(any(windows, test))]
 #[derive(Debug)]
 struct MemoryState {
     visible: AtomicBool,
@@ -64,12 +71,16 @@ impl MemoryState {
             || self.suspended.load(Ordering::SeqCst)
     }
 
-    fn begin_restore(&self) -> Option<u64> {
+    fn begin_restore(&self) -> Option<RestoreTransition> {
         if !self.needs_restore() {
             return None;
         }
-        self.visible.store(true, Ordering::SeqCst);
-        Some(self.generation.fetch_add(1, Ordering::SeqCst) + 1)
+        let was_hidden = !self.visible.swap(true, Ordering::SeqCst);
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        Some(RestoreTransition {
+            generation,
+            was_hidden,
+        })
     }
 
     fn force_visible_generation(&self) -> u64 {
@@ -122,8 +133,9 @@ mod imp {
     };
     use webview2_com::TrySuspendCompletedHandler;
     use windows_core::{BOOL, Interface};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 
-    use super::{MemoryState, WINDOWS_BROWSER_ARGS};
+    use super::{MemoryState, RestoreTransition, WINDOWS_BROWSER_ARGS};
 
     const SUSPEND_DELAY: Duration = Duration::from_secs(2);
 
@@ -155,14 +167,20 @@ mod imp {
         }
 
         pub(crate) fn hide_to_tray(&self, window: &WebviewWindow) {
-            let _ = window.hide();
             let generation = self.state.begin_hide();
+            let _ = window.hide();
+            ensure_hwnd_hidden(window);
 
             let immediate_state = Arc::clone(&self.state);
+            let immediate_window = window.clone();
             let _ = window.with_webview(move |webview| {
                 if !immediate_state.is_hidden_generation(generation) {
                     return;
                 }
+                // Defense-in-depth: if `tao`'s cached `WindowFlags::VISIBLE` was stale-false
+                // after an external Win32 `ShowWindow`, `window.hide()` returns early as a no-op.
+                // Force-hide the Win32 HWND before hiding WebView2 so focus does not bounce back.
+                ensure_hwnd_hidden(&immediate_window);
                 let controller = webview.controller();
                 set_controller_visible(&controller, false);
                 if let Some(core) = core_webview2(&controller) {
@@ -204,7 +222,7 @@ mod imp {
                 || (window.is_visible().unwrap_or(false)
                     && !self.state.visible.load(Ordering::SeqCst))
             {
-                self.restore_webview(window);
+                self.restore_webview_and_sync_tao(window);
             }
         }
 
@@ -213,13 +231,15 @@ mod imp {
                 && !window.is_minimized().unwrap_or(false)
                 && !self.state.visible.load(Ordering::SeqCst)
             {
-                self.restore_webview(window);
+                self.restore_webview_and_sync_tao(window);
             }
         }
 
         pub(crate) fn on_focus_changed(&self, window: &WebviewWindow, focused: bool) {
             if focused {
-                self.restore_webview(window);
+                if window.is_visible().unwrap_or(false) {
+                    self.restore_webview_and_sync_tao(window);
+                }
             } else if window.is_minimized().unwrap_or(false) {
                 self.enter_minimized_low_memory(window);
             }
@@ -241,10 +261,21 @@ mod imp {
             });
         }
 
-        fn restore_webview(&self, window: &WebviewWindow) {
-            let Some(generation) = self.state.begin_restore() else {
+        fn restore_webview_and_sync_tao(&self, window: &WebviewWindow) {
+            let Some(transition) = self.restore_webview(window) else {
                 return;
             };
+            if transition.was_hidden {
+                // Re-sync tao's cached `WindowFlags::VISIBLE` when the window became visible
+                // via an external Win32 `ShowWindow` so subsequent `window.hide()` and
+                // `window.set_focus()` calls do not treat the window as already hidden.
+                let _ = window.show();
+            }
+        }
+
+        fn restore_webview(&self, window: &WebviewWindow) -> Option<RestoreTransition> {
+            let transition = self.state.begin_restore()?;
+            let generation = transition.generation;
             let state = Arc::clone(&self.state);
             let _ = window.with_webview(move |webview| {
                 if !state.is_visible_generation(generation) {
@@ -252,6 +283,22 @@ mod imp {
                 }
                 restore_controller_and_core(&webview.controller(), &state);
             });
+            Some(transition)
+        }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "Force-hide Win32 HWND when tao's cached WindowFlags::VISIBLE is stale"
+    )]
+    fn ensure_hwnd_hidden(window: &WebviewWindow) {
+        if window.is_visible().unwrap_or(false)
+            && let Ok(hwnd) = window.hwnd()
+        {
+            // SAFETY: `hwnd` is the live Win32 handle of `window` returned by Tauri.
+            unsafe {
+                ShowWindow(hwnd.0, SW_HIDE);
+            }
         }
     }
 
@@ -446,9 +493,37 @@ mod tests {
         let hide_gen = state.begin_hide();
         assert!(state.is_hidden_generation(hide_gen));
 
-        let restore_gen = state.begin_restore().expect("hide should need restore");
-        assert!(state.is_visible_generation(restore_gen));
+        let transition = state.begin_restore().expect("hide should need restore");
+        assert!(transition.was_hidden);
+        assert!(state.is_visible_generation(transition.generation));
         assert!(!state.is_hidden_generation(hide_gen));
+    }
+
+    #[test]
+    fn restore_distinguishes_hidden_wakeup_from_minimized_low_memory() {
+        let state = MemoryState::new();
+        assert!(state.begin_minimize());
+        let from_minimized = state
+            .begin_restore()
+            .expect("minimized low-memory state should need restore");
+        assert!(
+            !from_minimized.was_hidden,
+            "minimized restore must not report hidden-to-visible transition"
+        );
+        state.mark_restored();
+
+        let _ = state.begin_hide();
+        let from_hidden = state
+            .begin_restore()
+            .expect("hidden state should need restore");
+        assert!(
+            from_hidden.was_hidden,
+            "hidden restore must flag tao visibility resync"
+        );
+        assert!(
+            state.begin_restore().is_none(),
+            "subsequent restore while already visible and normal-memory must be a no-op"
+        );
     }
 
     #[test]

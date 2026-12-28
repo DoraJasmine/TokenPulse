@@ -244,9 +244,10 @@ fn setup_tray(
 
 #[allow(clippy::too_many_lines)]
 fn main() -> Result<()> {
-    let Some(_instance_guard) = single_instance::acquire(APP_TITLE) else {
+    let Some(instance_guard) = single_instance::acquire(APP_TITLE) else {
         return Ok(());
     };
+    let activation_watcher = instance_guard.take_activation_watcher();
 
     // If a lightweight headless `tokenpulse-cli web` daemon is currently holding `usage.lock`
     // (for example, started remotely via SSH while the desktop GUI was closed), ask it to stop
@@ -285,6 +286,7 @@ fn main() -> Result<()> {
     let close_data_dir = data_dir.clone();
     let event_memory = memory.clone();
     let setup_memory = memory.clone();
+    let activate_memory = memory.clone();
     let exit_quitting = Arc::clone(&quitting);
     let exit_bounds = Arc::clone(&pending_bounds);
     let exit_data_dir = data_dir.clone();
@@ -366,6 +368,15 @@ fn main() -> Result<()> {
             // relaunches triggered from a silent installer or background updater never stay hidden.
             setup_memory.show_main_window(app.handle());
 
+            let activate_app = app.handle().clone();
+            activation_watcher.start(move || {
+                let handle = activate_app.clone();
+                let mem = activate_memory.clone();
+                let _ = activate_app.run_on_main_thread(move || {
+                    mem.show_main_window(&handle);
+                });
+            });
+
             let event_window = window.clone();
             window.on_window_event(move |event| match event {
                 WindowEvent::Moved(_) => {
@@ -442,5 +453,6 @@ fn main() -> Result<()> {
     if let Some(owned) = owned_server {
         async_runtime::block_on(owned.stop()).context("could not stop the desktop HTTP server")?;
     }
+    drop(instance_guard);
     std::process::exit(exit_code);
 }
