@@ -132,6 +132,7 @@ export function UsageFilterBar({
             active
             size="sm"
             onClick={onClearDay}
+            aria-label={`清除单日 ${selectedDay} 筛选`}
             title={`当前筛选单日 ${selectedDay}，点击返回原区间`}
           >
             <span className="num">单日 {selectedDay.slice(5)}</span>
@@ -143,6 +144,7 @@ export function UsageFilterBar({
             active
             size="sm"
             onClick={onClearBucket}
+            aria-label={`清除时段 ${selectedBucketLabel} 筛选`}
             title={`当前筛选时段 ${selectedBucketLabel}，点击清除时段筛选`}
           >
             <span className="num">时段 {selectedBucketLabel}</span>
@@ -150,6 +152,8 @@ export function UsageFilterBar({
           </Button>
         ) : null}
       </div>
+
+      <span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-border/60 sm:block" />
 
       <FilterDropdown
         allLabel="全部工具"
@@ -161,7 +165,7 @@ export function UsageFilterBar({
 
       {devicePicker}
 
-      {/* Inline Workspace + Model filters at >= 1100px */}
+      {/* Inline Workspace + Model filters at >= 940px */}
       <div className="tp-usage-extra-inline contents">
         <FilterDropdown
           allLabel="全部工作区"
@@ -183,7 +187,7 @@ export function UsageFilterBar({
         />
       </div>
 
-      {/* Collapsed "More filters" popover below 1100px */}
+      {/* Collapsed "More filters" popover below 940px */}
       <div
         ref={moreMenu.containerRef}
         onKeyDown={moreMenu.onKeyDown}
@@ -209,6 +213,21 @@ export function UsageFilterBar({
                 aria-label="更多筛选"
                 className="tp-well tp-popover-panel fixed z-[75] w-[260px] max-w-[var(--menu-available)] space-y-2.5 p-3 shadow-panel"
               >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="t-label">更多筛选</span>
+                  {extraCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeWorkspaces([]);
+                        onChangeModels([]);
+                      }}
+                      className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    >
+                      重置
+                    </button>
+                  ) : null}
+                </div>
                 <div className="space-y-1">
                   <div className="t-micro">工作区</div>
                   <FilterDropdown
@@ -216,6 +235,8 @@ export function UsageFilterBar({
                     ariaLabel="筛选工作区"
                     searchable
                     searchPlaceholder="搜索工作区…"
+                    triggerClassName="w-full"
+                    triggerButtonClassName="!justify-between"
                     value={workspacesSel}
                     onChange={onChangeWorkspaces}
                     options={workspaceOptions}
@@ -228,6 +249,8 @@ export function UsageFilterBar({
                     ariaLabel="筛选模型"
                     searchable
                     searchPlaceholder="搜索模型…"
+                    triggerClassName="w-full"
+                    triggerButtonClassName="!justify-between"
                     value={modelsSel}
                     onChange={onChangeModels}
                     options={modelOptions}
@@ -255,7 +278,12 @@ export function UsageFilterBar({
             onClick={onSyncNow}
           >
             <IconRefresh size={14} className={syncingNow ? "icon-spin" : ""} />
-            <span className="tp-action-label">{syncingNow ? "同步中…" : "立即同步"}</span>
+            <span className="tp-action-label inline-grid place-items-center">
+              <span aria-hidden="true" className="pointer-events-none invisible col-start-1 row-start-1 select-none">
+                立即同步
+              </span>
+              <span className="col-start-1 row-start-1">{syncingNow ? "同步中…" : "立即同步"}</span>
+            </span>
           </Button>
         ) : null}
         <CopyFilterButton copied={linkCopied} onCopy={onCopyFilterLink} />

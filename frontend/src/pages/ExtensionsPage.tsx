@@ -13,15 +13,19 @@ import {
   registerHiddenCachePruner,
   WAKE_EVENT,
 } from "../lib/api";
+import { AnimatedCollapse } from "../components/AnimatedCollapse";
 import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 import { FilterDropdown, type FilterOption } from "../components/FilterDropdown";
 import { HoverCard } from "../components/HoverCard";
+import { Input } from "../components/Input";
+import { MiddleTruncate } from "../components/MiddleTruncate";
 import { Modal } from "../components/Modal";
 import { ProviderMark } from "../components/ProviderMark";
 import { SegmentedTabs } from "../components/SegmentedControl";
+import { toast } from "../components/Toast";
 import {
   IconCheck,
-  IconChevronDown,
   IconChevronRight,
   IconClose,
   IconCopy,
@@ -31,6 +35,7 @@ import {
   IconRefresh,
   IconSearch,
   IconTerminal,
+  KubaiDuotoneIcon,
 } from "../components/Icons";
 
 interface PeerManifestMcp {
@@ -1010,9 +1015,20 @@ export function ExtensionsPage({
 
   const renderMcpList = (rows: McpInventoryRow[], emptyText: string) => {
     if (rows.length === 0) {
+      const searchTrimmed = search.trim();
       return (
-        <div className="border-t border-border/60 px-4 py-8 text-center text-xs text-muted-foreground">
-          {emptyText}
+        <div role="status" aria-live="polite" className="border-t border-border/60">
+          <EmptyState
+            size="row"
+            title={searchTrimmed ? `没有匹配「${searchTrimmed}」的 MCP 配置` : emptyText}
+            action={
+              searchTrimmed ? (
+                <Button variant="ghost" size="sm" onClick={() => setSearch("")}>
+                  清除搜索
+                </Button>
+              ) : undefined
+            }
+          />
         </div>
       );
     }
@@ -1107,13 +1123,18 @@ export function ExtensionsPage({
                           </span>
                         ) : null}
                       </div>
-                      <div
-                        className={`mt-1 truncate pl-4 font-mono text-[11px] ${
-                          summary.diverged ? "text-warning" : "text-muted-foreground"
-                        }`}
-                      >
-                        {summary.text}
-                      </div>
+                      {summary.diverged ? (
+                        <div className="mt-1 truncate pl-4 font-mono text-[11px] text-warning">
+                          {summary.text}
+                        </div>
+                      ) : (
+                        <MiddleTruncate
+                          as="p"
+                          text={summary.text}
+                          maxChars={72}
+                          className="mt-1 pl-4 font-mono text-[11px] text-muted-foreground"
+                        />
+                      )}
                     </div>
 
                     <ToolChipStrip
@@ -1137,9 +1158,24 @@ export function ExtensionsPage({
 
   const renderSkillsList = (rows: SkillInventoryRow[]) => {
     if (rows.length === 0) {
+      const searchTrimmed = search.trim();
       return (
-        <div className="border-t border-border/60 px-4 py-8 text-center text-xs text-muted-foreground">
-          未发现匹配的本地 Skill 技能目录
+        <div role="status" aria-live="polite" className="border-t border-border/60">
+          <EmptyState
+            size="row"
+            title={
+              searchTrimmed
+                ? `没有匹配「${searchTrimmed}」的本地 Skill`
+                : "未发现本地 Skill 技能目录"
+            }
+            action={
+              searchTrimmed ? (
+                <Button variant="ghost" size="sm" onClick={() => setSearch("")}>
+                  清除搜索
+                </Button>
+              ) : undefined
+            }
+          />
         </div>
       );
     }
@@ -1258,8 +1294,8 @@ export function ExtensionsPage({
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
               {tab === "mcp"
-                ? "跨 9 个 AI 编程工具只读查看 MCP 服务器配置；不修改本地文件，密钥永不回显明文"
-                : "跨 .agents 共享库与各工具目录只读查看 SKILL.md、插件与斜杠命令；不修改或同步本地目录"}
+                ? "只读查看各工具 MCP 服务器配置，不修改本地文件，密钥不回显"
+                : "只读查看 .agents 与各工具 SKILL.md、插件与斜杠命令，不修改本地目录"}
             </p>
           </div>
 
@@ -1300,12 +1336,11 @@ export function ExtensionsPage({
               ) : null}
 
               <div className="relative w-full sm:w-64">
-                <IconSearch
-                  size={13}
-                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-                />
-                <input
+                <Input
+                  inputSize="md"
                   type="text"
+                  leadingIcon={<IconSearch size={13} />}
+                  wrapperClassName="w-full"
                   aria-label={
                     tab === "mcp" ? "搜索 MCP 名称、命令或项目" : "搜索 Skill 名称、描述或目录"
                   }
@@ -1318,7 +1353,7 @@ export function ExtensionsPage({
                       ? "搜索 MCP 名称、命令或项目…"
                       : "搜索 Skill 名称、描述或目录…"
                   }
-                  className="h-8 w-full rounded-md border border-border/80 bg-transparent pl-8 pr-7 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                  className={search ? "pr-7" : ""}
                 />
                 {search ? (
                   <button
@@ -1361,7 +1396,7 @@ export function ExtensionsPage({
               )}
             </div>
 
-            <span className="t-caption">仅展示已配置/已安装的工具 · 点击条目只读查看详情</span>
+            <span className="t-caption">点击条目只读查看详情</span>
           </div>
 
           {deviceWarnings.length > 0 ? (
@@ -1371,8 +1406,15 @@ export function ExtensionsPage({
           ) : null}
 
           {error ? (
-            <div role="alert" className="border-t border-border/60 py-2.5 text-xs text-destructive">
-              {error}
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 py-2.5 text-xs text-destructive"
+            >
+              <span>{error}</span>
+              <Button variant="surface" size="sm" onClick={() => load(true)}>
+                <IconRefresh size={11} />
+                <span>重试</span>
+              </Button>
             </div>
           ) : null}
         </div>
@@ -1393,10 +1435,8 @@ export function ExtensionsPage({
               <section className="tp-well min-w-0 overflow-hidden">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                   <div className="flex items-center gap-2">
+                    <KubaiDuotoneIcon kind="shared" size={15} />
                     <h2 className="text-sm font-medium text-foreground">全局 MCP</h2>
-                    <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                      Global
-                    </span>
                     <span className="num rounded bg-secondary px-1.5 py-0.5 t-caption font-medium">
                       {globalMcpRows.length}
                     </span>
@@ -1410,11 +1450,8 @@ export function ExtensionsPage({
               <section className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4">
                   <div className="flex items-center gap-2">
-                    <IconFolder size={15} className="text-muted-foreground" />
+                    <KubaiDuotoneIcon kind="project" size={15} />
                     <h2 className="text-sm font-medium text-foreground">项目级 MCP</h2>
-                    <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                      Project
-                    </span>
                     <span className="num text-xs text-muted-foreground">
                       {projectMcpGroups.length} 个项目 · {totalProjectMcp} 项
                     </span>
@@ -1422,8 +1459,22 @@ export function ExtensionsPage({
                 </div>
 
                 {projectMcpGroups.length === 0 ? (
-                  <div className="border-t border-border/60 px-4 py-6 text-center text-xs text-muted-foreground">
-                    暂无项目级 MCP 配置（已扫描授权工作区下的 .mcp.json 等配置文件）
+                  <div role="status" aria-live="polite" className="border-t border-border/60">
+                    <EmptyState
+                      size="row"
+                      title={
+                        search.trim()
+                          ? `没有匹配「${search.trim()}」的项目级 MCP 配置`
+                          : "暂无项目级 MCP 配置（已扫描授权工作区下的 .mcp.json 等配置文件）"
+                      }
+                      action={
+                        search.trim() ? (
+                          <Button variant="ghost" size="sm" onClick={() => setSearch("")}>
+                            清除搜索
+                          </Button>
+                        ) : undefined
+                      }
+                    />
                   </div>
                 ) : (
                   <div className="divide-y divide-border/60 border-t border-border/60">
@@ -1437,17 +1488,12 @@ export function ExtensionsPage({
                             onClick={() => mcpProjects.toggle(group.key)}
                             className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-secondary/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
                           >
-                            {isOpen ? (
-                              <IconChevronDown
-                                size={14}
-                                className="shrink-0 text-muted-foreground"
-                              />
-                            ) : (
-                              <IconChevronRight
-                                size={14}
-                                className="shrink-0 text-muted-foreground"
-                              />
-                            )}
+                            <IconChevronRight
+                              size={14}
+                              className={`shrink-0 text-muted-foreground motion-safe:transition-transform motion-safe:duration-200 ${
+                                isOpen ? "rotate-90" : ""
+                              }`}
+                            />
                             <IconFolder size={14} className="shrink-0 text-primary/80" />
                             <span className="truncate text-sm font-medium text-foreground">
                               {group.projectName}
@@ -1455,17 +1501,18 @@ export function ExtensionsPage({
                             {showDeviceBadge ? (
                               <DevicePill isLocal={group.isLocal} label={group.deviceLabel} />
                             ) : null}
-                            <span
-                              className="hidden truncate font-mono text-xs text-muted-foreground sm:inline"
-                              title={group.projectPath}
-                            >
-                              {group.projectPath}
-                            </span>
+                            <MiddleTruncate
+                              text={group.projectPath}
+                              maxChars={52}
+                              className="hidden min-w-0 font-mono text-xs text-muted-foreground sm:inline"
+                            />
                             <span className="num ml-auto shrink-0 rounded bg-secondary px-1.5 py-0.5 t-caption">
                               {group.items.length}
                             </span>
                           </button>
-                          {isOpen ? renderMcpList(group.items, "此项目暂无 MCP 配置") : null}
+                          <AnimatedCollapse open={isOpen}>
+                            {renderMcpList(group.items, "此项目暂无 MCP 配置")}
+                          </AnimatedCollapse>
                         </div>
                       );
                     })}
@@ -1480,10 +1527,8 @@ export function ExtensionsPage({
               <section className="tp-well min-w-0 overflow-hidden">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                   <div className="flex items-center gap-2">
+                    <KubaiDuotoneIcon kind="shared" size={15} />
                     <h2 className="text-sm font-medium text-foreground">全局 Skills</h2>
-                    <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                      Global
-                    </span>
                     <span className="num rounded bg-secondary px-1.5 py-0.5 t-caption font-medium">
                       {globalSkillRows.length}
                     </span>
@@ -1498,11 +1543,8 @@ export function ExtensionsPage({
               <section className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4">
                   <div className="flex items-center gap-2">
-                    <IconFolder size={15} className="text-muted-foreground" />
+                    <KubaiDuotoneIcon kind="project" size={15} />
                     <h2 className="text-sm font-medium text-foreground">项目级 Skills</h2>
-                    <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                      Project
-                    </span>
                     <span className="num text-xs text-muted-foreground">
                       {projectSkillGroups.length} 个项目 · {totalProjectSkills} 项
                     </span>
@@ -1510,8 +1552,22 @@ export function ExtensionsPage({
                 </div>
 
                 {projectSkillGroups.length === 0 ? (
-                  <div className="border-t border-border/60 px-4 py-6 text-center text-xs text-muted-foreground">
-                    暂无项目级 Skills（已扫描授权工作区下的 .agents/skills、.claude/skills、.codex/skills 等目录）
+                  <div role="status" aria-live="polite" className="border-t border-border/60">
+                    <EmptyState
+                      size="row"
+                      title={
+                        search.trim()
+                          ? `没有匹配「${search.trim()}」的项目级 Skills`
+                          : "暂无项目级 Skills（已扫描授权工作区下的 .agents/skills 等目录）"
+                      }
+                      action={
+                        search.trim() ? (
+                          <Button variant="ghost" size="sm" onClick={() => setSearch("")}>
+                            清除搜索
+                          </Button>
+                        ) : undefined
+                      }
+                    />
                   </div>
                 ) : (
                   <div className="divide-y divide-border/60 border-t border-border/60">
@@ -1525,17 +1581,12 @@ export function ExtensionsPage({
                             onClick={() => skillProjects.toggle(group.key)}
                             className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-secondary/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
                           >
-                            {isOpen ? (
-                              <IconChevronDown
-                                size={14}
-                                className="shrink-0 text-muted-foreground"
-                              />
-                            ) : (
-                              <IconChevronRight
-                                size={14}
-                                className="shrink-0 text-muted-foreground"
-                              />
-                            )}
+                            <IconChevronRight
+                              size={14}
+                              className={`shrink-0 text-muted-foreground motion-safe:transition-transform motion-safe:duration-200 ${
+                                isOpen ? "rotate-90" : ""
+                              }`}
+                            />
                             <IconFolder size={14} className="shrink-0 text-primary/80" />
                             <span className="truncate text-sm font-medium text-foreground">
                               {group.projectName}
@@ -1543,17 +1594,18 @@ export function ExtensionsPage({
                             {showDeviceBadge ? (
                               <DevicePill isLocal={group.isLocal} label={group.deviceLabel} />
                             ) : null}
-                            <span
-                              className="hidden truncate font-mono text-xs text-muted-foreground sm:inline"
-                              title={group.projectPath}
-                            >
-                              {group.projectPath}
-                            </span>
+                            <MiddleTruncate
+                              text={group.projectPath}
+                              maxChars={52}
+                              className="hidden min-w-0 font-mono text-xs text-muted-foreground sm:inline"
+                            />
                             <span className="num ml-auto shrink-0 rounded bg-secondary px-1.5 py-0.5 t-caption">
                               {group.items.length}
                             </span>
                           </button>
-                          {isOpen ? renderSkillsList(group.items) : null}
+                          <AnimatedCollapse open={isOpen}>
+                            {renderSkillsList(group.items)}
+                          </AnimatedCollapse>
                         </div>
                       );
                     })}
@@ -1565,21 +1617,38 @@ export function ExtensionsPage({
             {skillScope === "plugin" || (skillScope === "all" && totalPluginSkills > 0) ? (
               <section className="tp-well flex min-w-0 flex-col gap-2.5 overflow-hidden py-3">
                 <div className="flex items-center justify-between px-4">
-                  <div>
-                    <h2 className="text-sm font-medium text-foreground">
-                      插件、技能包与斜杠命令
-                    </h2>
-                    <p className="t-caption mt-0.5">
-                      已自动过滤 Agent 内置与禁用插件；同属一个插件或技能目录的子技能已按包折叠归组
-                    </p>
+                  <div className="flex items-start gap-2">
+                    <KubaiDuotoneIcon kind="plugin" size={15} className="mt-0.5" />
+                    <div>
+                      <h2 className="text-sm font-medium text-foreground">
+                        插件、技能包与斜杠命令
+                      </h2>
+                      <p className="t-caption mt-0.5">
+                        已过滤内置与禁用插件，同属一个插件或技能目录的子技能按包折叠
+                      </p>
+                    </div>
                   </div>
-                  <span className="num t-caption">
+                  <span className="num shrink-0 t-caption">
                     {pluginSkillGroups.length} 组 · {totalPluginSkills} 项
                   </span>
                 </div>
                 {pluginSkillGroups.length === 0 ? (
-                  <div className="border-t border-border/60 py-10 text-center text-xs text-muted-foreground">
-                    未发现匹配的外部插件、技能包或斜杠命令
+                  <div role="status" aria-live="polite" className="border-t border-border/60">
+                    <EmptyState
+                      size="row"
+                      title={
+                        search.trim()
+                          ? `没有匹配「${search.trim()}」的插件、技能包或斜杠命令`
+                          : "未发现外部插件、技能包或斜杠命令"
+                      }
+                      action={
+                        search.trim() ? (
+                          <Button variant="ghost" size="sm" onClick={() => setSearch("")}>
+                            清除搜索
+                          </Button>
+                        ) : undefined
+                      }
+                    />
                   </div>
                 ) : (
                   <div className="divide-y divide-border/60 border-t border-border/60">
@@ -1599,17 +1668,12 @@ export function ExtensionsPage({
                             onClick={() => skillBundles.toggle(grp.key)}
                             className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-secondary/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
                           >
-                            {isOpen ? (
-                              <IconChevronDown
-                                size={14}
-                                className="shrink-0 text-muted-foreground"
-                              />
-                            ) : (
-                              <IconChevronRight
-                                size={14}
-                                className="shrink-0 text-muted-foreground"
-                              />
-                            )}
+                            <IconChevronRight
+                              size={14}
+                              className={`shrink-0 text-muted-foreground motion-safe:transition-transform motion-safe:duration-200 ${
+                                isOpen ? "rotate-90" : ""
+                              }`}
+                            />
                             <ProviderMark tool={grp.tool} label={grp.toolLabel} size={14} />
                             <span className="truncate text-sm font-medium text-foreground">
                               {grp.groupName}
@@ -1625,7 +1689,7 @@ export function ExtensionsPage({
                             </span>
                           </button>
 
-                          {isOpen ? (
+                          <AnimatedCollapse open={isOpen}>
                             <div className="divide-y divide-border/60 border-t border-border/60">
                               {grp.items.map((sk) => (
                                 <button
@@ -1656,7 +1720,7 @@ export function ExtensionsPage({
                                 </button>
                               ))}
                             </div>
-                          ) : null}
+                          </AnimatedCollapse>
                         </div>
                       );
                     })}
@@ -1708,9 +1772,12 @@ export function ExtensionsPage({
                               </span>
                             ) : null}
                           </div>
-                          <div className="truncate font-mono text-[10px] text-muted-foreground">
-                            {srv.target}
-                          </div>
+                          <MiddleTruncate
+                            as="p"
+                            text={srv.target}
+                            maxChars={60}
+                            className="font-mono text-[10px] text-muted-foreground"
+                          />
                         </div>
                         <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
                           {srv.transport}
@@ -1751,14 +1818,15 @@ export function ExtensionsPage({
                   <span>只读</span>
                 </span>
               </div>
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="sm"
                 aria-label="关闭 MCP 详情"
                 onClick={() => setMcpDetail(null)}
-                className="rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                className="h-7 w-7 shrink-0 justify-center px-0 text-muted-foreground hover:text-foreground"
               >
                 <IconClose size={14} />
-              </button>
+              </Button>
             </div>
 
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 border-y border-border/60 py-3 text-xs">
@@ -1869,14 +1937,15 @@ export function ExtensionsPage({
                   </p>
                 ) : null}
               </div>
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="sm"
                 aria-label="关闭 Skill 预览"
                 onClick={() => setSkillViewer(null)}
-                className="shrink-0 rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                className="h-7 w-7 shrink-0 justify-center px-0 text-muted-foreground hover:text-foreground"
               >
                 <IconClose size={14} />
-              </button>
+              </Button>
             </div>
 
             {skillViewer.entries.length > 1 ? (
@@ -1911,18 +1980,22 @@ export function ExtensionsPage({
             <div className="flex items-center justify-end gap-2">
               {!skillViewer.loading && skillViewer.content ? (
                 <Button
+                  variant="surface"
                   size="md"
                   onClick={() => {
                     navigator.clipboard
                       ?.writeText(skillViewer.content)
                       .then(() => {
                         setCopiedSkill(true);
+                        toast.success("已复制 SKILL.md 内容");
                         setTimeout(() => setCopiedSkill(false), 1800);
                       })
-                      .catch(() => {});
+                      .catch(() => {
+                        toast.error("复制失败，请手动选中复制");
+                      });
                   }}
                 >
-                  {copiedSkill ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                  {copiedSkill ? <IconCheck size={12} className="text-success" /> : <IconCopy size={12} />}
                   <span>{copiedSkill ? "已复制" : "复制内容"}</span>
                 </Button>
               ) : null}

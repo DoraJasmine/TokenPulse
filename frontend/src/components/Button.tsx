@@ -27,7 +27,7 @@ export function Button({
       type={type}
       data-variant={variant}
       data-active={active || undefined}
-      className={`tp-tool-btn inline-flex touch-manipulation items-center gap-1.5 whitespace-nowrap text-xs transition-[color,background-color,border-color,box-shadow,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100 ${sizes[size]} ${className}`}
+      className={`tp-tool-btn inline-flex touch-manipulation items-center gap-1.5 whitespace-nowrap text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-50 ${sizes[size]} ${className}`}
     />
   );
 }
@@ -44,13 +44,13 @@ export function FilterTrigger({ open, suffix, children, className = "", ...props
       aria-haspopup="listbox"
       {...props}
       aria-expanded={open}
-      className={`justify-between ${className}`}
+      className={`justify-center ${className}`}
     >
       <span className="flex min-w-0 items-center gap-1.5 truncate">{children}</span>
       {suffix}
       <IconChevronDown
-        size={13}
-        className={`shrink-0 opacity-60 transition-transform duration-150 ${open ? "rotate-180" : ""}`}
+        size={12}
+        className={`shrink-0 opacity-50 transition-[transform,opacity] duration-200 ease-[var(--ease-out)] ${open ? "rotate-180 opacity-85" : ""}`}
       />
     </Button>
   );

@@ -9,7 +9,9 @@ import {
   pickSeriesColor,
 } from "../lib/format";
 import { formatLocalYmd, formatShortCnDate, niceChartScale } from "../lib/visualStats";
+import { isScrollHoverSuppressed, subscribeScrollStart } from "../lib/scrollHoverGuard";
 import { SingleSelect } from "./FilterDropdown";
+import { IconTrendUp } from "./Icons";
 
 export type PerfMetric = "speed" | "ttft" | "cache";
 type StatMode = "avg" | "p50" | "p95";
@@ -377,8 +379,10 @@ export function PerformanceTrendChart({
     return list;
   }, [count, plotW]);
 
+  useEffect(() => subscribeScrollStart(() => setHoverIdx(null)), []);
+
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (count === 0) return;
+    if (count === 0 || isScrollHoverSuppressed()) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = e.clientX - rect.left - PAD_LEFT;
     const ratio = Math.max(0, Math.min(1, relX / plotW));
@@ -435,7 +439,7 @@ export function PerformanceTrendChart({
                   type="button"
                   onClick={() => setShowCacheBars((v) => !v)}
                   aria-pressed={showCacheBars}
-                  className={`h-7 rounded-md px-2 text-[11px] font-medium transition-colors ${
+                  className={`h-7 rounded-md px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                     showCacheBars
                       ? "bg-well-strong text-foreground"
                       : "text-muted-foreground hover:bg-well-strong/60"
@@ -511,10 +515,19 @@ export function PerformanceTrendChart({
         <div className="skeleton w-full" style={{ height }} />
       ) : count === 0 || availableSeries.length === 0 ? (
         <div
-          className="flex items-center justify-center rounded-lg border border-dashed border-border/50 text-xs text-muted-foreground"
+          role="status"
+          className="flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground"
           style={{ height }}
         >
-          所选范围内暂无符合条件的{metric === "speed" ? "生成速度" : metric === "ttft" ? "首字延迟" : "缓存"}采样
+          <span
+            aria-hidden="true"
+            className="flex h-9 w-9 items-center justify-center rounded-lg bg-foreground/[0.05] text-muted-foreground"
+          >
+            <IconTrendUp size={16} />
+          </span>
+          <span>
+            所选范围内暂无符合条件的{metric === "speed" ? "生成速度" : metric === "ttft" ? "首字延迟" : "缓存"}采样
+          </span>
         </div>
       ) : (
         <>

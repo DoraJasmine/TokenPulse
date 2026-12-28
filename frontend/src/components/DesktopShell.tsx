@@ -15,18 +15,21 @@ import {
   getDesktopVersion,
   isDesktopRuntime,
 } from "../lib/desktop";
+import { AnimatedCollapse } from "./AnimatedCollapse";
+import { MiddleTruncate } from "./MiddleTruncate";
 import { ProviderMark } from "./ProviderMark";
 import {
   BrandMark,
   IconBlocks,
   IconCheck,
-  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
   IconInsights,
   IconMonitor,
   IconMoon,
   IconOverview,
+  IconPanelLeftClose,
+  IconPanelLeftOpen,
   IconRefresh,
   IconSearch,
   IconSessions,
@@ -241,20 +244,9 @@ export function DesktopShell({
             aria-expanded={!sidebarCollapsed}
             aria-label={sidebarLabel}
             title={`${sidebarLabel} (Ctrl+B)`}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 motion-safe:active:scale-[0.96]"
           >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <rect
-                x="1.5"
-                y="2.5"
-                width="13"
-                height="11"
-                rx="2"
-                stroke="currentColor"
-                strokeWidth="1.5"
-              />
-              <path d="M5.5 2.5v11" stroke="currentColor" strokeWidth="1.5" />
-            </svg>
+            {sidebarCollapsed ? <IconPanelLeftOpen size={14} /> : <IconPanelLeftClose size={14} />}
           </button>
 
           <div className="flex items-center gap-0.5">
@@ -287,7 +279,11 @@ export function DesktopShell({
             {breadcrumbSub ? (
               <>
                 <span className="text-muted-foreground/50">/</span>
-                <span className="max-w-[200px] truncate text-foreground/85">{breadcrumbSub}</span>
+                <MiddleTruncate
+                  text={breadcrumbSub}
+                  maxChars={32}
+                  className="max-w-[220px] text-foreground/85"
+                />
               </>
             ) : null}
             {meta?.readOnly ? (
@@ -302,8 +298,9 @@ export function DesktopShell({
         <button
           type="button"
           onClick={onOpenCommandPalette}
+          aria-label={t("command_palette")}
           title={`${t("command_palette")} (Ctrl+K)`}
-          className="hidden h-7 w-64 items-center justify-between rounded-md border border-border/80 bg-background/70 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-secondary/70 hover:text-foreground md:flex lg:w-80"
+          className="hidden h-7 w-64 items-center justify-between rounded-md border border-border/80 bg-background/70 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-secondary/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 md:flex lg:w-80"
         >
           <span className="inline-flex items-center gap-1.5 truncate">
             <IconSearch size={12} />
@@ -311,7 +308,7 @@ export function DesktopShell({
               {lang === "en" ? "Search" : "搜索或跳转"}
             </span>
           </span>
-          <kbd className="rounded border border-border/70 bg-card px-1 py-0.5 font-mono text-[10px]">
+          <kbd className="rounded border border-border/80 bg-secondary/70 px-1 py-0.5 font-mono text-[10px]">
             {platform === "macos" ? "⌘K" : "Ctrl K"}
           </kbd>
         </button>
@@ -323,7 +320,7 @@ export function DesktopShell({
             onClick={onOpenCommandPalette}
             aria-label={t("command_palette")}
             title={`${t("command_palette")} (Ctrl+K)`}
-            className="mr-1 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground md:hidden"
+            className="mr-1 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 md:hidden"
           >
             <IconSearch size={13} />
           </button>
@@ -334,7 +331,7 @@ export function DesktopShell({
             onClick={onRefresh}
             aria-label={refreshing ? t("rescanning") : t("rescan_now")}
             title={refreshing ? t("rescanning") : `${t("rescan_now")} (Ctrl+R)`}
-            className="mr-1.5 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40"
+            className="mr-1.5 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-40"
           >
             <IconRefresh size={13} className={refreshing ? "icon-spin text-primary" : ""} />
           </button>
@@ -345,7 +342,7 @@ export function DesktopShell({
                 type="button"
                 aria-label="Minimize"
                 onClick={desktopMinimize}
-                className="inline-flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                className="inline-flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
               >
                 <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
                   <path d="M1 5.5h8" stroke="currentColor" strokeWidth="1.2" />
@@ -359,7 +356,7 @@ export function DesktopShell({
                     .then(setMaximized)
                     .catch(() => {});
                 }}
-                className="inline-flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                className="inline-flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
               >
                 {maximized ? (
                   <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
@@ -394,7 +391,7 @@ export function DesktopShell({
                 type="button"
                 aria-label="Close"
                 onClick={desktopClose}
-                className="inline-flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
+                className="inline-flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
               >
                 <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
                   <path
@@ -414,7 +411,7 @@ export function DesktopShell({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Zone 2: Collapsible Grouped Sidebar — icons keep fixed X/Y coordinates across fold/expand */}
         <aside
-          className={`flex shrink-0 flex-col overflow-hidden border-r border-border/55 bg-sidebar transition-[width] duration-200 [transition-timing-function:var(--ease-in-out)] motion-reduce:transition-none ${
+          className={`flex shrink-0 flex-col overflow-hidden border-r border-border/55 bg-sidebar transition-[width] duration-[280ms] [transition-timing-function:cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
             sidebarCollapsed ? "w-[56px]" : "w-[200px]"
           }`}
         >
@@ -424,8 +421,10 @@ export function DesktopShell({
             </span>
             <div
               aria-hidden={sidebarCollapsed}
-              className={`min-w-0 overflow-hidden transition-opacity duration-150 motion-reduce:transition-none ${
-                sidebarCollapsed ? "pointer-events-none opacity-0" : "opacity-100"
+              className={`min-w-0 overflow-hidden transition-opacity motion-reduce:transition-none ${
+                sidebarCollapsed
+                  ? "pointer-events-none opacity-0 duration-100"
+                  : "opacity-100 duration-150 delay-75"
               }`}
             >
               <div className="truncate whitespace-nowrap text-xs font-semibold text-foreground">
@@ -449,8 +448,10 @@ export function DesktopShell({
                 <div className="relative flex h-6 items-center px-[12.5px]">
                   <span
                     aria-hidden={sidebarCollapsed}
-                    className={`whitespace-nowrap text-[11px] font-medium text-muted-foreground/80 transition-opacity duration-150 motion-reduce:transition-none ${
-                      sidebarCollapsed ? "pointer-events-none opacity-0" : "opacity-100"
+                    className={`whitespace-nowrap text-[11px] font-medium text-muted-foreground/80 transition-opacity motion-reduce:transition-none ${
+                      sidebarCollapsed
+                        ? "pointer-events-none opacity-0 duration-100"
+                        : "opacity-100 duration-150 delay-75"
                     }`}
                   >
                     {group.label}
@@ -469,12 +470,16 @@ export function DesktopShell({
                   const active = isNavActive(item);
                   const isSettingsItem = id === "settings";
                   const showSettingsChildren = isSettingsItem && settingsExpanded && !sidebarCollapsed;
+                  const railTooltip =
+                    isSettingsItem && outdatedRemoteCount > 0
+                      ? `${label} · ${outdatedRemoteTitle} (Ctrl+${shortcut})`
+                      : `${label} (Ctrl+${shortcut})`;
                   return (
                     <div key={key} className="space-y-0.5">
                       <button
                         type="button"
                         aria-current={active ? "page" : undefined}
-                        aria-label={sidebarCollapsed ? label : undefined}
+                        aria-label={sidebarCollapsed ? railTooltip : undefined}
                         aria-expanded={isSettingsItem && !sidebarCollapsed ? showSettingsChildren : undefined}
                         onClick={() => {
                           if (isSettingsItem) {
@@ -488,26 +493,39 @@ export function DesktopShell({
                           }
                           onTabChange(id);
                         }}
-                        title={sidebarCollapsed ? `${label} (Ctrl+${shortcut})` : undefined}
-                        className={`group relative flex h-8 w-full items-center overflow-hidden rounded-md pl-[12.5px] pr-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
+                        title={sidebarCollapsed ? railTooltip : undefined}
+                        className={`group relative flex h-8 w-full touch-manipulation items-center overflow-hidden rounded-md pl-[12.5px] pr-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
                           active
                             ? "bg-primary/[0.12] font-medium text-foreground"
                             : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
                         }`}
                       >
-                        {active ? (
-                          <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-primary" />
-                        ) : null}
-                        <Icon
-                          size={15}
-                          className={`shrink-0 ${
-                            active ? "text-primary" : "text-muted-foreground group-hover:text-foreground"
+                        <span
+                          aria-hidden="true"
+                          className={`absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-primary transition-[opacity,transform] duration-150 motion-reduce:transition-none ${
+                            active ? "scale-y-100 opacity-100" : "scale-y-50 opacity-0"
                           }`}
                         />
+                        <span className="relative inline-flex shrink-0 items-center justify-center">
+                          <Icon
+                            size={15}
+                            className={
+                              active ? "text-primary" : "text-muted-foreground transition-colors group-hover:text-foreground"
+                            }
+                          />
+                          {sidebarCollapsed && isSettingsItem && outdatedRemoteCount > 0 ? (
+                            <span
+                              aria-hidden="true"
+                              className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-warning ring-2 ring-sidebar"
+                            />
+                          ) : null}
+                        </span>
                         <span
                           aria-hidden={sidebarCollapsed}
-                          className={`ml-2.5 flex min-w-0 flex-1 items-center justify-between transition-opacity duration-150 motion-reduce:transition-none ${
-                            sidebarCollapsed ? "pointer-events-none opacity-0" : "opacity-100"
+                          className={`ml-2.5 flex min-w-0 flex-1 items-center justify-between transition-opacity motion-reduce:transition-none ${
+                            sidebarCollapsed
+                              ? "pointer-events-none opacity-0 duration-100"
+                              : "opacity-100 duration-150 delay-75"
                           }`}
                         >
                           <span className="truncate whitespace-nowrap">{label}</span>
@@ -521,11 +539,12 @@ export function DesktopShell({
                                   {outdatedRemoteCount}
                                 </span>
                               ) : null}
-                              {showSettingsChildren ? (
-                                <IconChevronDown size={12} className="text-muted-foreground/80" />
-                              ) : (
-                                <IconChevronRight size={12} className="text-muted-foreground/80" />
-                              )}
+                              <IconChevronRight
+                                size={12}
+                                className={`text-muted-foreground/80 transition-transform duration-200 motion-reduce:transition-none ${
+                                  showSettingsChildren ? "rotate-90" : ""
+                                }`}
+                              />
                             </span>
                           ) : (
                             <span
@@ -538,45 +557,47 @@ export function DesktopShell({
                         </span>
                       </button>
 
-                      {showSettingsChildren ? (
-                        <div className="ml-3 space-y-0.5 border-l border-border/70 pl-2 pt-0.5">
-                          {SETTINGS_SUB_ITEMS.map((sub) => {
-                            const SubIcon = sub.icon;
-                            const showCount = sub.id === "sync" && outdatedRemoteCount > 0;
-                            const subActive =
-                              activeTab === "settings" && activeSettingsSection === sub.id;
-                            return (
-                              <button
-                                key={sub.id}
-                                type="button"
-                                onClick={() =>
-                                  onTabChange("settings", { settingsSection: sub.id })
-                                }
-                                aria-current={subActive ? "page" : undefined}
-                                className={`flex w-full items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
-                                  subActive
-                                    ? "bg-accent font-medium text-accent-foreground"
-                                    : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
-                                }`}
-                              >
-                                <span className="flex items-center gap-1.5">
-                                  <SubIcon size={13} className="shrink-0" />
-                                  <span className="whitespace-nowrap">
-                                    {lang === "en" ? sub.labelEn : sub.labelZh}
+                      {isSettingsItem ? (
+                        <AnimatedCollapse open={showSettingsChildren}>
+                          <div className="ml-3 space-y-0.5 border-l border-border/70 pl-2 pt-0.5">
+                            {SETTINGS_SUB_ITEMS.map((sub) => {
+                              const SubIcon = sub.icon;
+                              const showCount = sub.id === "sync" && outdatedRemoteCount > 0;
+                              const subActive =
+                                activeTab === "settings" && activeSettingsSection === sub.id;
+                              return (
+                                <button
+                                  key={sub.id}
+                                  type="button"
+                                  onClick={() =>
+                                    onTabChange("settings", { settingsSection: sub.id })
+                                  }
+                                  aria-current={subActive ? "page" : undefined}
+                                  className={`flex w-full items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
+                                    subActive
+                                      ? "bg-accent font-medium text-accent-foreground"
+                                      : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
+                                  }`}
+                                >
+                                  <span className="flex min-w-0 items-center gap-1.5">
+                                    <SubIcon size={13} className="shrink-0" />
+                                    <span className="truncate whitespace-nowrap">
+                                      {lang === "en" ? sub.labelEn : sub.labelZh}
+                                    </span>
                                   </span>
-                                </span>
-                                {showCount ? (
-                                  <span
-                                    title={outdatedRemoteTitle}
-                                    className="num shrink-0 rounded-full bg-warning/15 px-1 py-0.5 text-[10px] font-medium text-warning"
-                                  >
-                                    {outdatedRemoteCount}
-                                  </span>
-                                ) : null}
-                              </button>
-                            );
-                          })}
-                        </div>
+                                  {showCount ? (
+                                    <span
+                                      title={outdatedRemoteTitle}
+                                      className="num shrink-0 rounded-full bg-warning/15 px-1 py-0.5 text-[10px] font-medium text-warning"
+                                    >
+                                      {outdatedRemoteCount}
+                                    </span>
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </AnimatedCollapse>
                       ) : null}
                     </div>
                   );
@@ -597,8 +618,10 @@ export function DesktopShell({
               <span className={`h-2 w-2 shrink-0 rounded-full ${liveDotClass}`} />
               <div
                 aria-hidden={sidebarCollapsed}
-                className={`min-w-0 flex-1 overflow-hidden transition-opacity duration-150 motion-reduce:transition-none ${
-                  sidebarCollapsed ? "pointer-events-none opacity-0" : "opacity-100"
+                className={`min-w-0 flex-1 overflow-hidden transition-opacity motion-reduce:transition-none ${
+                  sidebarCollapsed
+                    ? "pointer-events-none opacity-0 duration-100"
+                    : "opacity-100 duration-150 delay-75"
                 }`}
               >
                 <div className="num truncate whitespace-nowrap font-medium text-foreground/90">
@@ -742,16 +765,18 @@ export function DesktopShell({
           <button
             type="button"
             onClick={onToggleCurrency}
+            aria-label={lang === "en" ? `Switch currency (${currency})` : `切换币种（当前 ${currency}）`}
             title={lang === "en" ? "Switch currency" : "切换币种"}
-            className="h-[20px] rounded px-1.5 font-mono text-[10px] font-medium hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            className="h-[20px] rounded px-1.5 font-mono text-[10px] font-medium transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             {currency}
           </button>
           <button
             type="button"
             onClick={toggleLang}
+            aria-label={lang === "en" ? "Switch language" : "切换语言"}
             title={lang === "en" ? "Switch language" : "切换语言"}
-            className="h-[20px] rounded px-1.5 text-[10px] font-medium hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            className="h-[20px] rounded px-1.5 text-[10px] font-medium transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             {lang === "zh-CN" ? "中" : "EN"}
           </button>

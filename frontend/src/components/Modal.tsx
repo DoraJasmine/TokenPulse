@@ -49,11 +49,12 @@ export function Modal({
   const backdropDown = useRef(false);
   const [rendered, setRendered] = useState(open);
 
+  if (open && !rendered) {
+    setRendered(true);
+  }
+
   useEffect(() => {
-    if (open) {
-      setRendered(true);
-      return;
-    }
+    if (open) return;
     if (!rendered) return;
     const reduced =
       typeof window !== "undefined" &&
@@ -62,13 +63,13 @@ export function Modal({
       setRendered(false);
       return;
     }
-    const timer = window.setTimeout(() => setRendered(false), 110);
+    const timer = window.setTimeout(() => setRendered(false), 135);
     return () => window.clearTimeout(timer);
   }, [open, rendered]);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
-    if (!open || !panel) return;
+    if (!open || !rendered || !panel) return;
     const entry = { id, panel, opener: document.activeElement };
     const background = stack.at(-1)?.panel ?? document.getElementById("root");
     if (background) background.inert = true;
@@ -94,7 +95,7 @@ export function Modal({
         entry.opener.focus({ preventScroll: true });
       }
     };
-  }, [open, id, initialFocusRef]);
+  }, [open, rendered, id, initialFocusRef]);
 
   useLayoutEffect(() => {
     if (!open) return;

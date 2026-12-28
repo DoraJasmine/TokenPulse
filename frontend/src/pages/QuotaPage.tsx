@@ -1,10 +1,10 @@
 import { hasQuotaIdentity } from "../lib/quotaIdentity";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, FormEvent, KeyboardEvent, ReactNode } from "react";
+import { AnimatedCollapse } from "../components/AnimatedCollapse";
 import { Modal } from "../components/Modal";
 import { Button } from "../components/Button";
 import {
-  IconChevronDown,
   IconChevronRight,
   IconClock,
   IconCoins,
@@ -16,9 +16,11 @@ import { EmptyState } from "../components/EmptyState";
 import { HoverCard } from "../components/HoverCard";
 import { useDelayedFlag } from "../hooks/useDelayedFlag";
 import { Input } from "../components/Input";
+import { MiddleTruncate } from "../components/MiddleTruncate";
 import { PlanTierBadge } from "../components/PlanTierBadge";
 import { ProviderMark } from "../components/ProviderMark";
 import { SettingRow } from "../components/SettingRow";
+import { toast } from "../components/Toast";
 import { QuotaDetails } from "../components/quota/QuotaDetails";
 import { QuotaRemainingBar } from "../components/quota/QuotaLinearMeter";
 import { QuotaResetTimeline } from "../components/quota/QuotaResetTimeline";
@@ -938,12 +940,20 @@ function ProviderHeading({
   const detailText = historical
     ? `上次采集于 ${fetchedLabel}。检测到该工具已切换至其他账号，系统保留了此账号的只读快照；切回登录后将自动恢复实时刷新。`
     : freshness.detail;
+  const cardStatusSurface =
+    variant !== "card"
+      ? ""
+      : historical
+        ? "h-[18px] rounded-full bg-foreground/[0.06] px-2"
+        : freshness.kind === "expired"
+          ? "h-[18px] rounded-full bg-destructive/12 px-2"
+          : freshness.kind === "cached" || freshness.kind === "unavailable"
+            ? "h-[18px] rounded-full bg-warning/12 px-2"
+            : "h-[18px] rounded-full px-1";
   const statusTrigger = (
     <span
       tabIndex={0}
-      className={`inline-flex cursor-default items-center gap-1 whitespace-nowrap rounded text-[10px] font-medium leading-4 outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
-        variant === "card" ? "h-[18px] rounded-full bg-foreground/[0.055] px-2" : ""
-      } ${badgeTone}`}
+      className={`inline-flex cursor-default items-center gap-1 whitespace-nowrap rounded text-[10px] font-medium leading-4 outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${cardStatusSurface} ${badgeTone}`}
     >
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${badgeDot}`} />
       <span>{badgeText}</span>
@@ -1316,6 +1326,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
     try {
       await operation();
       setNotice(success);
+      toast.success(success, { id: "quota-settings-notice" });
       return true;
     } catch (error) {
       setFailure(quotaError(error, fallback));
@@ -1595,7 +1606,12 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                   }}
                   className="num inline-flex h-4 items-center gap-0.5 rounded px-1 text-[10px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                 >
-                  {secondaryExpanded ? <IconChevronDown size={10} /> : <IconChevronRight size={10} />}
+                  <IconChevronRight
+                    size={10}
+                    className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                      secondaryExpanded ? "rotate-90" : ""
+                    }`}
+                  />
                   <span>{secondaryExpanded ? "收起" : `+${secondaryWindows.length} 窗`}</span>
                 </button>
               ) : null}
@@ -1854,23 +1870,24 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                 type="button"
                 aria-expanded={showDuplicateAccounts}
                 onClick={() => setShowDuplicateAccounts((prev) => !prev)}
-                className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
+                className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
               >
                 <span className="flex items-center gap-1.5">
-                  {showDuplicateAccounts ? (
-                    <IconChevronDown size={13} className="shrink-0" />
-                  ) : (
-                    <IconChevronRight size={13} className="shrink-0" />
-                  )}
+                  <IconChevronRight
+                    size={13}
+                    className={`shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                      showDuplicateAccounts ? "rotate-90" : ""
+                    }`}
+                  />
                   <span className="num">
                     已自动折叠 {duplicateConfigured.length} 张同账号设备卡片（与上方共享同一官方额度）
                   </span>
                 </span>
-                <span className="shrink-0 text-[11px] text-primary">
+                <span className="shrink-0 text-[11px] font-medium text-primary">
                   {showDuplicateAccounts ? "收起" : "展开单独查看"}
                 </span>
               </button>
-              {showDuplicateAccounts ? (
+              <AnimatedCollapse open={showDuplicateAccounts}>
                 <div className="grid gap-3 border-t border-border/60 p-3 sm:grid-cols-2 xl:grid-cols-3">
                   {duplicateConfigured.map((provider) => {
                     const cardId = providerCardId(provider);
@@ -1883,8 +1900,8 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                           setSelectedId((prev) => (prev === cardId ? null : cardId));
                         }}
                         tabIndex={0}
-onKeyDown={activateQuotaCard}
-className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                        onKeyDown={activateQuotaCard}
+                        className={`flex min-w-0 cursor-pointer flex-col gap-2.5 rounded-lg p-3.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                           active ? "bg-primary/5" : "hover:bg-well-strong/60"
                         }`}
                       >
@@ -1905,7 +1922,7 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
                     );
                   })}
                 </div>
-              ) : null}
+              </AnimatedCollapse>
             </div>
           ) : null}
           </div>
@@ -1932,18 +1949,121 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
           );
         const urgentRows = ranked.filter((r) => r.rank < 3);
         const unconfiguredRows = ranked.filter((r) => r.rank >= 3);
-        const hiddenUnconfiguredCount =
-          !showAllUnconfigured && unconfiguredRows.length > 3
-            ? unconfiguredRows.length - 3
-            : 0;
-        const visibleRows = [
-          ...urgentRows,
-          ...(hiddenUnconfiguredCount > 0 ? unconfiguredRows.slice(0, 3) : unconfiguredRows),
-        ];
+        const primaryUnconfiguredRows = unconfiguredRows.slice(0, 3);
+        const extraUnconfiguredRows = unconfiguredRows.slice(3);
+        const primaryVisibleRows = [...urgentRows, ...primaryUnconfiguredRows];
 
         const previewTools = Array.from(
           new Map(ranked.map((r) => [r.provider.tool, r.provider.label])).entries(),
         ).slice(0, 5);
+
+        const renderUnavailableRow = ({
+          provider,
+          status,
+          rank,
+        }: {
+          provider: ProviderQuota;
+          status: ReturnType<typeof resolveUnavailableStatus>;
+          rank: number;
+        }) => {
+          const cardId = providerCardId(provider);
+          const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
+          const reasonHint = provider.reason ? quotaMessage(provider.reason) : status.hint;
+          const badgeTone =
+            rank === 0
+              ? "bg-destructive/15 text-destructive"
+              : rank === 1 || status.tone === "warning"
+                ? "bg-warning/15 text-warning"
+                : "bg-foreground/[0.07] text-muted-foreground";
+          const toolMeta = data?.quotaTools?.find((t) => t.provider === provider.provider);
+          const hasConfigSection =
+            toolMeta?.capabilities?.configurable ??
+            (provider.provider === "openai" ||
+              provider.provider === "kimi" ||
+              provider.provider === "antigravity");
+          const showConfigure = rank >= 3 && hasConfigSection;
+
+          return (
+            <div
+              key={cardId}
+              className={`relative -mx-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 py-2.5 transition-colors ${
+                active ? "bg-primary/5" : "hover:bg-foreground/[0.035]"
+              }`}
+            >
+              <button
+                type="button"
+                aria-expanded={active}
+                aria-label={`查看 ${provider.label} 详情`}
+                onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
+                className="tp-quota-card-trigger absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              />
+              <div className="pointer-events-none relative min-w-0">
+                <div className="flex min-w-0 flex-wrap items-center gap-[7px]">
+                  <ProviderMark tool={provider.tool} size={15} />
+                  <span className="truncate text-[12.5px] font-medium text-foreground">
+                    {provider.label}
+                  </span>
+                  {devices.length > 1 ? <DeviceBadge provider={provider} /> : null}
+                  <span className="pointer-events-auto relative z-[1]">
+                    <HoverCard
+                      widthClassName="w-[260px] max-w-[90vw]"
+                      trigger={
+                        <span
+                          tabIndex={0}
+                          className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${badgeTone}`}
+                        >
+                          {status.label}
+                        </span>
+                      }
+                      content={
+                        <div className="space-y-1 text-[11px]">
+                          <p className="font-semibold text-foreground">
+                            {provider.label} · {status.label}
+                          </p>
+                          <p className="leading-relaxed text-muted-foreground">{reasonHint}</p>
+                        </div>
+                      }
+                    />
+                  </span>
+                </div>
+                <p
+                  className="t-caption mt-0.5 truncate pl-[22px]"
+                  title={reasonHint}
+                >
+                  {reasonHint}
+                </p>
+              </div>
+              <div className="relative z-[1]">
+                {showConfigure ? (
+                  <Button
+                    size="sm"
+                    variant="surface"
+                    onClick={() => {
+                      const config = document.getElementById("quota-config");
+                      config?.scrollIntoView({ behavior: "smooth", block: "start" });
+                      config?.querySelector<HTMLElement>("h2, button:not(:disabled), input:not(:disabled)")
+                        ?.focus({ preventScroll: true });
+                    }}
+                  >
+                    去配置
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="surface"
+                    disabled={quota.loading || isReadOnly}
+                    title={isReadOnly ? "只读模式不支持刷新" : undefined}
+                    onClick={() => {
+                      if (!isReadOnly) quota.refresh();
+                    }}
+                  >
+                    重试
+                  </Button>
+                )}
+              </div>
+            </div>
+          );
+        };
 
         return (
           <section
@@ -1957,11 +2077,12 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
                 onClick={() => setShowUnavailable((prev) => !prev)}
                 className="group flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
               >
-                {showUnavailable ? (
-                  <IconChevronDown size={13} className="shrink-0 text-muted-foreground" />
-                ) : (
-                  <IconChevronRight size={13} className="shrink-0 text-muted-foreground" />
-                )}
+                <IconChevronRight
+                  size={13}
+                  className={`shrink-0 text-muted-foreground transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                    showUnavailable ? "rotate-90" : ""
+                  }`}
+                />
                 <h2 className="t-label">未就绪的额度来源</h2>
                 <span className="t-caption num">
                   {ranked.length} 项 · 按紧迫度排序
@@ -1975,11 +2096,11 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
                 ) : null}
               </button>
               <div className="flex items-center gap-2">
-                {showUnavailable && unconfiguredRows.length > 3 && showAllUnconfigured ? (
+                {showUnavailable && extraUnconfiguredRows.length > 0 && showAllUnconfigured ? (
                   <button
                     type="button"
                     onClick={() => setShowAllUnconfigured(false)}
-                    className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                    className="rounded px-1 text-[11px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   >
                     收起未配置项
                   </button>
@@ -1994,123 +2115,33 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
               </div>
             </div>
 
-            {showUnavailable ? (
-              <>
-                <div className="divide-y divide-border/50 border-t border-border/50">
-                  {visibleRows.map(({ provider, status, rank }) => {
-                const cardId = providerCardId(provider);
-                const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
-                const reasonHint = provider.reason ? quotaMessage(provider.reason) : status.hint;
-                const badgeTone =
-                  rank === 0
-                    ? "bg-destructive/15 text-destructive"
-                    : rank === 1 || status.tone === "warning"
-                      ? "bg-warning/15 text-warning"
-                      : "bg-foreground/[0.07] text-muted-foreground";
-                const toolMeta = data?.quotaTools?.find((t) => t.provider === provider.provider);
-                const hasConfigSection =
-                  toolMeta?.capabilities?.configurable ??
-                  (provider.provider === "openai" ||
-                    provider.provider === "kimi" ||
-                    provider.provider === "antigravity");
-                const showConfigure = rank >= 3 && hasConfigSection;
+            <AnimatedCollapse open={showUnavailable}>
+              <div className="divide-y divide-border/50 border-t border-border/50">
+                {primaryVisibleRows.map(renderUnavailableRow)}
+              </div>
 
-                return (
-                  <div
-                    key={cardId}
-                    className={`relative -mx-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 py-2.5 transition-colors ${
-                      active ? "bg-primary/5" : "hover:bg-foreground/[0.035]"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      aria-expanded={active}
-                      aria-label={`查看 ${provider.label} 详情`}
-                      onClick={() => setSelectedId((prev) => (prev === cardId ? null : cardId))}
-                      className="tp-quota-card-trigger absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                    />
-                    <div className="pointer-events-none relative min-w-0">
-                      <div className="flex min-w-0 flex-wrap items-center gap-[7px]">
-                        <ProviderMark tool={provider.tool} size={15} />
-                        <span className="truncate text-[12.5px] font-medium text-foreground">
-                          {provider.label}
-                        </span>
-                        {devices.length > 1 ? <DeviceBadge provider={provider} /> : null}
-                        <span className="pointer-events-auto relative z-[1]">
-                          <HoverCard
-                            widthClassName="w-[260px] max-w-[90vw]"
-                            trigger={
-                              <span
-                                tabIndex={0}
-                                className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${badgeTone}`}
-                              >
-                                {status.label}
-                              </span>
-                            }
-                            content={
-                              <div className="space-y-1 text-[11px]">
-                                <p className="font-semibold text-foreground">
-                                  {provider.label} · {status.label}
-                                </p>
-                                <p className="leading-relaxed text-muted-foreground">{reasonHint}</p>
-                              </div>
-                            }
-                          />
-                        </span>
-                      </div>
-                      <p
-                        className="t-caption mt-0.5 truncate pl-[22px]"
-                        title={reasonHint}
+              {extraUnconfiguredRows.length > 0 ? (
+                <>
+                  <AnimatedCollapse open={showAllUnconfigured}>
+                    <div className="divide-y divide-border/50 border-t border-border/50">
+                      {extraUnconfiguredRows.map(renderUnavailableRow)}
+                    </div>
+                  </AnimatedCollapse>
+                  {!showAllUnconfigured ? (
+                    <div className="border-t border-border/50 py-2">
+                      <button
+                        type="button"
+                        aria-expanded={showAllUnconfigured}
+                        onClick={() => setShowAllUnconfigured(true)}
+                        className="num rounded text-[11px] font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                       >
-                        {reasonHint}
-                      </p>
+                        展开其余 {extraUnconfiguredRows.length} 个未配置来源
+                      </button>
                     </div>
-                    <div className="relative z-[1]">
-                      {showConfigure ? (
-                        <Button
-                          size="sm"
-                          variant="surface"
-                          onClick={() => {
-                            const config = document.getElementById("quota-config");
-                            config?.scrollIntoView({ behavior: "smooth", block: "start" });
-                            config?.querySelector<HTMLElement>("h2, button:not(:disabled), input:not(:disabled)")
-                              ?.focus({ preventScroll: true });
-                          }}
-                        >
-                          去配置
-                        </Button>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="surface"
-                          disabled={quota.loading || isReadOnly}
-                          title={isReadOnly ? "只读模式不支持刷新" : undefined}
-                          onClick={() => {
-                            if (!isReadOnly) quota.refresh();
-                          }}
-                        >
-                          重试
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-                {hiddenUnconfiguredCount > 0 ? (
-                  <div className="border-t border-border/50 py-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowAllUnconfigured(true)}
-                      className="num text-[11px] font-medium text-primary hover:underline"
-                    >
-                      展开其余 {hiddenUnconfiguredCount} 个未配置来源
-                    </button>
-                  </div>
-                ) : null}
-              </>
-            ) : null}
+                  ) : null}
+                </>
+              ) : null}
+            </AnimatedCollapse>
           </section>
         );
       })()}
@@ -2538,10 +2569,13 @@ function QuotaConfiguration({
                           key={account.accountKey}
                           className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
                         >
-                          <span className="break-all">
-                            <strong>{account.label}</strong>{" "}
-                            <span className="font-mono text-muted-foreground">
-                              {account.accountKey} · {account.hasApiKey ? "已设置密钥" : "未设置密钥"}
+                          <span className="flex min-w-0 items-baseline gap-1.5">
+                            <strong className="shrink-0">{account.label}</strong>
+                            <span className="inline-flex min-w-0 items-baseline gap-1 font-mono text-muted-foreground">
+                              <MiddleTruncate text={account.accountKey} maxChars={24} className="min-w-0" />
+                              <span className="shrink-0">
+                                · {account.hasApiKey ? "已设置密钥" : "未设置密钥"}
+                              </span>
                             </span>
                           </span>
                           <span className="flex gap-2">

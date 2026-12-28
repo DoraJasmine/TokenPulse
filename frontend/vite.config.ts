@@ -13,12 +13,25 @@ const tailwindConfig = localRequire("./tailwind.config.cjs");
 const tailwindcss = localRequire("tailwindcss");
 const autoprefixer = localRequire("autoprefixer");
 const localSource = fileURLToPath(new URL("./src", import.meta.url));
+const apiTarget = process.env.VITE_API_TARGET?.trim();
 
 export default defineConfig({
   publicDir: "public",
   define: {
     __APP_VERSION__: JSON.stringify(version),
   },
+  server: apiTarget
+    ? {
+        host: "127.0.0.1",
+        proxy: {
+          "/api": {
+            target: apiTarget,
+            changeOrigin: true,
+            headers: { origin: apiTarget },
+          },
+        },
+      }
+    : undefined,
   plugins: [react()],
   resolve: {
     alias: { "@": localSource },

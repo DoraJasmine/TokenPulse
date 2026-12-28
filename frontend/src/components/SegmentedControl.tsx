@@ -24,15 +24,19 @@ export function SegmentedTabs<T extends string>({
 }) {
   const trayRef = useRef<HTMLDivElement>(null);
   const indicatorRef = useRef<HTMLSpanElement>(null);
+  const readyRef = useRef(false);
 
   useLayoutEffect(() => {
     const tray = trayRef.current;
     const indicator = indicatorRef.current;
     if (!tray || !indicator) return;
+    let rafId: number | null = null;
     const measure = () => {
       const active = tray.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
       if (!active || !active.offsetWidth) {
         indicator.hidden = true;
+        readyRef.current = false;
+        delete indicator.dataset.ready;
         return;
       }
       const { offsetLeft, offsetTop, offsetWidth, offsetHeight } = active;
@@ -40,12 +44,21 @@ export function SegmentedTabs<T extends string>({
       indicator.style.width = `${offsetWidth}px`;
       indicator.style.height = `${offsetHeight}px`;
       indicator.hidden = false;
+      if (!readyRef.current) {
+        readyRef.current = true;
+        rafId = window.requestAnimationFrame(() => {
+          indicator.dataset.ready = "true";
+        });
+      }
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(tray);
     for (const button of tray.querySelectorAll("button")) observer.observe(button);
-    return () => observer.disconnect();
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, [value, options]);
 
   return (

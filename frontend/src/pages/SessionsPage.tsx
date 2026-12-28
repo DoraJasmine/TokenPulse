@@ -44,15 +44,19 @@ import {
   mergeUniqueSessions,
   type SubsessionBucket,
 } from "../lib/subsessionLoader";
+import { AnimatedCollapse } from "../components/AnimatedCollapse";
 import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 import { FilterDropdown, SingleSelect, type FilterOption } from "../components/FilterDropdown";
+import { Input } from "../components/Input";
+import { MiddleTruncate } from "../components/MiddleTruncate";
 import { Modal } from "../components/Modal";
 import { ProviderMark } from "../components/ProviderMark";
 import { SegmentedTabs } from "../components/SegmentedControl";
 import type { SessionDetailTarget } from "../components/SessionDetailView";
+import { toast } from "../components/Toast";
 import {
   IconCheck,
-  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
   IconClose,
@@ -134,7 +138,7 @@ const kimiActions = {
 };
 
 const STATUS_OPTIONS: { value: ArchiveFilter; label: string }[] = [
-  { value: "all", label: "全部状态" },
+  { value: "all", label: "全部" },
   { value: "active", label: "活跃" },
   { value: "archived", label: "已归档" },
 ];
@@ -269,7 +273,8 @@ export function SessionsPage({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewRetrySeq, setPreviewRetrySeq] = useState(0);
-  const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<"resume" | "id" | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const previewRef = useRef<HTMLElement | null>(null);
 
   const cacheKey = `${filterSig}:${pageIndex}`;
@@ -291,6 +296,7 @@ export function SessionsPage({
     const inflight = inFlightChildrenRef.current;
     return () => {
       sessionsPageMounted = Math.max(0, sessionsPageMounted - 1);
+      if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
       for (const ctrl of inflight.values()) ctrl.abort();
       inflight.clear();
     };
@@ -1004,14 +1010,21 @@ export function SessionsPage({
     });
   };
 
-  const handleCopyText = (text: string, label: string) => {
+  const handleCopyText = (text: string, label: string, kind: "resume" | "id") => {
     navigator.clipboard
       ?.writeText(text)
       .then(() => {
-        setCopiedNotice(label);
-        window.setTimeout(() => setCopiedNotice(null), 1800);
+        if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+        setCopiedKey(kind);
+        toast.success(label, { id: `sessions-copy-${kind}` });
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedKey(null);
+        }, 1800);
       })
-      .catch(() => {});
+      .catch(() => {
+        toast.error("复制到剪贴板失败", { id: "sessions-copy-err" });
+      });
   };
 
   const confirmKimiAction = async () => {
@@ -1022,7 +1035,9 @@ export function SessionsPage({
       if (pendingKimi.action === "cleanup") {
         const { workspaceId } = pendingKimi;
         await deleteKimiWorkspace({ workspaceId, force: false, confirm: true });
-        setKimiNotice({ kind: "ok", text: `已清理空 Kimi 工作区「${workspaceId}」` });
+        const msg = `已清理空 Kimi 工作区「${workspaceId}」`;
+        setKimiNotice({ kind: "ok", text: msg });
+        toast.success(msg, { id: "kimi-session-action" });
       } else {
         const { action, item } = pendingKimi;
         const params = { sessionId: item.sessionId, workspaceId: item.kimiWorkspaceId, confirm: true } as const;
@@ -1035,7 +1050,9 @@ export function SessionsPage({
           if (activeDetail?.sessionId === item.sessionId) onCloseDetail();
         }
         const verb = action === "delete" ? "永久删除" : action === "archive" ? "归档" : "恢复";
-        setKimiNotice({ kind: "ok", text: `已${verb} Kimi 会话「${item.title || item.sessionId}」` });
+        const msg = `已${verb} Kimi 会话「${item.title || item.sessionId}」`;
+        setKimiNotice({ kind: "ok", text: msg });
+        toast.success(msg, { id: "kimi-session-action" });
       }
       setPendingKimi(null);
       setRefreshNonce((n) => n + 1);
@@ -1229,7 +1246,7 @@ export function SessionsPage({
                 <span className="truncate text-[13px] font-medium text-foreground">
                   {row.title || row.threadSource || row.sessionId}
                 </span>
-                <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground/75">
                   {shortSessionId(row.sessionId)}
                 </span>
                 {row.archived ? (
@@ -1301,7 +1318,12 @@ export function SessionsPage({
                       <IconGitBranch size={10} />
                     )}
                     <span>{childGroupLabel(mergedChildren, totalSubCount)}</span>
-                    {expanded ? <IconChevronDown size={10} /> : <IconChevronRight size={10} />}
+                    <IconChevronRight
+                      size={10}
+                      className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                        expanded ? "rotate-90" : ""
+                      }`}
+                    />
                   </button>
                 ) : null}
               </div>
@@ -1334,226 +1356,235 @@ export function SessionsPage({
         </div>
 
         {/* Indented Sub-Sessions / Sub-Agents Tree Branch */}
-        {expanded ? (
-          <div className="tp-subsession-branch" role="group" aria-label={`${row.title || row.sessionId} 的子会话`}>
-            {childError ? (
-              <div
-                role="alert"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-[11px] text-destructive"
-              >
-                <span>加载子会话失败：{childError}</span>
-                <Button
-                  variant="surface"
-                  size="sm"
-                  disabled={loadingKids}
-                  onClick={() => loadMissingChildren(row, { force: true })}
+        {hasSubs ? (
+          <AnimatedCollapse open={expanded}>
+            <div className="tp-subsession-branch" role="group" aria-label={`${row.title || row.sessionId} 的子会话`}>
+              {childError ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-[11px] text-destructive"
                 >
-                  重试
-                </Button>
-              </div>
-            ) : null}
-            {loadingKids && mergedChildren.length === 0 ? (
-              <div className="py-1.5" role="status" aria-busy="true">
-                <div className="skeleton h-8 w-full rounded-lg" />
-              </div>
-            ) : !childError && mergedChildren.length === 0 ? (
-              <div className="px-2 py-1.5 text-[11px] text-muted-foreground">
-                子会话在当前筛选范围外，点击右侧速览或刷新查看全部。
-              </div>
-            ) : (
-              mergedChildren.map((child) => {
-                const cKey = sessionRowKey(child);
-                const cPKey = `${child.peerDevice ?? "local"}:${child.sessionId}`;
-                const cNode = entry.childNodes.find((n) => sessionRowKey(n.row) === cKey);
-                const cInlineKids = cNode?.children ?? [];
-                const cBucket = fetchedChildrenMap[cPKey] ?? sessionsPageStore.childrenCache.get(cPKey);
-                const cMergedKids = mergeChildrenForParent(child, cInlineKids);
-                const cTotalSubs = Math.max(
-                  cMergedKids.length,
-                  cBucket?.total ?? 0,
-                  child.subsessionCount ?? 0,
-                );
-                const cHasSubs = cTotalSubs > 0;
-                const cExpanded = isParentExpanded(cKey, cHasSubs, cInlineKids.length > 0);
-                const cSelected = selectedSession ? sessionRowKey(selectedSession) === cKey : false;
-                const cOrigin = sessionOriginMeta(child) ?? {
-                  label: "子代理",
-                  tone: "primary" as const,
-                  isSub: true,
-                };
-                const cStamp = child.updatedAt ?? child.createdAt ?? 0;
+                  <span>加载子会话失败：{childError}</span>
+                  <Button
+                    variant="surface"
+                    size="sm"
+                    disabled={loadingKids}
+                    onClick={() => loadMissingChildren(row, { force: true })}
+                  >
+                    重试
+                  </Button>
+                </div>
+              ) : null}
+              {loadingKids && mergedChildren.length === 0 ? (
+                <div className="py-1.5" role="status" aria-busy="true">
+                  <div className="skeleton h-8 w-full rounded-lg" />
+                </div>
+              ) : !childError && mergedChildren.length === 0 ? (
+                <div className="px-2 py-1.5 text-[11px] text-muted-foreground">
+                  子会话在当前筛选范围外，点击右侧速览或刷新查看全部。
+                </div>
+              ) : (
+                mergedChildren.map((child) => {
+                  const cKey = sessionRowKey(child);
+                  const cPKey = `${child.peerDevice ?? "local"}:${child.sessionId}`;
+                  const cNode = entry.childNodes.find((n) => sessionRowKey(n.row) === cKey);
+                  const cInlineKids = cNode?.children ?? [];
+                  const cBucket = fetchedChildrenMap[cPKey] ?? sessionsPageStore.childrenCache.get(cPKey);
+                  const cMergedKids = mergeChildrenForParent(child, cInlineKids);
+                  const cTotalSubs = Math.max(
+                    cMergedKids.length,
+                    cBucket?.total ?? 0,
+                    child.subsessionCount ?? 0,
+                  );
+                  const cHasSubs = cTotalSubs > 0;
+                  const cExpanded = isParentExpanded(cKey, cHasSubs, cInlineKids.length > 0);
+                  const cSelected = selectedSession ? sessionRowKey(selectedSession) === cKey : false;
+                  const cOrigin = sessionOriginMeta(child) ?? {
+                    label: "子代理",
+                    tone: "primary" as const,
+                    isSub: true,
+                  };
+                  const cStamp = child.updatedAt ?? child.createdAt ?? 0;
 
-                return (
-                  <div key={cKey} className="min-w-0">
-                    <div
-                      data-selected={cSelected ? "true" : undefined}
-                      className="tp-subsession-row relative"
-                    >
-                      <button
-                        type="button"
-                        aria-pressed={cSelected}
-                        aria-label={`选择会话 ${child.title || child.threadSource || child.sessionId}`}
-                        onClick={() => handleSelectRow(child)}
-                        onDoubleClick={() => openFullDetail(child)}
-                        className="absolute inset-0 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45"
-                      />
-                      <div className="pointer-events-none relative flex min-w-0 items-center gap-2">
-                        <span className={`tp-tag ${originTagClass(cOrigin.tone)}`}>
-                          {cOrigin.tone === "swarm" ? (
-                            <IconSwarm size={11} className="shrink-0" />
-                          ) : (
-                            <IconGitBranch size={9} />
-                          )}
-                          <span>{cOrigin.label}</span>
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-xs font-medium text-foreground">
-                              {child.title || child.threadSource || child.sessionId}
-                            </span>
-                            <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                              {shortSessionId(child.sessionId)}
-                            </span>
+                  return (
+                    <div key={cKey} className="min-w-0">
+                      <div
+                        data-selected={cSelected ? "true" : undefined}
+                        className="tp-subsession-row relative"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={cSelected}
+                          aria-label={`选择会话 ${child.title || child.threadSource || child.sessionId}`}
+                          onClick={() => handleSelectRow(child)}
+                          onDoubleClick={() => openFullDetail(child)}
+                          className="absolute inset-0 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45"
+                        />
+                        <div className="pointer-events-none relative flex min-w-0 items-center gap-2">
+                          <span className={`tp-tag ${originTagClass(cOrigin.tone)}`}>
+                            {cOrigin.tone === "swarm" ? (
+                              <IconSwarm size={11} className="shrink-0" />
+                            ) : (
+                              <IconGitBranch size={9} />
+                            )}
+                            <span>{cOrigin.label}</span>
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-medium text-foreground">
+                                {child.title || child.threadSource || child.sessionId}
+                              </span>
+                              <span className="shrink-0 font-mono text-[10px] text-muted-foreground/75">
+                                {shortSessionId(child.sessionId)}
+                              </span>
+                            </div>
+                            <div className="num flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] text-muted-foreground">
+                              <span className="truncate">{child.primaryModel || child.toolLabel}</span>
+                              {!child.hostOnly ? <span>· {fmtInt(child.requests)} 请求</span> : null}
+                              {cHasSubs ? (
+                                <button
+                                  type="button"
+                                  aria-expanded={cExpanded}
+                                  onClick={() => toggleParent(child, cKey, cExpanded)}
+                                  className="pointer-events-auto relative z-[1] ml-0.5 inline-flex items-center gap-1 rounded-full bg-primary/12 px-1.5 py-[1px] text-[10px] font-medium text-accent-foreground transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                                >
+                                  {cMergedKids.length > 0 &&
+                                  cMergedKids.every((k) => sessionOriginMeta(k)?.tone === "swarm") ? (
+                                    <IconSwarm size={10} className="shrink-0" />
+                                  ) : (
+                                    <IconGitBranch size={9} />
+                                  )}
+                                  <span>{childGroupLabel(cMergedKids, cTotalSubs)}</span>
+                                  <IconChevronRight
+                                    size={9}
+                                    className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                                      cExpanded ? "rotate-90" : ""
+                                    }`}
+                                  />
+                                </button>
+                              ) : null}
+                            </div>
                           </div>
-                          <div className="num flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] text-muted-foreground">
-                            <span className="truncate">{child.primaryModel || child.toolLabel}</span>
-                            {!child.hostOnly ? <span>· {fmtInt(child.requests)} 请求</span> : null}
-                            {cHasSubs ? (
-                              <button
-                                type="button"
-                                aria-expanded={cExpanded}
-                                onClick={() => toggleParent(child, cKey, cExpanded)}
-                                className="pointer-events-auto relative z-[1] ml-0.5 inline-flex items-center gap-1 rounded-full bg-primary/12 px-1.5 py-[1px] text-[10px] font-medium text-accent-foreground transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-                              >
-                                {cMergedKids.length > 0 &&
-                                cMergedKids.every((k) => sessionOriginMeta(k)?.tone === "swarm") ? (
-                                  <IconSwarm size={10} className="shrink-0" />
-                                ) : (
-                                  <IconGitBranch size={9} />
-                                )}
-                                <span>{childGroupLabel(cMergedKids, cTotalSubs)}</span>
-                                {cExpanded ? <IconChevronDown size={9} /> : <IconChevronRight size={9} />}
-                              </button>
-                            ) : null}
-                          </div>
+                        </div>
+
+                        <div className="pointer-events-none relative num hidden text-right text-[11px] text-muted-foreground sm:block">
+                          {child.hostOnly
+                            ? "—"
+                            : isUnpriced(child)
+                              ? "未定价"
+                              : child.costCny > 0
+                                ? fmtMoney(child.costCny, currency, fxRate)
+                                : "—"}
+                        </div>
+
+                        <div className="pointer-events-none relative num text-right text-xs font-semibold text-foreground">
+                          {child.hostOnly ? "—" : fmtTokensCompact(child.totalTokens)}
+                        </div>
+
+                        <div
+                          className="pointer-events-none relative num hidden text-right text-[10.5px] text-muted-foreground sm:block"
+                          title={cStamp ? fmtFullTime(cStamp) : undefined}
+                        >
+                          {formatRelativeTime(cStamp)}
                         </div>
                       </div>
 
-                      <div className="pointer-events-none relative num hidden text-right text-[11px] text-muted-foreground sm:block">
-                        {child.hostOnly
-                          ? "—"
-                          : isUnpriced(child)
-                            ? "未定价"
-                            : child.costCny > 0
-                              ? fmtMoney(child.costCny, currency, fxRate)
-                              : "—"}
-                      </div>
-
-                      <div className="pointer-events-none relative num text-right text-xs font-semibold text-foreground">
-                        {child.hostOnly ? "—" : fmtTokensCompact(child.totalTokens)}
-                      </div>
-
-                      <div
-                        className="pointer-events-none relative num hidden text-right text-[10.5px] text-muted-foreground sm:block"
-                        title={cStamp ? fmtFullTime(cStamp) : undefined}
-                      >
-                        {formatRelativeTime(cStamp)}
-                      </div>
-                    </div>
-
-                    {cExpanded ? (
-                      <div className="tp-subsession-branch" role="group" aria-label={`${child.title || child.sessionId} 的子项`}>
-                        {cMergedKids.length === 0 && loadingChildrenMap[cPKey] ? (
-                          <div className="py-1" role="status" aria-busy="true">
-                            <div className="skeleton h-7 w-full rounded-lg" />
+                      {cHasSubs ? (
+                        <AnimatedCollapse open={cExpanded}>
+                          <div className="tp-subsession-branch" role="group" aria-label={`${child.title || child.sessionId} 的子项`}>
+                            {cMergedKids.length === 0 && loadingChildrenMap[cPKey] ? (
+                              <div className="py-1" role="status" aria-busy="true">
+                                <div className="skeleton h-7 w-full rounded-lg" />
+                              </div>
+                            ) : (
+                              cMergedKids.map((grand) => {
+                                const gKey = sessionRowKey(grand);
+                                const gSelected = selectedSession ? sessionRowKey(selectedSession) === gKey : false;
+                                const gOrigin = sessionOriginMeta(grand) ?? {
+                                  label: "子代理",
+                                  tone: "primary" as const,
+                                  isSub: true,
+                                };
+                                const gStamp = grand.updatedAt ?? grand.createdAt ?? 0;
+                                return (
+                                  <button
+                                    key={gKey}
+                                    type="button"
+                                    data-selected={gSelected ? "true" : undefined}
+                                    onClick={() => handleSelectRow(grand)}
+                                    onDoubleClick={() => openFullDetail(grand)}
+                                    className="tp-subsession-row focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                                  >
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <span className={`tp-tag ${originTagClass(gOrigin.tone)}`}>
+                                        {gOrigin.tone === "swarm" ? (
+                                          <IconSwarm size={11} className="shrink-0" />
+                                        ) : (
+                                          <IconGitBranch size={9} />
+                                        )}
+                                        <span>{gOrigin.label}</span>
+                                      </span>
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="truncate text-xs font-medium text-foreground">
+                                            {grand.title || grand.threadSource || grand.sessionId}
+                                          </span>
+                                          <span className="shrink-0 font-mono text-[10px] text-muted-foreground/75">
+                                            {shortSessionId(grand.sessionId)}
+                                          </span>
+                                        </div>
+                                        <div className="num truncate text-[10.5px] text-muted-foreground">
+                                          {grand.primaryModel || grand.toolLabel}
+                                          {!grand.hostOnly ? ` · ${fmtInt(grand.requests)} 请求` : ""}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div className="num hidden text-right text-[11px] text-muted-foreground sm:block">
+                                      {grand.hostOnly
+                                        ? "—"
+                                        : isUnpriced(grand)
+                                          ? "未定价"
+                                          : grand.costCny > 0
+                                            ? fmtMoney(grand.costCny, currency, fxRate)
+                                            : "—"}
+                                    </div>
+                                    <div className="num text-right text-xs font-semibold text-foreground">
+                                      {grand.hostOnly ? "—" : fmtTokensCompact(grand.totalTokens)}
+                                    </div>
+                                    <div
+                                      className="num hidden text-right text-[10.5px] text-muted-foreground sm:block"
+                                      title={gStamp ? fmtFullTime(gStamp) : undefined}
+                                    >
+                                      {formatRelativeTime(gStamp)}
+                                    </div>
+                                  </button>
+                                );
+                              })
+                            )}
                           </div>
-                        ) : (
-                          cMergedKids.map((grand) => {
-                            const gKey = sessionRowKey(grand);
-                            const gSelected = selectedSession ? sessionRowKey(selectedSession) === gKey : false;
-                            const gOrigin = sessionOriginMeta(grand) ?? {
-                              label: "子代理",
-                              tone: "primary" as const,
-                              isSub: true,
-                            };
-                            const gStamp = grand.updatedAt ?? grand.createdAt ?? 0;
-                            return (
-                              <button
-                                key={gKey}
-                                type="button"
-                                data-selected={gSelected ? "true" : undefined}
-                                onClick={() => handleSelectRow(grand)}
-                                onDoubleClick={() => openFullDetail(grand)}
-                                className="tp-subsession-row focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-                              >
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <span className={`tp-tag ${originTagClass(gOrigin.tone)}`}>
-                                    {gOrigin.tone === "swarm" ? (
-                                      <IconSwarm size={11} className="shrink-0" />
-                                    ) : (
-                                      <IconGitBranch size={9} />
-                                    )}
-                                    <span>{gOrigin.label}</span>
-                                  </span>
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="truncate text-xs font-medium text-foreground">
-                                        {grand.title || grand.threadSource || grand.sessionId}
-                                      </span>
-                                      <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                                        {shortSessionId(grand.sessionId)}
-                                      </span>
-                                    </div>
-                                    <div className="num truncate text-[10.5px] text-muted-foreground">
-                                      {grand.primaryModel || grand.toolLabel}
-                                      {!grand.hostOnly ? ` · ${fmtInt(grand.requests)} 请求` : ""}
-                                    </div>
-                                  </div>
-                                </div>
-                                <div className="num hidden text-right text-[11px] text-muted-foreground sm:block">
-                                  {grand.hostOnly
-                                    ? "—"
-                                    : isUnpriced(grand)
-                                      ? "未定价"
-                                      : grand.costCny > 0
-                                        ? fmtMoney(grand.costCny, currency, fxRate)
-                                        : "—"}
-                                </div>
-                                <div className="num text-right text-xs font-semibold text-foreground">
-                                  {grand.hostOnly ? "—" : fmtTokensCompact(grand.totalTokens)}
-                                </div>
-                                <div
-                                  className="num hidden text-right text-[10.5px] text-muted-foreground sm:block"
-                                  title={gStamp ? fmtFullTime(gStamp) : undefined}
-                                >
-                                  {formatRelativeTime(gStamp)}
-                                </div>
-                              </button>
-                            );
-                          })
-                        )}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })
-            )}
-            {childBucket?.hasMore ? (
-              <div className="num flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] text-muted-foreground">
-                <span>
-                  已加载 {fmtInt(mergedChildren.length)} / {fmtInt(totalSubCount)} 项
-                </span>
-                <Button
-                  variant="surface"
-                  size="sm"
-                  disabled={loadingKids}
-                  onClick={() => loadMissingChildren(row, { loadMore: true })}
-                >
-                  {loadingKids ? "加载中…" : "加载更多"}
-                </Button>
-              </div>
-            ) : null}
-          </div>
+                        </AnimatedCollapse>
+                      ) : null}
+                    </div>
+                  );
+                })
+              )}
+              {childBucket?.hasMore ? (
+                <div className="num flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] text-muted-foreground">
+                  <span>
+                    已加载 {fmtInt(mergedChildren.length)} / {fmtInt(totalSubCount)} 项
+                  </span>
+                  <Button
+                    variant="surface"
+                    size="sm"
+                    disabled={loadingKids}
+                    onClick={() => loadMissingChildren(row, { loadMore: true })}
+                  >
+                    {loadingKids ? "加载中…" : "加载更多"}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          </AnimatedCollapse>
         ) : null}
       </div>
     );
@@ -1602,12 +1633,6 @@ export function SessionsPage({
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {copiedNotice ? (
-            <span role="status" className="tp-tag tp-tag-success">
-              <IconCheck size={10} />
-              <span>{copiedNotice}</span>
-            </span>
-          ) : null}
           {syncingCount > 0 ? (
             <span className="tp-tag tp-tag-soft">
               <IconRefresh size={10} className="icon-spin text-primary" />
@@ -1641,7 +1666,7 @@ export function SessionsPage({
               value={selectedDevices}
               onChange={setSelectedDevices}
               triggerIcon={<IconMonitor size={12} className="text-muted-foreground" />}
-              triggerClassName="min-w-[118px] max-w-[180px]"
+              triggerClassName="max-w-[164px] shrink-0"
             />
           ) : null}
 
@@ -1651,15 +1676,14 @@ export function SessionsPage({
             options={toolOptions}
             value={selectedTools}
             onChange={setSelectedTools}
-            triggerClassName="min-w-[120px] max-w-[190px]"
+            triggerClassName="max-w-[176px] shrink-0"
           />
 
-          <SingleSelect
+          <SegmentedTabs<ArchiveFilter>
             ariaLabel="归档状态"
             value={statusFilter}
-            onChange={(val) => setStatusFilter(val as ArchiveFilter)}
+            onChange={setStatusFilter}
             options={STATUS_OPTIONS}
-            className="min-w-[96px]"
           />
 
           <SingleSelect
@@ -1667,7 +1691,6 @@ export function SessionsPage({
             value={hierarchyFilter}
             onChange={(val) => setHierarchyFilter(val as HierarchyFilter)}
             options={HIERARCHY_OPTIONS}
-            className="min-w-[98px]"
           />
 
           <div className="inline-flex items-center gap-1">
@@ -1676,7 +1699,6 @@ export function SessionsPage({
               value={sortBy}
               onChange={(val) => setSortBy(val as SortField)}
               options={SORT_OPTIONS}
-              className="min-w-[100px]"
             />
             <Button
               variant="surface"
@@ -1690,20 +1712,26 @@ export function SessionsPage({
             </Button>
           </div>
 
-          <div className="relative w-full sm:w-[238px]">
-            <IconSearch
-              size={12}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-            />
-            <input
-              type="text"
+          <div className="relative w-full sm:w-[216px]">
+            <Input
+              inputSize="md"
+              type="search"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && searchInput) {
+                  e.preventDefault();
+                  setSearchInput("");
+                  setDebouncedSearch("");
+                }
+              }}
               spellCheck={false}
               autoComplete="off"
+              leadingIcon={<IconSearch size={12} />}
+              wrapperClassName="w-full"
               aria-label="搜索会话标题、短 ID、工作区或子代理"
               placeholder="搜索标题、短 ID 或工作区…"
-              className="h-7 w-full rounded-[var(--control-radius)] border border-border/80 bg-[hsl(var(--control-surface))] pl-7 pr-7 text-xs text-foreground transition-colors placeholder:text-muted-foreground/70 focus-visible:border-primary/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              className="pr-7"
             />
             {searchInput ? (
               <button
@@ -1713,7 +1741,7 @@ export function SessionsPage({
                   setSearchInput("");
                   setDebouncedSearch("");
                 }}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
               >
                 <IconClose size={12} />
               </button>
@@ -1767,39 +1795,45 @@ export function SessionsPage({
 
       {/* Empty State */}
       {data && !hasVisibleList ? (
-        <section
-          aria-busy={loading}
-          className={`tp-well flex flex-col items-center justify-center gap-2.5 px-6 py-14 text-center transition-opacity duration-150 ${
-            loading ? "opacity-60" : ""
-          }`}
-        >
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-foreground/[0.05] text-muted-foreground">
-            <IconSessions size={20} />
-          </div>
-          <h2 className="text-sm font-semibold text-foreground">
-            {total === 0 ? "暂无已索引的会话记录" : "当前筛选条件下没有匹配的会话"}
-          </h2>
-          <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
-            {hierarchyFilter !== "all"
-              ? "当前范围内未发现符合该层级的子代理或主会话，可切换回「全部层级」查看。"
-              : "尝试清除关键词或调整工具 / 状态筛选条件。"}
-          </p>
-          {(selectedTools.length > 0 || statusFilter !== "all" || hierarchyFilter !== "all" || searchInput) ? (
-            <Button
-              variant="surface"
-              size="md"
-              onClick={() => {
-                setSelectedTools([]);
-                setStatusFilter("all");
-                setHierarchyFilter("all");
-                setSearchInput("");
-                setDebouncedSearch("");
-              }}
-            >
-              清除全部筛选
-            </Button>
-          ) : null}
-        </section>
+        <div role="status" aria-live="polite" aria-busy={loading} className={loading ? "opacity-60 transition-opacity duration-150" : undefined}>
+          <EmptyState
+            size="page"
+            icon={<IconSessions size={20} />}
+            title={
+              debouncedSearch.trim()
+                ? `没有匹配「${debouncedSearch.trim()}」的会话`
+                : total === 0
+                  ? "暂无已索引的会话记录"
+                  : "当前筛选条件下没有匹配的会话"
+            }
+            description={
+              hierarchyFilter !== "all"
+                ? "当前范围内未发现符合该层级的子代理或主会话，可切换回「全部层级」查看。"
+                : debouncedSearch.trim()
+                  ? "请检查关键词拼写，或清除工具与归档状态筛选。"
+                  : total === 0
+                    ? "当受支持的本地或远端 AI 编程工具产生新会话后，将自动索引并展示在此处。"
+                    : "尝试清除关键词或调整工具 / 状态筛选条件。"
+            }
+            action={
+              selectedTools.length > 0 || statusFilter !== "all" || hierarchyFilter !== "all" || searchInput ? (
+                <Button
+                  variant="surface"
+                  size="md"
+                  onClick={() => {
+                    setSelectedTools([]);
+                    setStatusFilter("all");
+                    setHierarchyFilter("all");
+                    setSearchInput("");
+                    setDebouncedSearch("");
+                  }}
+                >
+                  清除全部筛选
+                </Button>
+              ) : undefined
+            }
+          />
+        </div>
       ) : null}
 
       {/* Direction A Main Workspace (full width until a row is clicked) */}
@@ -1825,25 +1859,25 @@ export function SessionsPage({
                       type="button"
                       aria-expanded={open}
                       onClick={() => toggleGroup(group.key, idx)}
-                      className="flex w-full flex-wrap items-center justify-between gap-2 border-b border-border/50 px-[18px] py-3 text-left transition-colors hover:bg-foreground/[0.025] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
+                      className="flex w-full flex-wrap items-center justify-between gap-2 px-[18px] py-3 text-left transition-colors hover:bg-foreground/[0.025] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
                     >
                       <div className="flex min-w-0 items-center gap-2">
-                        {open ? (
-                          <IconChevronDown size={13} className="shrink-0 text-muted-foreground" />
-                        ) : (
-                          <IconChevronRight size={13} className="shrink-0 text-muted-foreground" />
-                        )}
+                        <IconChevronRight
+                          size={13}
+                          className={`shrink-0 text-muted-foreground transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                            open ? "rotate-90" : ""
+                          }`}
+                        />
                         <IconFolder size={14} className="shrink-0 text-primary/85" />
                         <strong className="truncate text-[13px] font-semibold text-foreground">
                           {group.name}
                         </strong>
                         {group.path ? (
-                          <span
-                            title={group.path}
-                            className="hidden max-w-[260px] truncate font-mono text-[11px] text-muted-foreground md:inline"
-                          >
-                            {group.path}
-                          </span>
+                          <MiddleTruncate
+                            text={group.path}
+                            maxChars={42}
+                            className="hidden max-w-[260px] font-mono text-[11px] text-muted-foreground md:inline"
+                          />
                         ) : null}
                         {group.devices.some((d) => d !== "本机") ? (
                           <span className="tp-tag tp-tag-soft">{group.devices.join(" / ")}</span>
@@ -1863,8 +1897,8 @@ export function SessionsPage({
                       </span>
                     </button>
 
-                    {open ? (
-                      <div>
+                    <AnimatedCollapse open={open}>
+                      <div className="border-t border-border/50">
                         {(hierarchyFilter === "sub-only"
                           ? shownEntries.map((entry): SessionDisplayEntry => ({ kind: "thread", entry }))
                           : groupOrphanThreadedEntries(shownEntries)
@@ -1950,7 +1984,7 @@ export function SessionsPage({
                           </div>
                         ) : null}
                       </div>
-                    ) : null}
+                    </AnimatedCollapse>
                   </section>
                 );
               })
@@ -2074,10 +2108,10 @@ export function SessionsPage({
             <aside
               ref={previewRef}
               aria-label="会话速览面板"
-              className="tp-well flex min-w-0 flex-col gap-3 px-5 py-[18px] xl:sticky top-14 [.shell-sidebar_&]:top-0 xl:max-h-[calc(100dvh-208px)] xl:[.shell-sidebar_&]:max-h-[calc(100dvh-68px)]"
+              className="tp-well page-enter flex min-w-0 flex-col gap-3 px-5 py-[18px] xl:sticky top-14 [.shell-sidebar_&]:top-0 xl:max-h-[calc(100dvh-208px)] xl:[.shell-sidebar_&]:max-h-[calc(100dvh-204px)]"
             >
               {/* Header */}
-              <div className="flex items-center justify-between gap-2 border-b border-border/45 pb-2.5">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/45 pb-2.5">
                 <span className="flex min-w-0 items-center gap-1.5 font-semibold text-foreground">
                   <ProviderMark tool={selectedSession.tool} label={selectedSession.toolLabel} size={15} />
                   <span className="truncate text-xs">{selectedSession.toolLabel}</span>
@@ -2092,9 +2126,23 @@ export function SessionsPage({
                     </span>
                   ) : null}
                 </span>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    {shortSessionId(selectedSession.sessionId)} ·{" "}
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    title={`点击复制完整会话 ID：${selectedSession.sessionId}`}
+                    aria-label={copiedKey === "id" ? "已复制会话 ID" : `复制完整会话 ID ${selectedSession.sessionId}`}
+                    onClick={() => handleCopyText(selectedSession.sessionId, "已复制会话 ID", "id")}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                  >
+                    <span>{shortSessionId(selectedSession.sessionId)}</span>
+                    {copiedKey === "id" ? (
+                      <IconCheck size={10} className="text-success" />
+                    ) : (
+                      <IconCopy size={10} className="opacity-65" />
+                    )}
+                  </button>
+                  <span className="text-[11px] text-muted-foreground/75">
+                    ·{" "}
                     {selectedSession.peerDevice ||
                       selectedSession.deviceLabel ||
                       (selectedSession.isLocal === false ? "WSL" : "本机")}
@@ -2144,14 +2192,21 @@ export function SessionsPage({
               ) : null}
 
               {/* Title */}
-              <div className="space-y-1">
+              <div key={sessionRowKey(selectedSession)} className="page-enter shrink-0 space-y-1">
                 <h2 className="break-words text-[14px] font-semibold leading-[1.45] text-foreground">
                   {selectedSession.title || selectedSession.threadSource || selectedSession.sessionId}
                 </h2>
                 <div className="num flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
                   {selectedSession.primaryModel ? <span>{selectedSession.primaryModel}</span> : null}
-                  {selectedSession.workspaceName ? (
-                    <span className="truncate font-mono opacity-85">· {selectedSession.workspaceName}</span>
+                  {selectedSession.workspaceKey || selectedSession.workspaceName ? (
+                    <span className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono opacity-85">
+                      <span>·</span>
+                      <MiddleTruncate
+                        text={selectedSession.workspaceKey || selectedSession.workspaceName || ""}
+                        maxChars={34}
+                        className="min-w-0"
+                      />
+                    </span>
                   ) : null}
                   {selectedSession.updatedAt ? (
                     <span>· {fmtFullTime(selectedSession.updatedAt)}</span>
@@ -2160,7 +2215,7 @@ export function SessionsPage({
               </div>
 
               {/* 2-Column Stat Summary */}
-              <div className="num grid grid-cols-2 gap-2.5 border-y border-border/45 py-2.5">
+              <div className="num grid shrink-0 grid-cols-2 gap-2.5 border-y border-border/45 py-2.5">
                 <div>
                   <div className="text-[10.5px] text-muted-foreground">总 Token</div>
                   <strong className="mt-0.5 block text-[16px] font-semibold text-foreground">
@@ -2186,7 +2241,7 @@ export function SessionsPage({
 
               {/* Token Composition Bar */}
               {selectedComposition ? (
-                <div className="space-y-1">
+                <div className="shrink-0 space-y-1">
                   <div className="num flex items-center justify-between text-[10.5px] text-muted-foreground">
                     <span>
                       {fmtInt(selectedSession.requests)} 请求 · 缓存命中{" "}
@@ -2215,8 +2270,88 @@ export function SessionsPage({
                 </div>
               ) : null}
 
+              {/* Primary Actions (always visible above the fold, no scrolling needed) */}
+              <div className="shrink-0 space-y-2 border-t border-border/45 pt-2.5">
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    className="flex-1 justify-center"
+                    onClick={() => openFullDetail(selectedSession)}
+                  >
+                    打开完整对话
+                  </Button>
+                  {previewData?.resumeCommand ? (
+                    <Button
+                      variant="surface"
+                      size="lg"
+                      title={previewData.resumeCommand}
+                      onClick={() => handleCopyText(previewData.resumeCommand!, "已复制续聊命令", "resume")}
+                    >
+                      {copiedKey === "resume" ? (
+                        <>
+                          <IconCheck size={12} className="text-success" />
+                          <span>已复制</span>
+                        </>
+                      ) : (
+                        <>
+                          <IconCopy size={12} />
+                          <span>续聊</span>
+                        </>
+                      )}
+                    </Button>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onInspectRequests({
+                        range: "all",
+                        tool: selectedSession.tool,
+                        device: selectedSession.peerDevice
+                          ? `peer:${selectedSession.peerDevice}`
+                          : selectedSession.device || "local",
+                        session: selectedSession.sessionId,
+                        sessionScope: selectedSession.sessionScope,
+                      })
+                    }
+                    className="rounded text-[11px] font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                  >
+                    查看精确请求日志 →
+                  </button>
+                  {selectedIsKimiWritable ? (
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={kimiBusy}
+                        onClick={() =>
+                          requestKimiAction({
+                            action: selectedSession.archived ? "unarchive" : "archive",
+                            item: selectedSession,
+                          })
+                        }
+                      >
+                        {selectedSession.archived ? "恢复" : "归档"}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={kimiBusy}
+                        aria-label="删除 Kimi 会话"
+                        onClick={() => requestKimiAction({ action: "delete", item: selectedSession })}
+                        className="text-destructive hover:bg-destructive/12 hover:text-destructive"
+                      >
+                        <IconTrash size={12} />
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+
               {/* Scrollable Body: Sub-Sessions (Sub-Agents) + Recent Message Excerpts */}
-              <div className="thin-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pr-0.5">
+              <div className="thin-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain border-t border-border/45 pt-2.5 pr-0.5">
                 {(() => {
                   const selPKey = `${selectedSession.peerDevice ?? "local"}:${selectedSession.sessionId}`;
                   const selBucket =
@@ -2230,7 +2365,7 @@ export function SessionsPage({
                   );
                   if (selTotal === 0 && !selLoading && !selError) return null;
                   return (
-                    <div className="space-y-1.5 border-t border-border/45 pt-2.5">
+                    <div className="space-y-1.5 border-b border-border/45 pb-2.5">
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
                           <IconGitBranch size={11} className="text-primary" />
@@ -2320,7 +2455,7 @@ export function SessionsPage({
                 })()}
 
                 {/* Recent Sanitized Message Excerpts */}
-                <div className="space-y-2 border-t border-border/45 pt-2.5">
+                <div className="space-y-2">
                   <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
                     <span>近期对话摘录（脱敏）</span>
                     {previewData?.totalMessages ? (
@@ -2365,77 +2500,6 @@ export function SessionsPage({
                       当前会话暂无可读正文摘录，仍可查看完整元数据与精确请求日志。
                     </p>
                   )}
-                </div>
-              </div>
-
-              {/* Action Footer */}
-              <div className="space-y-2 border-t border-border/45 pt-3">
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="primary"
-                    size="lg"
-                    className="flex-1 justify-center"
-                    onClick={() => openFullDetail(selectedSession)}
-                  >
-                    打开完整对话
-                  </Button>
-                  {previewData?.resumeCommand ? (
-                    <Button
-                      variant="surface"
-                      size="lg"
-                      title={previewData.resumeCommand}
-                      onClick={() => handleCopyText(previewData.resumeCommand!, "已复制续聊命令")}
-                    >
-                      <IconCopy size={12} />
-                      <span>续聊</span>
-                    </Button>
-                  ) : null}
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onInspectRequests({
-                        range: "all",
-                        tool: selectedSession.tool,
-                        device: selectedSession.peerDevice
-                          ? `peer:${selectedSession.peerDevice}`
-                          : selectedSession.device || "local",
-                        session: selectedSession.sessionId,
-                        sessionScope: selectedSession.sessionScope,
-                      })
-                    }
-                    className="rounded text-[11px] font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                  >
-                    查看精确请求日志 →
-                  </button>
-                  {selectedIsKimiWritable ? (
-                    <div className="flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={kimiBusy}
-                        onClick={() =>
-                          requestKimiAction({
-                            action: selectedSession.archived ? "unarchive" : "archive",
-                            item: selectedSession,
-                          })
-                        }
-                      >
-                        {selectedSession.archived ? "恢复" : "归档"}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={kimiBusy}
-                        aria-label="删除 Kimi 会话"
-                        onClick={() => requestKimiAction({ action: "delete", item: selectedSession })}
-                        className="text-destructive hover:bg-destructive/12 hover:text-destructive"
-                      >
-                        <IconTrash size={12} />
-                      </Button>
-                    </div>
-                  ) : null}
                 </div>
               </div>
             </aside>

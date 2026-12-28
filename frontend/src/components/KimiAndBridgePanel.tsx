@@ -1,14 +1,16 @@
 ﻿import { useCallback, useEffect, useState } from "react";
 import { fetchJson } from "../lib/api";
 import { fmtFullTime, fmtInt } from "../lib/format";
+import { AnimatedCollapse } from "./AnimatedCollapse";
 import { Button } from "./Button";
+import { EmptyState } from "./EmptyState";
 import { SingleSelect } from "./FilterDropdown";
 import { Input } from "./Input";
 import { MiddleTruncate } from "./MiddleTruncate";
 import { Modal } from "./Modal";
 import { SettingRow } from "./SettingRow";
 import { Switch } from "./Switch";
-import { IconClose, IconRefresh } from "./Icons";
+import { IconChevronDown, IconClose, IconDatabase, IconRefresh } from "./Icons";
 
 interface CcSwitchSettings {
   enabled: boolean;
@@ -241,8 +243,33 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
     ? INTERVAL_OPTIONS
     : [{ value: bridgeIntervalSec, label: `每 ${bridgeIntervalSec} 秒` }, ...INTERVAL_OPTIONS];
 
+  const savedSettings = bridge?.settings;
+  const bridgeDirty = Boolean(
+    savedSettings &&
+      (bridgeEnabled !== savedSettings.enabled ||
+        bridgeDbPath.trim() !== savedSettings.dbPath.trim() ||
+        bridgeIntervalSec !== String(savedSettings.intervalSec || 300) ||
+        includeLocal !== savedSettings.includeLocal ||
+        allowCoexist !== savedSettings.allowCoexist),
+  );
+
+  const resetBridgeDraft = () => {
+    if (!savedSettings) return;
+    setBridgeEnabled(savedSettings.enabled);
+    setBridgeDbPath(savedSettings.dbPath);
+    setBridgeIntervalSec(String(savedSettings.intervalSec || 300));
+    setIncludeLocal(savedSettings.includeLocal);
+    setAllowCoexist(savedSettings.allowCoexist);
+    setNotice(null);
+  };
+
   const bridgedDevices = bridge?.bridgedDevices ?? [];
   const watermarks = bridge?.watermarks ? Object.entries(bridge.watermarks) : [];
+  const syncDisabledReason = readOnly
+    ? "只读模式下不可执行同步"
+    : !bridge?.dbExists
+      ? "未检测到 cc-switch.db，请先确认数据库路径"
+      : undefined;
 
   return (
     <div className="space-y-4">
@@ -267,12 +294,26 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
         </div>
       ) : null}
 
-      {loadError ? (
+      {loadError && !bridge ? (
+        <EmptyState
+          size="card"
+          icon={<IconDatabase size={18} />}
+          title={`加载 CC Switch 桥接状态失败：${loadError}`}
+          action={
+            <Button variant="surface" size="sm" disabled={loadingStatus} onClick={loadBridge}>
+              <IconRefresh size={12} className={loadingStatus ? "icon-spin" : ""} />
+              <span>重试</span>
+            </Button>
+          }
+        />
+      ) : null}
+
+      {loadError && bridge ? (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
         >
-          <span>加载 CC Switch 桥接状态失败：{loadError}</span>
+          <span>刷新 CC Switch 桥接状态失败：{loadError}</span>
           <Button variant="surface" size="sm" disabled={loadingStatus} onClick={loadBridge}>
             重试
           </Button>
@@ -280,6 +321,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
       ) : null}
 
       {/* Status Overview Card */}
+      {bridge || !loadError ? (
       <section className="tp-well space-y-4 p-4 text-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
@@ -343,6 +385,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
               variant="primary"
               size="lg"
               disabled={readOnly || busy || !bridge?.dbExists}
+              title={syncDisabledReason}
               onClick={handleBridgeSync}
             >
               <IconRefresh size={13} className={syncing ? "icon-spin" : ""} />
@@ -475,14 +518,22 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
           </div>
         ) : null}
       </section>
+      ) : null}
 
       {/* Bridge Configuration Card */}
       <section className="tp-well space-y-4 p-4 text-xs">
-        <div>
-          <h2 className="t-set-group">桥接策略与配置</h2>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
-            近 7 天远程设备用量按单次请求明细写入（保留完整时间戳、延迟、TTFT 与思考强度）；更早历史按日汇总补齐，均采用非缓存净输入语义与 CC Switch 原生记录保持一致。
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="t-set-group">桥接策略与配置</h2>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              近 7 天按单次请求明细写入，更早历史按日汇总补齐，与 CC Switch 净输入口径保持一致。修改以下开关或路径后需点击「保存配置」生效。
+            </p>
+          </div>
+          {bridgeDirty ? (
+            <span className="rounded bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
+              有未保存修改
+            </span>
+          ) : null}
         </div>
 
         <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
@@ -519,6 +570,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
           <SettingRow
             title="启用后台定时桥接"
             description="按上方间隔自动将远程设备的增量请求幂等写入 cc-switch.db"
+            disabledReason={readOnly ? "只读模式下不可修改桥接配置" : undefined}
             control={
               <Switch
                 disabled={readOnly || busy}
@@ -530,7 +582,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
           />
           <SettingRow
             title="同时桥接本机记录"
-            description="默认关闭：CC Switch 已原生扫描本机日志，仅需桥接远程 SSH / WSL 设备即可避免重复计数"
+            description="默认关闭：CC Switch 已原生扫描本机日志，仅桥接远程设备可避免重复计数"
             control={
               <Switch
                 disabled={readOnly || busy}
@@ -555,14 +607,28 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <Button
-            variant="primary"
-            size="lg"
-            disabled={readOnly || busy}
-            onClick={handleSaveBridgeSettings}
-          >
-            保存配置
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              size="lg"
+              disabled={readOnly || busy || (Boolean(savedSettings) && !bridgeDirty)}
+              title={
+                readOnly
+                  ? "只读模式下不可保存"
+                  : savedSettings && !bridgeDirty
+                    ? "当前配置未改动"
+                    : undefined
+              }
+              onClick={handleSaveBridgeSettings}
+            >
+              保存配置
+            </Button>
+            {bridgeDirty ? (
+              <Button variant="ghost" size="lg" disabled={busy} onClick={resetBridgeDraft}>
+                放弃修改
+              </Button>
+            ) : null}
+          </div>
 
           <Button
             variant="ghost"
@@ -570,11 +636,17 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
             aria-expanded={showMaintenance}
             onClick={() => setShowMaintenance((v) => !v)}
           >
-            {showMaintenance ? "收起维护与重置" : "维护与重置选项"}
+            <IconChevronDown
+              size={13}
+              className={`motion-safe:transition-transform motion-safe:duration-200 ${
+                showMaintenance ? "rotate-180" : ""
+              }`}
+            />
+            <span>{showMaintenance ? "收起维护与重置" : "维护与重置选项"}</span>
           </Button>
         </div>
 
-        {showMaintenance ? (
+        <AnimatedCollapse open={showMaintenance}>
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/50 pt-3">
             <div className="max-w-[600px] text-[11px] text-muted-foreground">
               若桥接后未看到预期数据或需重新全量比对，可重置本地账本；清理操作仅移除{" "}
@@ -585,6 +657,7 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
                 variant="surface"
                 size="lg"
                 disabled={readOnly || busy}
+                title={readOnly ? "只读模式下不可重置账本" : undefined}
                 onClick={() =>
                   setConfirmAction({
                     title: "确认重置本地账本缓存？",
@@ -596,9 +669,11 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
               >
                 仅重置本地账本
               </Button>
-              <button
-                type="button"
+              <Button
+                variant="danger"
+                size="lg"
                 disabled={readOnly || busy}
+                title={readOnly ? "只读模式下不可清理数据" : undefined}
                 onClick={() =>
                   setConfirmAction({
                     title: "确认清理桥接数据并重置账本？",
@@ -607,13 +682,12 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
                     run: handleBridgeReset,
                   })
                 }
-                className="h-8 rounded-[var(--control-radius)] border border-destructive/40 bg-destructive/10 px-3 text-xs font-medium text-destructive hover:bg-destructive/20 disabled:opacity-45"
               >
                 清理 dora_bridge 数据
-              </button>
+              </Button>
             </div>
           </div>
-        ) : null}
+        </AnimatedCollapse>
       </section>
 
       {confirmAction ? (
@@ -629,26 +703,26 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
             <h3 id="bridge-confirm-title" className="text-sm font-semibold text-foreground">{confirmAction.title}</h3>
             <p id="bridge-confirm-description" className="mt-2 leading-relaxed text-muted-foreground">{confirmAction.desc}</p>
             <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
+              <Button
+                variant="surface"
+                size="lg"
                 disabled={busy}
                 onClick={() => setConfirmAction(null)}
-                className="tp-tool-btn tp-tool-btn-surface h-8 px-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
               >
                 取消
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="danger"
+                size="lg"
                 disabled={busy}
                 onClick={() => {
                   const fn = confirmAction.run;
                   setConfirmAction(null);
                   void fn();
                 }}
-                className="h-8 rounded-md bg-destructive px-3 font-medium text-destructive-foreground hover:opacity-90 disabled:opacity-45"
               >
                 {confirmAction.confirmLabel}
-              </button>
+              </Button>
             </div>
           </div>
         </Modal>

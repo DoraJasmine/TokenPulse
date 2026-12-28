@@ -270,7 +270,7 @@ export function HoverCard({
                 opacity: coords.ready ? 1 : 0,
                 transformOrigin: `${coords.originX}px ${coords.side === "bottom" ? "0%" : "100%"}`,
               }}
-              className={`tp-hovercard-bridge z-[70] ${coords.ready ? "tp-hovercard-enter" : ""} ${widthClassName}`}
+              className={`tp-hovercard-bridge z-[75] ${coords.ready ? "tp-hovercard-enter" : ""} ${widthClassName}`}
             >
               <div className="tp-well max-h-[70dvh] overflow-y-auto overscroll-contain px-3.5 py-3 text-left text-xs text-foreground shadow-panel select-text">
                 {content}

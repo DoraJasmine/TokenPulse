@@ -18,6 +18,7 @@ import {
   unpricedNote,
 } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
+import { MiddleTruncate } from "./MiddleTruncate";
 import { ModelMark } from "./ModelMark";
 import { TokenShareBar } from "./TokenShareBar";
 import { TrendAreaChart } from "./TrendAreaChart";
@@ -97,15 +98,18 @@ function ModelDetail({
                 })}
               </span>
             </div>
-            <p className="num mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-              {model.model}
-            </p>
+            <MiddleTruncate
+              text={model.model}
+              maxChars={58}
+              as="p"
+              className="num mt-0.5 font-mono text-[11px] text-muted-foreground"
+            />
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭弹窗"
-            className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             <IconClose size={16} />
           </button>

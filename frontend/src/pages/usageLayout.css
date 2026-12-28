@@ -281,20 +281,20 @@
   }
 }
 
-/* 4-tier mutually exclusive responsive top filter bar (1280 / 1060 / 860). */
-@container usage (min-width: 1280px) {
+/* 4-tier mutually exclusive responsive top filter bar (1120 / 940 / 820). */
+@container usage (min-width: 940px) {
   .tp-usage-extra-more {
     display: none;
   }
 }
 
-@container usage (width < 1280px) {
+@container usage (width < 940px) {
   .tp-usage-extra-inline {
     display: none;
   }
 }
 
-@container usage (width < 1060px) {
+@container usage (width < 1120px) {
   .tp-usage-actions .tp-tool-btn {
     width: 28px;
     justify-content: center;
@@ -306,14 +306,205 @@
   }
 }
 
-@container usage (min-width: 860px) {
+@container usage (min-width: 820px) {
   .tp-usage-presets-select {
     display: none;
   }
 }
 
-@container usage (width < 860px) {
+@container usage (width < 820px) {
   .tp-usage-presets-tabs {
     display: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 035 Number Transitions — calm, accurate per-digit slide & format blur-morph
+ * Zero fake intermediate values, zero horizontal CLS (tabular-nums), pure
+ * rest DOM once settled, and instant snap under prefers-reduced-motion.
+ * ------------------------------------------------------------------------- */
+.tp-num-slot {
+  display: inline-grid;
+  overflow: clip;
+  vertical-align: baseline;
+  padding-block: 0.08em;
+  margin-block: -0.08em;
+}
+
+.tp-num-digit-out,
+.tp-num-digit-in {
+  grid-area: 1 / 1;
+  display: inline-block;
+  will-change: transform, opacity;
+}
+
+.tp-num-digit-out {
+  pointer-events: none;
+  user-select: none;
+}
+
+.tp-num-out-up {
+  animation: tp-num-out-up 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tp-num-in-up {
+  animation: tp-num-in-up 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tp-num-out-down {
+  animation: tp-num-out-down 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tp-num-in-down {
+  animation: tp-num-in-down 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tp-num-morph {
+  position: relative;
+  display: inline-grid;
+  vertical-align: baseline;
+}
+
+.tp-num-morph-out {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  will-change: transform, opacity, filter;
+}
+
+.tp-num-morph-in {
+  grid-area: 1 / 1;
+  display: inline-block;
+  will-change: transform, opacity, filter;
+}
+
+.tp-num-morph-out-up {
+  animation: tp-num-morph-out-up 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tp-num-morph-in-up {
+  animation: tp-num-morph-in-up 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tp-num-morph-out-down {
+  animation: tp-num-morph-out-down 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tp-num-morph-in-down {
+  animation: tp-num-morph-in-down 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes tp-num-out-up {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-78%);
+  }
+}
+
+@keyframes tp-num-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(78%);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes tp-num-out-down {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(78%);
+  }
+}
+
+@keyframes tp-num-in-down {
+  from {
+    opacity: 0;
+    transform: translateY(-78%);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes tp-num-morph-out-up {
+  from {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(-3px) scale(0.96);
+  }
+}
+
+@keyframes tp-num-morph-in-up {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(3px) scale(1.03);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: none;
+  }
+}
+
+@keyframes tp-num-morph-out-down {
+  from {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(3px) scale(0.96);
+  }
+}
+
+@keyframes tp-num-morph-in-down {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(-3px) scale(1.03);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tp-num-digit-out,
+  .tp-num-digit-in,
+  .tp-num-morph-out,
+  .tp-num-morph-in {
+    animation: none !important;
+    filter: none !important;
+    transform: none !important;
+  }
+
+  .tp-num-digit-out,
+  .tp-num-morph-out {
+    display: none !important;
   }
 }

@@ -20,7 +20,11 @@ export function QuotaIdleTile({ idleGroups, actionLabel, onAction }: QuotaIdleTi
   }
 
   return (
-    <article className="tp-well flex min-h-[94px] min-w-0 flex-col justify-between gap-2 px-3.5 py-3">
+    <article
+      className={`relative flex min-h-[94px] min-w-0 flex-col justify-between gap-2 px-3.5 py-3 ${
+        onAction ? "tp-well-interactive group" : "tp-well"
+      }`}
+    >
       <div>
         <div className="t-label num">另有 {fmtInt(idleGroups.length)} 个账号</div>
         <div className="t-caption">本区间没有额度消耗</div>
@@ -35,7 +39,7 @@ export function QuotaIdleTile({ idleGroups, actionLabel, onAction }: QuotaIdleTi
           <button
             type="button"
             onClick={onAction}
-            className="shrink-0 text-[11px] font-medium text-primary hover:underline"
+            className="shrink-0 rounded text-[11px] font-medium text-primary after:absolute after:inset-0 after:content-[''] group-hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             {actionLabel}
           </button>

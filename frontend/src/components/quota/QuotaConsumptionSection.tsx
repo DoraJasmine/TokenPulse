@@ -335,7 +335,10 @@ export function QuotaConsumptionGrid({
               className="block w-full"
               content={hoverContent}
               trigger={
-                <div>
+                <div
+                  tabIndex={0}
+                  className="rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                >
                   <div className="flex flex-col gap-[7px]">
                     {windows.map(({ item, shortLabel, fullLabel, val, scaleMax }) => (
                       <div

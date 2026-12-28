@@ -2,10 +2,12 @@
 import { fmtFullTime } from "../lib/format";
 import type { ComponentPropsWithoutRef } from "react";
 import { fetchJson, WAKE_EVENT } from "../lib/api";
+import { AnimatedCollapse } from "./AnimatedCollapse";
 import { Button } from "./Button";
+import { EmptyState } from "./EmptyState";
 import { Input } from "./Input";
+import { MiddleTruncate } from "./MiddleTruncate";
 import { SegmentedTabs } from "./SegmentedControl";
-import { SingleSelect } from "./FilterDropdown";
 import { Switch } from "./Switch";
 import { DelayedFallback } from "../hooks/useDelayedFlag";
 
@@ -166,6 +168,12 @@ function SyncInput({ label, ...props }: ComponentPropsWithoutRef<"input"> & { la
   );
 }
 
+const WORKSPACE_MODE_DESC: Readonly<Record<string, string>> = {
+  auto: "设置工作区口令时自动加密路径，未设置时仅共享目录名。",
+  hashed: "仅同步不可逆哈希值，对端无法还原真实路径。",
+  none: "不同步任何工作区路径或目录名。",
+};
+
 function SyncCheckbox({
   label,
   checked,
@@ -178,7 +186,7 @@ function SyncCheckbox({
   onCheckedChange?: (checked: boolean) => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 py-0.5 text-xs">
+    <div className="flex items-center justify-between gap-3 py-2 text-xs">
       <span className="text-foreground/90">{label}</span>
       <Switch
         checked={Boolean(checked)}
@@ -554,7 +562,7 @@ export function SyncSettingsPanel({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="t-set-group">多设备同步</h2>
-          <p className="t-set-desc mt-0.5">将用量摘要同步到共享存储，不上传会话正文。每台设备须使用不同的名称。</p>
+          <p className="t-set-desc mt-0.5">将用量摘要同步到共享存储，不上传会话正文；下方开关与参数需点击「保存同步设置」后生效。</p>
         </div>
         {edited ? (
           <span className="rounded bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
@@ -567,27 +575,32 @@ export function SyncSettingsPanel({
       {!draft && !loadError && <p className="t-caption">正在读取同步设置…</p>}
 
       {draft && saved && (
-        <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); save(); }}>
-          <fieldset disabled={locked} className="space-y-3">
-            <SyncCheckbox label="启用多设备同步" checked={draft.enabled} onCheckedChange={(checked) => change({ enabled: checked })} />
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className="flex flex-col gap-1 text-xs">
-                <span>存储后端</span>
-                <SingleSelect
-                  ariaLabel="存储后端"
-                  disabled={locked}
-                  value={draft.backend}
-                  onChange={(next) => change({ backend: next })}
-                  className="w-full"
-                  options={[
-                    { value: "local", label: "本地或挂载目录" },
-                    { value: "webdav", label: "WebDAV" },
-                    { value: "ssh", label: "SSH / SCP" },
-                  ]}
-                />
+        <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); save(); }}>
+          <fieldset disabled={locked} className="space-y-4">
+            <div className="border-y border-border/50">
+              <SyncCheckbox label="启用多设备同步" checked={draft.enabled} onCheckedChange={(checked) => change({ enabled: checked })} />
+            </div>
+
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">存储后端</span>
+                <div className={locked ? "pointer-events-none opacity-50" : undefined}>
+                  <SegmentedTabs<string>
+                    ariaLabel="存储后端"
+                    value={draft.backend}
+                    onChange={(next) => change({ backend: next })}
+                    options={[
+                      { value: "local", label: "本地 / 挂载目录" },
+                      { value: "webdav", label: "WebDAV" },
+                      { value: "ssh", label: "SSH / SCP" },
+                    ]}
+                  />
+                </div>
               </div>
-              <SyncInput label="设备名称" value={draft.deviceName} onChange={(e) => change({ deviceName: e.target.value })} />
-              <SyncInput label="自动同步间隔（秒）" type="number" min={60} step={1} required value={draft.syncIntervalSec} onChange={(e) => change({ syncIntervalSec: e.target.value })} />
+              <div className="grid gap-3 sm:grid-cols-2">
+                <SyncInput label="设备名称" placeholder="每台设备须唯一" value={draft.deviceName} onChange={(e) => change({ deviceName: e.target.value })} />
+                <SyncInput label="自动同步间隔（秒）" type="number" min={60} step={1} required value={draft.syncIntervalSec} onChange={(e) => change({ syncIntervalSec: e.target.value })} />
+              </div>
             </div>
             {draft.backend === "local" && (
               <SyncInput label="共享目录路径" value={draft.local.path} onChange={(e) => change({ local: { path: e.target.value } })} />
@@ -605,7 +618,7 @@ export function SyncSettingsPanel({
                 <div className="border-t border-border/60 pt-3 text-[11px] leading-relaxed text-muted-foreground">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-foreground">
-                      后台定时同步使用免密密钥（支持下方通过密码自动配置）
+                      后台定时同步使用免密密钥（支持通过密码自动配置）
                     </span>
                     <Button
                       variant="surface"
@@ -623,7 +636,7 @@ export function SyncSettingsPanel({
                     </Button>
                   </div>
                   <p className="mt-1">
-                    定时同步以非交互模式（<code className="font-mono">BatchMode=yes</code>）运行，因此需要先为目标主机配置免密公钥。你可以直接点击右上角按钮输入一次 SSH 密码，由软件自动生成/写入本机 <code className="font-mono">id_ed25519</code> 公钥并验证免密通过（密码不会保存）。
+                    定时同步以非交互模式（<code className="font-mono">BatchMode=yes</code>）运行。输入一次 SSH 密码即可自动写入本机 <code className="font-mono">id_ed25519</code> 公钥并验证免密，密码绝不保存。
                   </p>
                 </div>
 
@@ -633,7 +646,7 @@ export function SyncSettingsPanel({
                   <SyncInput label="SSH 用户名" placeholder="例如：ubuntu / root" value={draft.ssh.user} onChange={(e) => change({ ssh: { ...draft.ssh, user: e.target.value } })} />
                   <SyncInput label="远端目录" value={draft.ssh.remotePath} onChange={(e) => change({ ssh: { ...draft.ssh, remotePath: e.target.value } })} />
                   <div className="flex flex-col gap-1 sm:col-span-2">
-                    <SyncInput label="本机私钥文件路径（可选，请填不带 .pub 的私钥文件；留空使用默认密钥）" placeholder="例如：C:\Users\你\.ssh\id_ed25519" value={draft.ssh.identityFile} onChange={(e) => change({ ssh: { ...draft.ssh, identityFile: e.target.value } })} />
+                    <SyncInput label="本机私钥文件路径（可选，不带 .pub；留空使用默认密钥）" placeholder="例如：C:\Users\你\.ssh\id_ed25519" value={draft.ssh.identityFile} onChange={(e) => change({ ssh: { ...draft.ssh, identityFile: e.target.value } })} />
                     {/\.pub$/i.test(draft.ssh.identityFile.trim()) ? (
                       <span className="text-[11px] text-warning">
                         检测到 <code className="font-mono">.pub</code> 后缀：SSH 认证需要填写不带 <code className="font-mono">.pub</code> 的私钥文件，连接时将自动尝试使用同名私钥。
@@ -642,13 +655,13 @@ export function SyncSettingsPanel({
                   </div>
                 </div>
 
-                {sshKeyPanelOpen ? (
+                <AnimatedCollapse open={sshKeyPanelOpen}>
                   <div className="space-y-2.5 border-t border-border/60 pt-3">
                     <div className="text-xs font-medium text-foreground">
                       通过 SSH 密码自动配置免密密钥
                     </div>
                     <p className="text-[11px] text-muted-foreground">
-                      将使用上方填写的主机、端口与用户名登录一次，自动生成或复用本机公钥并写入远端 <code className="font-mono">~/.ssh/authorized_keys</code>，随后立即验证免密登录。
+                      使用上方主机、端口与用户名登录一次，写入本机公钥至远端 <code className="font-mono">~/.ssh/authorized_keys</code> 并立即验证免密。
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
                       <Input
@@ -671,9 +684,18 @@ export function SyncSettingsPanel({
                       >
                         {showSshKeyPassword ? "隐藏" : "显示"}
                       </Button>
-                      <Button variant="primary" size="lg"
+                      <Button
+                        variant="primary"
+                        size="lg"
                         type="button"
                         disabled={locked || !draft.ssh.host.trim() || !sshKeyPassword.trim()}
+                        title={
+                          !draft.ssh.host.trim()
+                            ? "请先填写 SSH 主机"
+                            : !sshKeyPassword.trim()
+                              ? "请输入一次 SSH 临时密码"
+                              : undefined
+                        }
                         onClick={() => void installSyncSshKey()}
                       >
                         {sshKeyBusy ? "正在配置并验证…" : "自动配置免密密钥"}
@@ -692,17 +714,15 @@ export function SyncSettingsPanel({
                       </div>
                     ) : null}
                   </div>
-                ) : null}
+                </AnimatedCollapse>
               </div>
             )}
             <div className="space-y-3 border-t border-border/60 pt-3">
-              <h3 className="t-label">同步隐私</h3>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="flex flex-col gap-1 text-xs">
-                  <span>隐私预设</span>
-                  <SingleSelect
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="t-label">同步隐私</h3>
+                <div className={locked ? "pointer-events-none opacity-50" : undefined}>
+                  <SegmentedTabs<string>
                     ariaLabel="隐私预设"
-                    disabled={locked}
                     value={draft.privacy.preset}
                     onChange={(preset) => {
                       if (preset === "standard" || preset === "strict") {
@@ -711,7 +731,6 @@ export function SyncSettingsPanel({
                         changePrivacy({});
                       }
                     }}
-                    className="w-full"
                     options={[
                       { value: "standard", label: "标准同步" },
                       { value: "strict", label: "严格隐私" },
@@ -719,32 +738,67 @@ export function SyncSettingsPanel({
                     ]}
                   />
                 </div>
-                <div className="flex flex-col gap-1 text-xs">
-                  <span>工作区共享方式</span>
-                  <SingleSelect
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-foreground">工作区共享方式</div>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    {WORKSPACE_MODE_DESC[draft.privacy.workspaceMode] ?? WORKSPACE_MODE_DESC.auto}
+                  </p>
+                </div>
+                <div className={locked ? "pointer-events-none opacity-50" : undefined}>
+                  <SegmentedTabs<string>
                     ariaLabel="工作区共享方式"
-                    disabled={locked}
                     value={draft.privacy.workspaceMode}
                     onChange={(next) => changePrivacy({ workspaceMode: next })}
-                    className="w-full"
                     options={[
-                      { value: "auto", label: "设置口令时加密，否则仅共享目录名" },
-                      { value: "hashed", label: "仅共享不可逆哈希" },
-                      { value: "none", label: "不共享工作区" },
+                      { value: "auto", label: "自动加密" },
+                      { value: "hashed", label: "仅哈希" },
+                      { value: "none", label: "不共享" },
                     ]}
                   />
                 </div>
+              </div>
+
+              <div className="divide-y divide-border/45 border-y border-border/50">
                 {PRIVACY_SWITCHES.map(([key, label]) => (
                   <SyncCheckbox key={key} label={label} checked={draft.privacy[key]} onCheckedChange={(checked) => changePrivacy({ [key]: checked })} />
                 ))}
-                <SyncInput label="工作区加密口令" type="password" placeholder={saved.hasWorkspaceSecret ? "已设置，留空保留" : "未设置"} disabled={draft.clearWorkspaceSecret} value={draft.workspaceSecret} onChange={(e) => change({ workspaceSecret: e.target.value })} />
-                {saved.hasWorkspaceSecret && <SyncCheckbox label="保存时清除工作区口令" checked={draft.clearWorkspaceSecret} onCheckedChange={(checked) => change({ workspaceSecret: "", clearWorkspaceSecret: checked })} />}
               </div>
-              <p className="t-caption">使用自动模式时，在各设备设置相同口令才能解密对端工作区。</p>
+
+              <div className="grid gap-3 sm:grid-cols-2 sm:items-end">
+                <SyncInput label="工作区加密口令（自动模式下各设备须一致）" type="password" placeholder={saved.hasWorkspaceSecret ? "已设置，留空保留" : "未设置"} disabled={draft.clearWorkspaceSecret} value={draft.workspaceSecret} onChange={(e) => change({ workspaceSecret: e.target.value })} />
+                {saved.hasWorkspaceSecret ? (
+                  <SyncCheckbox label="保存时清除工作区口令" checked={draft.clearWorkspaceSecret} onCheckedChange={(checked) => change({ workspaceSecret: "", clearWorkspaceSecret: checked })} />
+                ) : null}
+              </div>
             </div>
-            <Button variant="primary" size="lg" type="submit" disabled={!edited}>
-              {busy === "save" ? "正在保存…" : "保存同步设置"}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Button
+                variant="primary"
+                size="lg"
+                type="submit"
+                disabled={!edited}
+                title={!edited ? "当前设置未修改" : undefined}
+              >
+                {busy === "save" ? "正在保存…" : "保存同步设置"}
+              </Button>
+              {edited ? (
+                <Button
+                  variant="ghost"
+                  size="lg"
+                  disabled={locked}
+                  onClick={() => {
+                    clearSecrets();
+                    setEdited(null);
+                    setFeedback(null);
+                  }}
+                >
+                  放弃修改
+                </Button>
+              ) : null}
+            </div>
           </fieldset>
         </form>
       )}
@@ -752,12 +806,48 @@ export function SyncSettingsPanel({
       {status && (
         <div className="space-y-2 border-t border-border/60 pt-3">
           <h3 className="t-label">同步状态</h3>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="surface" disabled={locked || !saved || Boolean(status.running)} onClick={() => void runAction("test")}>{busy === "test" ? "正在测试…" : "测试已保存的连接"}</Button>
-            <Button variant="surface" disabled={locked || !saved?.enabled || Boolean(status.running)} onClick={() => void runAction("run")}>立即同步</Button>
-            <Button disabled={locked || !status.running} onClick={() => void runAction("cancel")}>取消同步</Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="surface"
+              disabled={locked || !saved || Boolean(status.running)}
+              title={
+                readOnly
+                  ? "只读模式下不可测试"
+                  : status.running
+                    ? "同步正在进行中"
+                    : undefined
+              }
+              onClick={() => void runAction("test")}
+            >
+              {busy === "test" ? "正在测试…" : "测试已保存的连接"}
+            </Button>
+            <Button
+              variant="surface"
+              disabled={locked || !saved?.enabled || Boolean(status.running)}
+              title={
+                readOnly
+                  ? "只读模式下不可同步"
+                  : !saved?.enabled
+                    ? "请先启用多设备同步并保存设置"
+                    : status.running
+                      ? "同步正在进行中"
+                      : undefined
+              }
+              onClick={() => void runAction("run")}
+            >
+              立即同步
+            </Button>
+            {status.running ? (
+              <Button disabled={locked} onClick={() => void runAction("cancel")}>
+                取消同步
+              </Button>
+            ) : null}
           </div>
-          {edited && <p className="t-caption">测试与立即同步均使用已保存的设置。</p>}
+          {!saved?.enabled && !readOnly ? (
+            <p className="t-caption">开启「启用多设备同步」并保存后即可执行立即同步。</p>
+          ) : edited ? (
+            <p className="t-caption">测试与立即同步均使用已保存的设置。</p>
+          ) : null}
           <div className="flex flex-wrap gap-x-4 gap-y-1 t-caption">
             <span>{status.running ? (status.stage ? STAGE_LABELS[status.stage] ?? "正在同步" : "正在同步") : "当前未运行"}</span>
             <span className="num">最近尝试：{formatTime(status.lastAttemptAt)}</span>
@@ -784,11 +874,17 @@ export function SyncSettingsPanel({
             </div>
           )}
           <h3 className="num t-label">已同步的对端设备（{peers.length}）</h3>
-          {peers.length === 0 ? <p className="t-caption">尚未收到其他设备的摘要。</p> : (
+          {peers.length === 0 ? (
+            <EmptyState size="row" className="px-0" title="尚未收到其他设备的摘要。" />
+          ) : (
             <ul className="divide-y divide-border/45 text-xs">
               {peers.map((peer) => (
                 <li key={peer.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
-                  <span className="break-all" title={peer.id}>{peer.label || peer.id}</span>
+                  <MiddleTruncate
+                    text={peer.label || peer.id}
+                    maxChars={48}
+                    className="min-w-0 text-foreground"
+                  />
                   <span className="num text-muted-foreground">摘要时间：{formatTime(peer.generatedAt)}</span>
                 </li>
               ))}

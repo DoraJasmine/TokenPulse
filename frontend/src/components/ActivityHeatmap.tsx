@@ -20,6 +20,7 @@ import {
   type HeatLevel,
 } from "../lib/heatmapStats";
 import { isScrollHoverSuppressed, subscribeScrollStart } from "../lib/scrollHoverGuard";
+import { IconClose } from "./Icons";
 
 interface ActivityHeatmapProps {
   daily: DailyRow[];
@@ -228,11 +229,11 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
           <button
             type="button"
             onClick={() => onSelectDate(null)}
-            className="num inline-flex h-5 items-center gap-1 rounded-full bg-accent px-2 text-[10.5px] font-medium text-accent-foreground transition-colors hover:bg-primary/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+            className="num inline-flex h-5 items-center gap-1 rounded-full bg-accent px-2 text-[10.5px] font-medium text-accent-foreground transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 motion-safe:active:scale-[0.97]"
             aria-label={`清除已选日期 ${selectedDate}`}
           >
             <span>已选 {formatMonthDay(selectedDate)}</span>
-            <span aria-hidden="true">×</span>
+            <IconClose size={10} />
           </button>
         ) : (
           <div
@@ -371,11 +372,12 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
               ref={tooltipRef}
               id={tooltipId}
               role="tooltip"
-              className="pointer-events-none fixed z-[70] min-w-[232px] max-w-[min(360px,calc(100vw-24px))] rounded-lg bg-well px-3 py-1.5 text-[11px] leading-[16px] text-foreground shadow-panel transition-opacity duration-100 motion-reduce:transition-none"
+              className="pointer-events-none fixed z-[75] min-w-[232px] max-w-[min(360px,calc(100vw-24px))] rounded-lg border border-border/75 bg-popover px-3 py-1.5 text-[11px] leading-[16px] text-popover-foreground shadow-panel transition-[opacity,transform] duration-[120ms] [transition-timing-function:var(--ease-out)] motion-reduce:transition-none"
               style={{
                 top: `${coords.top}px`,
                 left: `${coords.left}px`,
                 opacity: coords.ready ? 1 : 0,
+                transform: coords.ready ? "none" : "translateY(2px) scale(0.98)",
               }}
             >
               <div className="num flex items-baseline justify-between gap-4 whitespace-nowrap">

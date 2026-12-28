@@ -120,12 +120,12 @@ TokenPulse 是本地优先的桌面观测工作台。界面承载的是长时间
 | 模块内边距 | 16px（`p-4`）；额度卡与消耗卡为 `px-3.5 pb-[13px] pt-3` |
 | 控件间距 | 8px（`gap-2`） |
 | 表面圆角 | `--radius` = 12px（`rounded-lg`）；`rounded-md` = 10px；`rounded-sm` = 8px |
-| 控件圆角 | `--control-radius` = 8px；`--control-inner-radius` = 6px；`--control-checkbox-radius` = 3px |
+| 控件圆角 | `--menu-radius` = 10px；`--control-radius` = 8px；`--control-inner-radius` = 6px；`--control-checkbox-radius` = 4px（标准圆形圆角，与 `.tp-tray` 槽位及 28px 精工按钮比例对齐，无 `corner-shape: superellipse` 畸变） |
 | 徽章 / 轨道圆角 | 4px（`.tp-device-chip`）～ 6px；进度条 2px（额度）或全圆（消耗） |
 
 ### 2.4 `z-index` 叠层规范矩阵
 
-全站浮层与吸顶元素必须严格遵守以下 7 级叠层阶梯，禁止随意编写 `z-[999]` 或 `z-[9999]` 破坏层级隔离：
+全站浮层与吸顶元素必须严格遵守以下叠层阶梯，禁止随意编写 `z-[999]` 或 `z-[9999]` 破坏层级隔离：
 
 | 层级 | `z-index` | 适用元素 | 所在组件 |
 | --- | --- | --- | --- |
@@ -133,8 +133,11 @@ TokenPulse 是本地优先的桌面观测工作台。界面承载的是长时间
 | 表头与图内提示 | `z-10` | 表格吸顶 `thead`、`QuotaTrend` 曲线悬停提示 | `InsightTables`、`QuotaTrend` |
 | 页内吸顶栏 | `z-20` | `UsageFilterBar`、`SessionDetailView` 工具条、`SettingsPage` 未保存提示条、`TrendAreaChart` 柱图浮层提示 | `UsageFilterBar`、`SessionDetailView`、`SettingsPage`、`TrendAreaChart` |
 | 全局外壳顶栏 | `z-40` | `ShellHeader` 吸顶导航栏 | `ShellHeader` |
-| 锚定弹出层 | `z-50` | `.tp-dropdown` 下拉面板、`RangePicker` 面板、`UsageFilterBar`「更多筛选」浮层、`ActivityHeatmap` 固定定位 tooltip、状态浮层、跳至主内容焦点链接 | `styles.css`、`RangePicker`、`UsageFilterBar`、`ActivityHeatmap`、`DesktopShell`、`ShellHeader` |
-| Portal 强浮层 | `z-[70]` | `HoverCard` 悬浮卡片、`Modal` 遮罩与弹窗栈 | `HoverCard`、`Modal` |
+| 页内菜单浮层 | `z-[60]` | `SessionDetailView` 字体 `Aa` 与更多菜单 | `SessionDetailView` |
+| 模态弹窗栈 | `z-[70]` | `Modal` 遮罩与弹窗栈（含 `CommandPalette`、`UpdateModal` 等） | `Modal`、`CommandPalette` |
+| Portal 悬浮/对话浮层 | `z-[75]` | `HoverCard` 悬浮卡片、`UsageFilterBar`「更多筛选」浮层、`ActivityHeatmap` 固定定位 tooltip | `HoverCard`、`UsageFilterBar`、`ActivityHeatmap` |
+| Portal 下拉与状态浮层 | `z-[80]` | `.tp-dropdown` 下拉面板、`RangePicker` 面板、底栏/顶栏服务状态浮层 | `styles.css`、`RangePicker`、`DesktopShell`、`ShellHeader` |
+| 全局轻提示 | `z-[90]` | `ToastViewport`（复制/刷新/保存轻提示） | `Toast` |
 | 全局轻量提示 | `z-[120]` | `GlobalTooltip`（最高层、非交互 `pointer-events-none`） | `GlobalTooltip` |
 
 ---
@@ -270,11 +273,11 @@ sticky top-14 [.shell-sidebar_&]:top-0
 | `usage` | `>= 760px` | `.tp-usage-heatmap` | 去掉顶部边线，改为左侧边线 + 24px 左内边距 |
 | `usage` | `>= 1280px` | `.tp-usage-summary` | `minmax(0,1fr) 368px`，间距 28px |
 | `usage` | `>= 920px` | `.tp-usage-secondary` | 工作区与工具调用分布并排 2 列 |
-| `usage` | `width < 860px` | `.tp-usage-presets-tabs` | 隐藏 6 项预设分段条，显示紧凑预设下拉 `.tp-usage-presets-select` |
-| `usage` | `>= 860px` | `.tp-usage-presets-select` | 隐藏紧凑预设下拉，显示 6 项预设分段条 |
-| `usage` | `width < 1060px` | `.tp-usage-actions .tp-tool-btn` | 操作按钮收为 28px 方形，隐藏文字标签 |
-| `usage` | `width < 1280px` | `.tp-usage-extra-inline` | 隐藏行内工作区 / 模型筛选 |
-| `usage` | `>= 1280px` | `.tp-usage-extra-more` | 隐藏「更多筛选」入口 |
+| `usage` | `width < 820px` | `.tp-usage-presets-tabs` | 隐藏 6 项预设分段条，显示紧凑预设下拉 `.tp-usage-presets-select` |
+| `usage` | `>= 820px` | `.tp-usage-presets-select` | 隐藏紧凑预设下拉，显示 6 项预设分段条 |
+| `usage` | `width < 1120px` | `.tp-usage-actions .tp-tool-btn` | 操作按钮收为 28px 方形，隐藏文字标签 |
+| `usage` | `width < 940px` | `.tp-usage-extra-inline` | 隐藏行内工作区 / 模型筛选 |
+| `usage` | `>= 940px` | `.tp-usage-extra-more` | 隐藏「更多筛选」入口 |
 | `sum` | `max-width: 599px` | `.tp-composition-legend`（供弹窗内 `TokenShareBar` 复用） | 2 列（基础 4 列） |
 | `sum` | `width < 460px` | `.tp-summary-stats` | 2×2（基础 4 列） |
 | `sum` | `>= 680px` | `.tp-contrib-grid`、`.tp-contrib-col-models` | 「各工具贡献」与「各模型贡献」并排 2 列（右列左细线分隔）；更窄时单列上下堆叠 |
@@ -325,7 +328,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
 自上而下（`UsagePage.tsx`，根容器 `.tp-usage-layout space-y-4`）：
 
 1. **页头**：`<h1>用量</h1>` + 口径说明 `HoverCard` + 可选「含汇总补充」提示。
-2. **吸顶筛选栏 `UsageFilterBar`**：`sticky top-14 [.shell-sidebar_&]:top-0 z-20 … bg-background border-b border-border/40`。左侧 6 个快捷预设（今天 / 24h / 7 天 / 14 天 / 30 天 / 全部，`usage >= 860px` 为 `SegmentedTabs`，`< 860px` 自动收为紧凑 `SingleSelect`）+ `RangePicker`（纯自定义时间区间）；当点击热力图钻取单日或点击趋势图筛选时段时，在范围控件旁显示可一键关闭的「单日 MM-DD」/「时段 ...」胶囊；中间工具、设备（有多设备时）`FilterDropdown`，以及行内工作区 / 模型筛选（`>= 1280px`）或「更多筛选」浮层（`< 1280px`）；右侧清除筛选、立即同步（可选）、复制筛选链接（`< 1060px` 收为 28px 图标按钮）。栏底边有 `.tp-filter-progress` 细进度条。
+2. **吸顶筛选栏 `UsageFilterBar`**：`sticky top-14 [.shell-sidebar_&]:top-0 z-20 … bg-background border-b border-border/40`。左侧 6 个快捷预设（今天 / 24h / 7 天 / 14 天 / 30 天 / 全部，`usage >= 820px` 为 `SegmentedTabs`，`< 820px` 自动收为紧凑 `SingleSelect`）+ `RangePicker`（纯自定义时间区间）；当点击热力图钻取单日或点击趋势图筛选时段时，在范围控件旁显示可一键关闭的「单日 MM-DD」/「时段 ...」胶囊；中间工具、设备（有多设备时）`FilterDropdown`，以及行内工作区 / 模型筛选（`>= 940px`）或「更多筛选」浮层（`< 940px`）；右侧清除筛选、立即同步（可选）、复制筛选链接（`< 1120px` 收为 28px 图标按钮）。栏底边有 `.tp-filter-progress` 细进度条。
 3. **用量概况 + 90 天活动**（`UsageSummarySection`，单一 `.tp-well p-4`，内部 `.tp-usage-summary` 网格）：
    - 左栏 `.tp-summary-left`：标题与范围说明（单日钻取时显示 `单日 YYYY-MM-DD`）→ `.tp-summary-head`（32px Hero 主数值 + 环比胶囊 + 每小时 / 日均值；`sum >= 760px` 时右侧并排 4 等分 `.tp-summary-stats`：估算费用 / 请求 / 缓存命中 / 单次均值，各带 `HoverCard`，`align-items: end` 底线对齐）→ 紧贴下方的双栏贡献区 `.tp-contrib-section`（`sum >= 680px` 时 `.tp-contrib-grid` 左右并排「各工具贡献」与「各模型贡献」，各默认前 5 行，其余折叠；每行呈现图标、名称、紧凑 `48px` 比例条、占比、缓存命中与 Token，悬停 `HoverCard` 查看费用 / 请求 / 模型 ID 等次级明细；点击行分别单选筛选工具或模型）。
    - 右栏 `#usage-heatmap`（`max-width: 440px`，`usage >= 760px` 时为 `336px` / `368px` 固定列）：`ActivityHeatmap`（固定近 90 天，周一优先）+ 图例 + 底部 3 项统计（活跃天数 / 当前连续 / 日均）。点击任意日期格子后将 `selectedDay` 注入主查询范围，同步联动概况、额度消耗、24 小时趋势图、明细表与工作区，同时热力图本身保持 90 天视图并高亮当前选中格。
@@ -371,10 +374,10 @@ sticky top-14 [.shell-sidebar_&]:top-0
 | 视口宽度 | 外壳默认态 | 用量页（`/usage`） | 额度页（`/quota`） | 设置页（`/settings`） |
 | --- | --- | --- | --- | --- |
 | `1920px` | 桌面壳侧栏展开 `188px`（主区 ~1732px）；Web 顶栏内容居中 `max-w-[1360px]` | 概况与 `368px` 热力图同排；筛选栏全展开；消耗卡 4 列；次要面板 2 列并排 | 账号区 + 右侧 `340px` 吸顶时间线；账号网格 6 单位（纯 Web / 折叠侧栏宽容器达 8 单位）；配置区双栏 | 桌面壳由左侧栏承接设置导航，内容区居中 `max-w-[880px]`；Web 顶栏下显示 `184px + 880px` 双栏 |
-| `1440px` | 侧栏展开 `188px`（主区 ~1252px） | 概况与 `336px` 热力图同排；`usage < 1280px` 时工作区与模型收进「更多筛选」；消耗卡 4 列；次要面板 2 列 | 账号区 + 右侧吸顶时间线；账号网格 4 单位（宽于 1180px 时 6 单位）；配置区双栏（`qconfig >= 1080px`） | 同上 |
-| `1280px` | 侧栏展开 `188px`（主区 ~1092px） | 6 项预设分段条 + 自定义 + 工具/设备 + 「更多筛选」；概况与 `336px` 热力图同排；消耗卡 4 列 | 账号区 + 右侧吸顶时间线；账号网格 4 单位；`QuotaDetails` 低于 `1040px` 自动堆叠 | 同上 |
-| `960px` | 桌面壳自动折叠侧栏至 `56px`（`< 1180px`，主区 ~904px） | 操作按钮收为方形图标（`< 1060px`）；概况与 `336px` 热力图同排；消耗卡 4 列 | `quota < 920px` 时时间线落到账号区下方；账号网格 4 单位；配置区单列堆叠 | `settings < 960px` 导航切换为顶置水平单行标签 |
-| `390px` | 紧凑单栏 | 预设切为紧凑 `SingleSelect` 下拉（`< 860px`），与自定义并存；概况与热力图上下堆叠；次级指标 `2×2`；工具台账折为两行摘要；消耗卡 1 列 | 账号网格 2 单位；单卡 `<= 360px` 字号降为 `14px/18px`、套餐缩写、设备微标折为 `+1`；分组矩阵纵向堆叠 | 水平滚动单行导航；`SettingRow` 上下堆叠 |
+| `1440px` | 侧栏展开 `188px`（主区 ~1252px） | 概况与 `336px` 热力图同排；工具 / 设备 / 工作区 / 模型 4 项筛选全展开同行直呈；消耗卡 4 列；次要面板 2 列 | 账号区 + 右侧静态驻留时间线；账号网格 4 单位（宽于 1180px 时 6 单位）；配置区双栏（`qconfig >= 1080px`） | 同上 |
+| `1280px` | 侧栏展开 `188px`（主区 ~1092px） | 6 项预设分段条 + 自定义 + 工具/设备/工作区/模型全部直呈，操作按钮收为 28px 方形图标；概况与 `336px` 热力图同排；消耗卡 4 列 | 账号区 + 右侧静态驻留时间线；账号网格 4 单位；`QuotaDetails` 低于 `1040px` 自动堆叠 | 同上 |
+| `960px` | 桌面壳自动折叠侧栏至 `56px`（`< 1180px`，主区 ~904px） | 工作区/模型收进「更多筛选」（`< 940px`），操作按钮收为方形图标（`< 1120px`）；概况与 `336px` 热力图同排；消耗卡 4 列 | `quota < 920px` 时时间线落到账号区下方；账号网格 4 单位；配置区单列堆叠 | `settings < 960px` 导航切换为顶置水平单行标签 |
+| `390px` | 紧凑单栏 | 预设切为紧凑 `SingleSelect` 下拉（`< 820px`），与自定义并存；概况与热力图上下堆叠；次级指标 `2×2`；工具台账折为两行摘要；消耗卡 1 列 | 账号网格 2 单位；单卡 `<= 360px` 字号降为 `14px/18px`、套餐缩写、设备微标折为 `+1`；分组矩阵纵向堆叠 | 水平滚动单行导航；`SettingRow` 上下堆叠 |
 
 ---
 
@@ -395,9 +398,9 @@ sticky top-14 [.shell-sidebar_&]:top-0
 #### `Button` / `FilterTrigger`（`components/Button.tsx`）
 
 - Props：`variant?: "ghost" | "surface" | "primary"`（默认 `ghost`）、`size?: "sm" | "md" | "lg"`（默认 `md`）、`active?: boolean`，其余透传 `<button>`；默认 `type="button"`。
-- 基础类 `.tp-tool-btn`：`border-radius: var(--control-radius)`，过渡 `background-color / color / box-shadow 140ms`。`ghost` 悬停 `foreground/9%`；`surface` 使用 `--control-surface` + `--control-surface-ring`，悬停 `--control-surface-hover`，`aria-expanded="true"` 或 `data-active="true"` 时加 `0 0 0 1px primary/80%` 外环；`primary` 使用 `--primary` + `--primary-foreground`。
-- 状态：`focus-visible:ring-2 ring-primary/40`；`active:scale-[0.98]`；`disabled:opacity-50`；`touch-manipulation`。
-- `FilterTrigger`：强制 `variant="surface"`，`aria-haspopup="listbox"`、`aria-expanded={open}`、`aria-controls`，右侧 `IconChevronDown`（`13px`，展开时旋转 180°，`duration-150`）。用于 `FilterDropdown` 与 `SingleSelect` 的触发器；不得用它代替普通按钮。
+- 基础类 `.tp-tool-btn`：`border-radius: var(--control-radius)`（`8px`），`font-medium`（500）+ `-0.008em` 字距，过渡 `transform / box-shadow / background-color / color`。`ghost` 悬停 `foreground/6%`；`surface` 采用纯色洁净表面 + 极细透明描边（亮色 `rgb(15 23 42 / 0.085)`，暗色 `rgb(255 255 255 / 0.09)` + 顶部微高光）与轻接触影，`aria-expanded="true"` 或 `data-active="true"` 时切为柔和品牌蓝染色胶囊（`primary/8%` 亮色 / `primary/16%` 暗色 + 细品牌描边）；`primary` 采用 `--primary` 底色 + 轻顶光与品牌色环境影。
+- 状态：`focus-visible:ring-2 ring-primary/40`；`active:translateY(0.5px)`；`disabled:opacity-50`；`touch-manipulation`。
+- `FilterTrigger`：强制 `variant="surface"`，默认内容贴合 + 水平居中（`justify-center`），`aria-haspopup="listbox"`、`aria-expanded={open}`、`aria-controls`，右侧 `IconChevronDown`（`12px`，常态 `opacity-50`，展开旋转 180° 并提亮至 `opacity-85`）。用于 `FilterDropdown` 与 `SingleSelect` 的触发器；不得用它代替普通按钮。
 
 #### `Input`（`components/Input.tsx`）
 

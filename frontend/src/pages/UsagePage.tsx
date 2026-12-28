@@ -27,8 +27,10 @@ import { Button } from "../components/Button";
 import { HoverCard } from "../components/HoverCard";
 import { IconClose, IconInfo } from "../components/Icons";
 import { InsightTables } from "../components/InsightTables";
+import { MiddleTruncate } from "../components/MiddleTruncate";
 import { ModelMark } from "../components/ModelMark";
 import { ProviderMark } from "../components/ProviderMark";
+import { toast } from "../components/Toast";
 import { QuotaConsumptionSection } from "../components/quota/QuotaConsumptionSection";
 import { fmtCustomRangeLabel, type CustomRangeBounds } from "../components/RangePicker";
 import { RANGE_OPTIONS } from "../components/SegmentedControl";
@@ -761,8 +763,11 @@ function UsageContent({
           if (!(err instanceof Error) || !/^(sync_disabled|sync_busy)$/.test(err.message)) throw err;
         });
         setManualSyncNonce(++syncGeneration);
+        toast.success("已触发多设备同步", { id: "usage-sync-now", durationMs: 2200 });
       } catch (err: unknown) {
-        setSyncError(err instanceof Error ? `触发同步失败：${err.message}` : "触发同步失败");
+        const msg = err instanceof Error ? `触发同步失败：${err.message}` : "触发同步失败";
+        setSyncError(msg);
+        toast.error(msg, { id: "usage-sync-now" });
       } finally {
         window.setTimeout(() => setSyncingNow(false), 600);
       }
@@ -777,6 +782,7 @@ function UsageContent({
             active
             size="sm"
             onClick={() => setSelectedDay(null)}
+            aria-label={`清除单日 ${selectedDay} 筛选`}
             title="点击清除单日筛选"
           >
             <span className="num">单日 {selectedDay.slice(5)}</span>
@@ -788,6 +794,7 @@ function UsageContent({
             active
             size="sm"
             onClick={() => setSelectedBucket(null)}
+            aria-label={`清除时段 ${selectedBucket.label} 筛选`}
             title="点击清除时段筛选"
           >
             <span className="num">时段 {selectedBucket.label}</span>
@@ -800,9 +807,13 @@ function UsageContent({
             size="sm"
             onClick={() => setSessionFilter(null)}
             className="max-w-[220px]"
+            aria-label={`清除会话 ${sessionFilter.session} 筛选`}
             title={`精确会话钻取：${sessionFilter.session}（点击清除）`}
           >
-            <span className="truncate font-mono">会话 {sessionFilter.session}</span>
+            <span className="inline-flex min-w-0 items-center gap-1 font-mono">
+              <span className="shrink-0">会话</span>
+              <MiddleTruncate text={sessionFilter.session} maxChars={16} />
+            </span>
             <IconClose size={11} className="shrink-0" />
           </Button>
         ) : null}
@@ -909,14 +920,13 @@ function UsageContent({
 
       {data && totals.requests === 0 && !shown.tool && !shown.workspace && !shown.model && !shown.session && !hasDrilldown ? (
         <section className="tp-well p-4 text-xs">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 space-y-1">
               <h2 className="text-sm font-semibold text-foreground">
                 当前时间范围内暂无用量记录
               </h2>
-              <p className="text-muted-foreground">
-                本工具会自动扫描 Claude Code、Codex、Kimi Code、Antigravity、Cursor、ZCode、dsh、Oh My Pi 的本机日志。
-                若你刚安装工具或在 WSL / 其他设备上使用，请切换到「全部」时间区间，或前往「设置」开启 WSL 与多设备同步。
+              <p className="max-w-2xl leading-relaxed text-muted-foreground">
+                自动扫描本机及已连接设备的 AI 编程工具日志。若刚启动或仅在其他时段有活动，可切换「全部」查看历史。
               </p>
             </div>
             <Button variant="primary" onClick={() => setRange("all")}>
@@ -924,17 +934,15 @@ function UsageContent({
             </Button>
           </div>
           {(meta?.tools?.length ?? 0) > 0 ? (
-            <div className="mt-3 flex flex-wrap gap-1.5">
+            <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-3">
               {(meta?.tools ?? []).map((item) => (
-                <span
-                  key={item.id}
-                  className="inline-flex items-center gap-1.5 rounded border border-border/70 bg-card/80 px-2 py-0.5 text-[11px] text-muted-foreground"
-                >
-                  <ProviderMark tool={item.id} label={item.label} size={13} />
-                  <span>{item.label}</span>
+                <span key={item.id} className="tp-tag tp-tag-soft">
+                  <ProviderMark tool={item.id} label={item.label} size={12} />
+                  <span className="text-foreground/85">{item.label}</span>
                   <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      item.status === "ready" ? "bg-success" : "bg-muted-foreground/40"
+                    aria-hidden="true"
+                    className={`tp-dot ${
+                      item.status === "ready" ? "tp-dot-success" : "tp-dot-muted"
                     }`}
                   />
                 </span>
@@ -1020,6 +1028,7 @@ function UsageContent({
         loading={loading}
         focusLogsSignal={focusLogsSignal}
         drilldownChips={drilldownChips}
+        onClearFilters={hasFilters ? clearAllFilters : undefined}
         onSelectModel={setSelectedModel}
         onSelectDay={(d) => {
           setSelectedBucket(null);

@@ -10,10 +10,13 @@ import {
   isUnpriced,
   unpricedNote,
 } from "../../lib/format";
+import { AnimatedCollapse } from "../AnimatedCollapse";
 import { Button } from "../Button";
 import { HoverCard } from "../HoverCard";
 import { IconCheck, IconClose, IconEdit, IconFolder } from "../Icons";
+import { Input } from "../Input";
 import { ProviderMark } from "../ProviderMark";
+import { toast } from "../Toast";
 
 const WS_COLLAPSED_COUNT = 6;
 
@@ -53,11 +56,12 @@ export const UsageSecondaryPanels = memo(function UsageSecondaryPanels({
   if (!hasWorkspaces && !hasToolEvents) return null;
 
   const wsTotalTokens = workspaces.reduce((sum, w) => sum + w.totalTokens, 0) || 1;
-  const visibleWorkspaces = wsExpanded
-    ? workspaces
-    : workspaces.filter(
-        (ws, idx) => idx < WS_COLLAPSED_COUNT || workspacesSel.includes(ws.workspaceKey),
-      );
+  const primaryWorkspaces = workspaces.filter(
+    (ws, idx) => idx < WS_COLLAPSED_COUNT || workspacesSel.includes(ws.workspaceKey),
+  );
+  const extraWorkspaces = workspaces.filter(
+    (ws, idx) => idx >= WS_COLLAPSED_COUNT && !workspacesSel.includes(ws.workspaceKey),
+  );
 
   const commitWorkspaceRename = async (wsKey: string) => {
     if (savingRename) return;
@@ -72,11 +76,176 @@ export const UsageSecondaryPanels = memo(function UsageSecondaryPanels({
       await saveWorkspaceAliases(next);
       setEditingWsKey(null);
       onUiSettingsChanged();
+      toast.success(trimmed ? "已更新工作区别名" : "已恢复默认工作区名称", {
+        id: "ws-alias-saved",
+        durationMs: 2200,
+      });
     } catch {
       setRenameError(true);
     } finally {
       setSavingRename(false);
     }
+  };
+
+  const renderWorkspaceRow = (ws: WorkspaceRow) => {
+    const share = ws.totalTokens / wsTotalTokens;
+    const active = workspacesSel.includes(ws.workspaceKey);
+    const editable = !readOnly && ws.workspaceKey !== "__unknown__";
+    const isEditing = editable && editingWsKey === ws.workspaceKey;
+    const deviceLabels = formatWorkspaceDevices(ws.devices, deviceLabelMap);
+    const displayPath =
+      ws.resolvedKey ||
+      (ws.workspaceKey &&
+      ws.workspaceKey !== "__unknown__" &&
+      !ws.workspaceKey.startsWith("peer:")
+        ? ws.workspaceKey
+        : null);
+    const name = ws.workspaceName || ws.workspaceKey;
+
+    return (
+      <div
+        key={ws.workspaceKey}
+        className={`group/ws grid min-w-0 items-center gap-x-2 gap-y-1.5 rounded-lg px-2 py-1.5 transition-colors duration-100 ${
+          readOnly
+            ? "grid-cols-[minmax(0,1fr)_auto_3rem]"
+            : "grid-cols-[minmax(0,1fr)_auto_3rem_24px]"
+        } ${active ? "bg-accent text-accent-foreground" : "hover:bg-secondary/50"}`}
+      >
+        {isEditing ? (
+          <div className="col-span-full flex min-w-0 flex-wrap items-center gap-1.5">
+            <Input
+              type="text"
+              inputSize="sm"
+              autoFocus
+              spellCheck={false}
+              autoComplete="off"
+              readOnly={savingRename}
+              invalid={renameError}
+              wrapperClassName="min-w-0 flex-1"
+              value={editingWsName}
+              onChange={(e) => {
+                setEditingWsName(e.target.value);
+                setRenameError(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") void commitWorkspaceRename(ws.workspaceKey);
+                if (!savingRename && e.key === "Escape") setEditingWsKey(null);
+              }}
+              placeholder="输入本机别名（留空恢复默认）"
+              aria-label="工作区别名"
+            />
+            <button
+              type="button"
+              onClick={() => void commitWorkspaceRename(ws.workspaceKey)}
+              disabled={savingRename}
+              aria-label="保存别名"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-primary text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50"
+            >
+              <IconCheck size={12} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditingWsKey(null)}
+              disabled={savingRename}
+              aria-label="取消编辑"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50"
+            >
+              <IconClose size={12} />
+            </button>
+            {renameError ? (
+              <span role="alert" className="w-full text-xs text-destructive">
+                工作区别名保存失败，请重试。
+              </span>
+            ) : null}
+          </div>
+        ) : (
+          <>
+            <HoverCard
+              className="col-span-3 grid min-w-0 grid-cols-subgrid"
+              trigger={
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onToggleWorkspace(ws.workspaceKey)}
+                  className="col-span-3 grid h-6 min-w-0 grid-cols-subgrid items-center rounded text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="min-w-0 truncate font-medium">{name}</span>
+                    {deviceLabels.length ? (
+                      <span className="max-w-[40%] shrink-0 truncate rounded bg-secondary px-1.5 text-[10px] text-muted-foreground">
+                        {deviceLabels.join(" / ")}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="num text-right">
+                    {fmtTokensCompact(ws.totalTokens)}
+                  </span>
+                  <span className="num text-right text-muted-foreground">
+                    {fmtPct(share)}
+                  </span>
+                </button>
+              }
+              content={
+                <div className="space-y-1.5 break-words">
+                  <div className="font-medium">{name}</div>
+                  {displayPath ? (
+                    <div className="break-all font-mono text-muted-foreground">
+                      {displayPath}
+                    </div>
+                  ) : null}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {deviceLabels.join(" / ")}
+                    {ws.tools?.map((id) => (
+                      <ProviderMark key={id} tool={id} size={14} />
+                    ))}
+                  </div>
+                  <div className="num">
+                    {isUnpriced(ws)
+                      ? "未定价"
+                      : fmtMoney(ws.costCny, currency, fxRate)}
+                    {" · "}
+                    {fmtInt(ws.requests)} 请求
+                    {!isUnpriced(ws) && (ws.unpricedRequests ?? 0) > 0 ? (
+                      <span className="ml-1 text-muted-foreground">
+                        （{unpricedNote(ws.unpricedRequests ?? 0)}）
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              }
+            />
+            {editable ? (
+              <button
+                type="button"
+                aria-label={`编辑工作区别名 ${name}`}
+                title="编辑本机别名"
+                disabled={savingRename}
+                onClick={() => {
+                  setRenameError(false);
+                  setEditingWsKey(ws.workspaceKey);
+                  setEditingWsName(ws.workspaceName || "");
+                }}
+                className="flex h-6 w-6 items-center justify-center rounded-[var(--control-inner-radius)] text-muted-foreground opacity-100 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 group-focus-within/ws:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/ws:opacity-100"
+              >
+                <IconEdit size={12} />
+              </button>
+            ) : !readOnly ? (
+              <span aria-hidden="true" className="h-6 w-6" />
+            ) : null}
+          </>
+        )}
+        <div
+          aria-hidden="true"
+          className="tp-well-sub col-span-full h-1 overflow-hidden rounded-full"
+        >
+          <div
+            className="tp-bar-scale h-full rounded-full bg-primary/75"
+            style={{ transform: `scaleX(${share})`, transition: animate ? undefined : "none" }}
+          />
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -100,172 +269,22 @@ export const UsageSecondaryPanels = memo(function UsageSecondaryPanels({
           </div>
 
           <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-x-6 gap-y-1.5">
-            {visibleWorkspaces.map((ws) => {
-              const share = ws.totalTokens / wsTotalTokens;
-              const active = workspacesSel.includes(ws.workspaceKey);
-              const editable = !readOnly && ws.workspaceKey !== "__unknown__";
-              const isEditing = editable && editingWsKey === ws.workspaceKey;
-              const deviceLabels = formatWorkspaceDevices(ws.devices, deviceLabelMap);
-              const displayPath =
-                ws.resolvedKey ||
-                (ws.workspaceKey &&
-                ws.workspaceKey !== "__unknown__" &&
-                !ws.workspaceKey.startsWith("peer:")
-                  ? ws.workspaceKey
-                  : null);
-              const name = ws.workspaceName || ws.workspaceKey;
-
-              return (
-                <div
-                  key={ws.workspaceKey}
-                  className={`group/ws grid min-w-0 items-center gap-x-2 gap-y-1.5 rounded-lg px-2 py-1.5 ${
-                    readOnly
-                      ? "grid-cols-[minmax(0,1fr)_auto_3rem]"
-                      : "grid-cols-[minmax(0,1fr)_auto_3rem_24px]"
-                  } ${active ? "bg-accent text-accent-foreground" : "hover:bg-secondary/50"}`}
-                >
-                  {isEditing ? (
-                    <div className="col-span-full flex min-w-0 flex-wrap items-center gap-1.5">
-                      <input
-                        type="text"
-                        autoFocus
-                        spellCheck={false}
-                        autoComplete="off"
-                        readOnly={savingRename}
-                        value={editingWsName}
-                        onChange={(e) => {
-                          setEditingWsName(e.target.value);
-                          setRenameError(false);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                          if (e.key === "Enter") void commitWorkspaceRename(ws.workspaceKey);
-                          if (!savingRename && e.key === "Escape") setEditingWsKey(null);
-                        }}
-                        placeholder="输入本机别名（留空恢复默认）"
-                        aria-label="工作区别名"
-                        className="h-6 min-w-0 flex-1 rounded-lg border border-primary bg-input px-2 text-xs text-foreground"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void commitWorkspaceRename(ws.workspaceKey)}
-                        disabled={savingRename}
-                        aria-label="保存别名"
-                        className="rounded-lg bg-primary p-1.5 text-primary-foreground"
-                      >
-                        <IconCheck size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingWsKey(null)}
-                        disabled={savingRename}
-                        aria-label="取消编辑"
-                        className="rounded-lg p-1.5 text-muted-foreground hover:text-foreground"
-                      >
-                        <IconClose size={12} />
-                      </button>
-                      {renameError ? (
-                        <span role="alert" className="w-full text-xs text-destructive">
-                          工作区别名保存失败，请重试。
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : (
-                    <>
-                      <HoverCard
-                        className="col-span-3 grid min-w-0 grid-cols-subgrid"
-                        trigger={
-                          <button
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() => onToggleWorkspace(ws.workspaceKey)}
-                            className="col-span-3 grid h-6 min-w-0 grid-cols-subgrid items-center text-left text-xs"
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span className="min-w-0 truncate font-medium">{name}</span>
-                              {deviceLabels.length ? (
-                                <span className="max-w-[40%] shrink-0 truncate rounded bg-secondary px-1.5 text-[10px] text-muted-foreground">
-                                  {deviceLabels.join(" / ")}
-                                </span>
-                              ) : null}
-                            </span>
-                            <span className="num text-right">
-                              {fmtTokensCompact(ws.totalTokens)}
-                            </span>
-                            <span className="num text-right text-muted-foreground">
-                              {fmtPct(share)}
-                            </span>
-                          </button>
-                        }
-                        content={
-                          <div className="space-y-1.5 break-words">
-                            <div className="font-medium">{name}</div>
-                            {displayPath ? (
-                              <div className="break-all font-mono text-muted-foreground">
-                                {displayPath}
-                              </div>
-                            ) : null}
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {deviceLabels.join(" / ")}
-                              {ws.tools?.map((id) => (
-                                <ProviderMark key={id} tool={id} size={14} />
-                              ))}
-                            </div>
-                            <div className="num">
-                              {isUnpriced(ws)
-                                ? "未定价"
-                                : fmtMoney(ws.costCny, currency, fxRate)}
-                              {" · "}
-                              {fmtInt(ws.requests)} 请求
-                              {!isUnpriced(ws) && (ws.unpricedRequests ?? 0) > 0 ? (
-                                <span className="ml-1 text-muted-foreground">
-                                  （{unpricedNote(ws.unpricedRequests ?? 0)}）
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
-                        }
-                      />
-                      {editable ? (
-                        <button
-                          type="button"
-                          aria-label={`编辑工作区别名 ${name}`}
-                          title="编辑本机别名"
-                          disabled={savingRename}
-                          onClick={() => {
-                            setRenameError(false);
-                            setEditingWsKey(ws.workspaceKey);
-                            setEditingWsName(ws.workspaceName || "");
-                          }}
-                          className="flex h-6 w-6 items-center justify-center rounded-[var(--control-inner-radius)] text-muted-foreground opacity-100 transition-opacity hover:text-foreground focus:opacity-100 group-focus-within/ws:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/ws:opacity-100"
-                        >
-                          <IconEdit size={12} />
-                        </button>
-                      ) : !readOnly ? (
-                        <span aria-hidden="true" className="h-6 w-6" />
-                      ) : null}
-                    </>
-                  )}
-                  <div
-                    aria-hidden="true"
-                    className="tp-well-sub col-span-full h-1 overflow-hidden rounded-full"
-                  >
-                    <div
-                      className="tp-bar-scale h-full rounded-full bg-primary/75"
-                      style={{ transform: `scaleX(${share})`, transition: animate ? undefined : "none" }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
+            {primaryWorkspaces.map(renderWorkspaceRow)}
           </div>
 
-          {workspaces.length > WS_COLLAPSED_COUNT ? (
-            <div className="mt-3 text-center">
-              <Button size="sm" className="num" onClick={() => setWsExpanded((e) => !e)}>
-                {wsExpanded ? "收起" : `展开全部 (${workspaces.length})`}
-              </Button>
-            </div>
+          {extraWorkspaces.length > 0 ? (
+            <>
+              <AnimatedCollapse open={wsExpanded}>
+                <div className="mt-1.5 grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-x-6 gap-y-1.5">
+                  {extraWorkspaces.map(renderWorkspaceRow)}
+                </div>
+              </AnimatedCollapse>
+              <div className="mt-3 text-center">
+                <Button size="sm" className="num" aria-expanded={wsExpanded} onClick={() => setWsExpanded((e) => !e)}>
+                  {wsExpanded ? "收起" : `展开全部 (${workspaces.length})`}
+                </Button>
+              </div>
+            </>
           ) : null}
         </section>
       ) : null}
@@ -284,8 +303,14 @@ export const UsageSecondaryPanels = memo(function UsageSecondaryPanels({
               const maxCount = Math.max(1, toolEvents.byName[0]?.count ?? 1);
               return (
                 <div key={ev.name} className="space-y-1">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="truncate font-mono text-foreground">{ev.name}</span>
+                  <div className="flex items-baseline justify-between gap-2 text-xs">
+                    <span
+                      data-tooltip={ev.name}
+                      data-tooltip-truncated="true"
+                      className="min-w-0 truncate font-mono text-foreground"
+                    >
+                      {ev.name}
+                    </span>
                     <span className="num shrink-0 text-muted-foreground">
                       {fmtInt(ev.count)}
                     </span>

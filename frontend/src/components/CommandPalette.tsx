@@ -230,8 +230,6 @@ export function CommandPalette({
     if (open && activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
   }, [open, activeId, query]);
 
-  if (!open) return null;
-
   const execute = (item: CommandItem) => {
     onClose();
     item.run();
@@ -239,6 +237,7 @@ export function CommandPalette({
 
   return (
     <Modal
+      open={open}
       ariaLabel={t("command_palette")}
       onClose={onClose}
       align="top"
@@ -253,7 +252,7 @@ export function CommandPalette({
             role="combobox"
             aria-label={t("command_palette")}
             aria-autocomplete="list"
-            aria-expanded="true"
+            aria-expanded={open}
             aria-controls={listId}
             aria-activedescendant={activeId}
             autoComplete="off"
@@ -275,13 +274,13 @@ export function CommandPalette({
               }
             }}
             placeholder={t("command_placeholder")}
-            className="min-w-0 flex-1 rounded bg-transparent px-1.5 py-1 text-xs text-foreground outline-none placeholder:text-muted-foreground/70 focus:ring-2 focus:ring-primary/40"
+            className="min-w-0 flex-1 rounded-[var(--control-inner-radius)] bg-transparent px-1.5 py-1 text-xs text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-primary/40"
           />
           <button
             type="button"
             aria-label={lang === "en" ? "Close" : "关闭"}
             onClick={onClose}
-            className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="rounded-[var(--control-inner-radius)] p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             <IconClose size={13} />
           </button>
@@ -303,7 +302,7 @@ export function CommandPalette({
                 type="button"
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => execute(item)}
-                className={`flex w-full items-center justify-between gap-2 rounded-md px-3 py-2 text-left text-xs transition-colors ${
+                className={`flex w-full items-center justify-between gap-2 rounded-[var(--control-inner-radius)] px-3 py-2 text-left text-xs transition-colors ${
                   idx === activeIndex
                     ? "bg-accent text-accent-foreground"
                     : "text-foreground hover:bg-secondary/60"

@@ -36,7 +36,7 @@ import { ModelMark } from "./ModelMark";
 import { SingleSelect } from "./FilterDropdown";
 import { HoverCard } from "./HoverCard";
 import { SegmentedTabs } from "./SegmentedControl";
-import { IconChevronLeft, IconChevronRight, IconDownload } from "./Icons";
+import { IconChevronLeft, IconChevronRight, IconDownload, IconRequests } from "./Icons";
 
 const RequestDetailModal = lazy(() =>
   import("./RequestDetailModal").then((m) => ({ default: m.RequestDetailModal })),
@@ -59,6 +59,7 @@ interface InsightTablesProps {
   commitAux: (signal: AbortSignal, commit: () => void) => void;
   focusLogsSignal?: number;
   drilldownChips?: ReactNode;
+  onClearFilters?: () => void;
   onSelectModel: (model: ModelRow) => void;
   onSelectDay?: (date: string) => void;
 }
@@ -201,6 +202,7 @@ export function InsightTables({
   commitAux,
   focusLogsSignal = 0,
   drilldownChips,
+  onClearFilters,
   onSelectModel,
   onSelectDay,
 }: InsightTablesProps) {
@@ -587,17 +589,13 @@ export function InsightTables({
               </thead>
               <tbody className="divide-y divide-border/45">
                 {(logsError || mainFailed) && !records ? null : (logsLoading || loading) && !records ? (
-                  <tr>
-                    <td colSpan={logColCount} className="py-10 text-center text-xs text-muted-foreground">
-                      加载中…
-                    </td>
-                  </tr>
+                  <TableSkeletonRows colCount={logColCount} cellPad={cellPad} />
                 ) : rows.length === 0 ? (
-                  <tr>
-                    <td colSpan={logColCount} className="py-10 text-center text-xs text-muted-foreground">
-                      所选条件下暂无请求日志
-                    </td>
-                  </tr>
+                  <TableEmptyRow
+                    colSpan={logColCount}
+                    title="所选条件下暂无请求日志"
+                    onClearFilters={onClearFilters}
+                  />
                 ) : (
                   rows.map((r, i) => {
                     const toolLabel = toolLabelMap.get(r.tool) ?? r.tool;
@@ -610,17 +608,19 @@ export function InsightTables({
                     const effort = resolveReasoningEffort(r.reasoningEffort, r.model);
                     const rowKey = records!.keys[i];
                     const isFresh = visiblePage && freshKeys.has(rowKey);
+                    const displayModel = r.modelDisplay || r.model;
+                    const hasAltModelId = Boolean(r.modelDisplay && r.model !== r.modelDisplay);
                     return (
                       <tr
                         key={rowKey}
                         data-pending={visiblePage?.pending.has(rowKey) ? i : undefined}
                         onClick={() => setSelectedRecord(r)}
-                        className={`cursor-pointer hover:bg-secondary/45${isFresh ? " row-fresh-highlight" : ""}`}
+                        className={`cursor-pointer transition-colors duration-100 hover:bg-secondary/45${isFresh ? " row-fresh-highlight" : ""}`}
                       >
                         <td className={`whitespace-nowrap pl-4 pr-3 text-muted-foreground num ${cellPad}`}>
                           <button
                             type="button"
-                            className="rounded focus-visible:ring-2 focus-visible:ring-primary/40"
+                            className="rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                             aria-label={`查看 ${fmtFullTime(r.time)} 的请求详情`}
                           >
                             {fmtShortTime(r.time)}
@@ -650,9 +650,10 @@ export function InsightTables({
                             <ModelMark model={r.model} label={r.modelDisplay} size={14} />
                             <span
                               className="truncate font-medium text-foreground"
-                              title={r.modelDisplay && r.model !== r.modelDisplay ? r.model : undefined}
+                              data-tooltip={hasAltModelId ? `${displayModel} (${r.model})` : displayModel}
+                              data-tooltip-truncated={hasAltModelId ? undefined : "true"}
                             >
-                              {r.modelDisplay || r.model}
+                              {displayModel}
                             </span>
                             {effort ? (
                               <span
@@ -767,14 +768,14 @@ export function InsightTables({
             </thead>
             <tbody className="divide-y divide-border/45">
               {sortedTools.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-10 text-center text-xs text-muted-foreground">
-                    所选条件下暂无工具统计
-                  </td>
-                </tr>
+                <TableEmptyRow
+                  colSpan={8}
+                  title="所选条件下暂无工具统计"
+                  onClearFilters={onClearFilters}
+                />
               ) : (
                 sortedTools.map((row) => (
-                  <tr key={row.tool} className="hover:bg-secondary/45">
+                  <tr key={row.tool} className="transition-colors duration-100 hover:bg-secondary/45">
                     <td className={`pl-4 pr-3 ${cellPad}`}>
                       <span className="inline-flex items-center gap-2 font-medium text-foreground">
                         <ProviderMark tool={row.tool} label={row.label} size={16} />
@@ -840,28 +841,32 @@ export function InsightTables({
             </thead>
             <tbody className="divide-y divide-border/45">
               {sortedModels.length === 0 ? (
-                <tr>
-                  <td colSpan={9} className="py-10 text-center text-xs text-muted-foreground">
-                    所选条件下暂无模型统计
-                  </td>
-                </tr>
+                <TableEmptyRow
+                  colSpan={9}
+                  title="所选条件下暂无模型统计"
+                  onClearFilters={onClearFilters}
+                />
               ) : (
-                sortedModels.map((m) => (
+                sortedModels.map((m) => {
+                  const displayModel = m.modelDisplay || m.model;
+                  const hasAltModelId = Boolean(m.modelDisplay && m.model !== m.modelDisplay);
+                  return (
                   <tr
                     key={m.model}
                     onClick={() => { if (!staleDetails) onSelectModel(m); }}
-                    className="cursor-pointer hover:bg-secondary/45"
+                    className="cursor-pointer transition-colors duration-100 hover:bg-secondary/45"
                   >
-                    <td className={`pl-4 pr-3 ${cellPad}`}>
-                      <span className="inline-flex items-center gap-2 font-medium text-foreground">
+                    <td className={`max-w-[280px] pl-4 pr-3 ${cellPad}`}>
+                      <span className="inline-flex max-w-full items-center gap-2 font-medium text-foreground">
                         <ModelMark model={m.model} label={m.modelDisplay} size={15} />
                         <button
                           type="button"
-                          className="rounded text-left focus-visible:ring-2 focus-visible:ring-primary/40"
-                          title={m.modelDisplay && m.model !== m.modelDisplay ? m.model : undefined}
-                          aria-label={`查看 ${m.modelDisplay || m.model} 模型详情`}
+                          className="truncate rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                          data-tooltip={hasAltModelId ? `${displayModel} (${m.model})` : displayModel}
+                          data-tooltip-truncated={hasAltModelId ? undefined : "true"}
+                          aria-label={`查看 ${displayModel} 模型详情`}
                         >
-                          {m.modelDisplay || m.model}
+                          {displayModel}
                         </button>
                       </span>
                     </td>
@@ -892,7 +897,8 @@ export function InsightTables({
                       {fmtSpeed(m.avgSpeed)}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -914,11 +920,11 @@ export function InsightTables({
             </thead>
             <tbody className="divide-y divide-border/45">
               {sortedDaily.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-10 text-center text-xs text-muted-foreground">
-                    所选条件下暂无按日统计记录
-                  </td>
-                </tr>
+                <TableEmptyRow
+                  colSpan={8}
+                  title="所选条件下暂无按日统计记录"
+                  onClearFilters={onClearFilters}
+                />
               ) : (
                 sortedDaily.map((d) => (
                   <tr
@@ -927,13 +933,13 @@ export function InsightTables({
                       onSelectDay?.(d.date);
                       setTab("logs");
                     }}
-                    className="cursor-pointer hover:bg-secondary/45"
+                    className="cursor-pointer transition-colors duration-100 hover:bg-secondary/45"
                     title="点击查看当日请求明细"
                   >
                     <td className={`pl-4 pr-3 font-medium text-foreground num ${cellPad}`}>
                       <button
                         type="button"
-                        className="rounded focus-visible:ring-2 focus-visible:ring-primary/40"
+                        className="rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                         aria-label={`查看 ${d.date} 请求明细`}
                       >
                         {d.date}
@@ -1053,7 +1059,7 @@ function SortTh({
       <button
         type="button"
         onClick={() => onClick(field)}
-        className="inline-flex items-center gap-1 hover:text-foreground"
+        className="inline-flex items-center gap-1 rounded transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
       >
         <span className={subLabel ? "inline-flex flex-col items-end leading-tight" : undefined}>
           <span>{label}</span>
@@ -1062,5 +1068,65 @@ function SortTh({
         {isCurrent ? <span className="text-[10px] text-primary">{active.dir === "desc" ? "↓" : "↑"}</span> : null}
       </button>
     </th>
+  );
+}
+
+function TableSkeletonRows({ colCount, cellPad }: { colCount: number; cellPad: string }) {
+  return (
+    <>
+      {Array.from({ length: 5 }, (_, rowIdx) => (
+        <tr key={`sk-${rowIdx}`} aria-hidden="true">
+          {Array.from({ length: colCount }, (_, colIdx) => (
+            <td
+              key={`sk-${rowIdx}-${colIdx}`}
+              className={`${colIdx === 0 ? "pl-4 pr-3" : colIdx === colCount - 1 ? "pl-3 pr-4" : "px-3"} ${cellPad}`}
+            >
+              <span
+                className={`skeleton inline-block h-3 ${
+                  colIdx === 0
+                    ? "w-16"
+                    : colIdx === 3
+                      ? "w-28"
+                      : colIdx >= 4
+                        ? "ml-auto block w-12"
+                        : "w-14"
+                }`}
+              />
+            </td>
+          ))}
+        </tr>
+      ))}
+    </>
+  );
+}
+
+function TableEmptyRow({
+  colSpan,
+  title,
+  onClearFilters,
+}: {
+  colSpan: number;
+  title: string;
+  onClearFilters?: () => void;
+}) {
+  return (
+    <tr>
+      <td colSpan={colSpan} className="px-4 py-10 text-center">
+        <div role="status" className="mx-auto flex max-w-sm flex-col items-center gap-2">
+          <span
+            aria-hidden="true"
+            className="flex h-8 w-8 items-center justify-center rounded-lg bg-foreground/[0.05] text-muted-foreground"
+          >
+            <IconRequests size={15} />
+          </span>
+          <p className="text-xs font-medium text-foreground/85">{title}</p>
+          {onClearFilters ? (
+            <Button size="sm" variant="surface" onClick={onClearFilters}>
+              清除筛选
+            </Button>
+          ) : null}
+        </div>
+      </td>
+    </tr>
   );
 }

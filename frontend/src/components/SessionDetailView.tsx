@@ -38,6 +38,7 @@ import {
   mergeUniqueSessions,
   type SubsessionBucket,
 } from "../lib/subsessionLoader";
+import { AnimatedCollapse } from "./AnimatedCollapse";
 import { Button } from "./Button";
 import {
   fmtFullTime,
@@ -49,10 +50,13 @@ import {
   isUnpriced,
   unpricedNote,
 } from "../lib/format";
+import { Input } from "./Input";
+import { MiddleTruncate } from "./MiddleTruncate";
 import { ProviderMark } from "./ProviderMark";
 import { SegmentedTabs } from "./SegmentedControl";
 import { SafeMarkdown } from "./SafeMarkdown";
 import { Switch } from "./Switch";
+import { toast } from "./Toast";
 import { hasOpenModal } from "./Modal";
 import { SessionTocSidebar, type TocPromptItem } from "./session/SessionTocSidebar";
 import {
@@ -76,6 +80,7 @@ import {
   IconPanelLeftOpen,
   IconRefresh,
   IconSearch,
+  IconSessions,
   IconSwarm,
 } from "./Icons";
 
@@ -298,11 +303,12 @@ function MessageContentBlock({
             className="flex h-7 w-full items-center justify-between gap-2 text-left text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-              {showContext ? (
-                <IconChevronDown size={11} className="shrink-0" />
-              ) : (
-                <IconChevronRight size={11} className="shrink-0" />
-              )}
+              <IconChevronRight
+                size={11}
+                className={`shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                  showContext ? "rotate-90" : ""
+                }`}
+              />
               <span className="truncate">
                 环境上下文 {partitioned.contextBlocks.length} 项 · {labels}
               </span>
@@ -316,7 +322,7 @@ function MessageContentBlock({
               {showContext ? "收起" : "展开"}
             </span>
           </button>
-          {showContext ? (
+          <AnimatedCollapse open={showContext}>
             <div className="space-y-3 pb-3 pt-1">
               {partitioned.contextBlocks.map((block, idx) => (
                 <div key={`${block.tag}:${idx}`} className="space-y-1">
@@ -329,7 +335,7 @@ function MessageContentBlock({
                 </div>
               ))}
             </div>
-          ) : null}
+          </AnimatedCollapse>
         </div>
       ) : null}
 
@@ -636,7 +642,12 @@ function AuxiliaryGroup({
           className="flex h-7 w-full items-center justify-between gap-2 text-left text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
         >
           <span className="inline-flex items-center gap-1.5">
-            {expanded ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
+            <IconChevronRight
+              size={11}
+              className={`shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                expanded ? "rotate-90" : ""
+              }`}
+            />
             <span className="num">{fmtInt(items.length)} 条工具 / 系统记录</span>
             {hasSearchHit ? (
               <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
@@ -646,7 +657,7 @@ function AuxiliaryGroup({
           </span>
           <span className="text-[10.5px] opacity-80">{expanded ? "收起" : "展开"}</span>
         </button>
-        {expanded ? (
+        <AnimatedCollapse open={expanded}>
           <div className="divide-y divide-border/35 pb-2">
             {items.map(({ msg, key }) => (
               <div
@@ -667,7 +678,7 @@ function AuxiliaryGroup({
               </div>
             ))}
           </div>
-        ) : null}
+        </AnimatedCollapse>
       </div>
     </div>
   );
@@ -726,7 +737,9 @@ export function SessionDetailView({
   const findInputRef = useRef<HTMLInputElement>(null);
   const findButtonRef = useRef<HTMLButtonElement>(null);
   const aaRef = useRef<HTMLDivElement>(null);
+  const aaButtonRef = useRef<HTMLButtonElement>(null);
   const moreRef = useRef<HTMLDivElement>(null);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
   const drawerBtnRef = useRef<HTMLButtonElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
   const olderAbortRef = useRef<AbortController | null>(null);
@@ -1152,11 +1165,13 @@ export function SessionDetailView({
       if (aaOpen) {
         e.preventDefault();
         setAaOpen(false);
+        aaButtonRef.current?.focus();
         return;
       }
       if (moreOpen) {
         e.preventDefault();
         setMoreOpen(false);
+        moreButtonRef.current?.focus();
         return;
       }
       if (tocDrawerOpen) {
@@ -1367,9 +1382,11 @@ export function SessionDetailView({
               <span className="hidden shrink-0 text-xs text-muted-foreground/45 sm:inline">/</span>
               {item?.workspaceName ? (
                 <>
-                  <span className="hidden max-w-[140px] shrink-0 truncate font-mono text-[11.5px] text-muted-foreground lg:inline">
-                    {item.workspaceName}
-                  </span>
+                  <MiddleTruncate
+                    text={item.workspaceName}
+                    maxChars={24}
+                    className="hidden max-w-[160px] shrink-0 font-mono text-[11.5px] text-muted-foreground lg:inline"
+                  />
                   <span className="hidden shrink-0 text-xs text-muted-foreground/45 lg:inline">
                     /
                   </span>
@@ -1504,6 +1521,7 @@ export function SessionDetailView({
           {hasTranscript && activeView === "messages" ? (
             <div ref={aaRef} className="relative">
               <button
+                ref={aaButtonRef}
                 type="button"
                 aria-expanded={aaOpen}
                 aria-label="阅读设置"
@@ -1521,13 +1539,13 @@ export function SessionDetailView({
                 Aa
               </button>
               {aaOpen ? (
-                <div className="absolute right-0 top-full z-40 mt-2 w-[272px] max-w-[calc(100vw-2rem)] rounded-[var(--radius)] border border-border bg-popover p-3.5 text-xs text-popover-foreground shadow-[var(--shadow-panel)]">
+                <div className="tp-popover-panel origin-top-right absolute right-0 top-full z-[60] mt-2 w-[272px] max-w-[calc(100vw-2rem)] rounded-[var(--radius)] border border-border bg-popover p-3.5 text-xs text-popover-foreground shadow-[var(--shadow-panel)]">
                   <div className="mb-2.5 flex items-center justify-between border-b border-border/50 pb-2">
                     <span className="font-semibold text-foreground">阅读设置</span>
                     <button
                       type="button"
                       onClick={() => setReadingPrefs(DEFAULT_READING_PREFS)}
-                      className="text-[11px] text-primary hover:underline"
+                      className="rounded px-1 text-[11px] text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                     >
                       恢复默认
                     </button>
@@ -1644,6 +1662,7 @@ export function SessionDetailView({
           {!focusMode ? (
             <div ref={moreRef} className="relative">
               <button
+                ref={moreButtonRef}
                 type="button"
                 aria-expanded={moreOpen}
                 aria-label="更多操作与会话信息"
@@ -1661,7 +1680,7 @@ export function SessionDetailView({
                 <IconMoreHorizontal size={15} />
               </button>
               {moreOpen ? (
-                <div className="thin-scroll absolute right-0 top-full z-40 mt-2 max-h-[75dvh] w-[320px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-[var(--radius)] border border-border bg-popover p-3 text-xs text-popover-foreground shadow-[var(--shadow-panel)]">
+                <div className="tp-popover-panel origin-top-right thin-scroll absolute right-0 top-full z-[60] mt-2 max-h-[75dvh] w-[320px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-[var(--radius)] border border-border bg-popover p-3 text-xs text-popover-foreground shadow-[var(--shadow-panel)]">
                   <div className="space-y-2 border-b border-border/50 pb-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-foreground">会话信息</span>
@@ -1670,21 +1689,29 @@ export function SessionDetailView({
                         onClick={() =>
                           copyText(target.sessionId, () => {
                             setCopiedId(true);
+                            toast.success("已复制会话 ID", { id: "sdetail-copy-id" });
                             window.setTimeout(() => setCopiedId(false), 1600);
                           })
                         }
-                        className="num inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                        className="num inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                       >
                         <span>{shortId}</span>
-                        <span className="text-primary">{copiedId ? "已复制" : "复制"}</span>
+                        {copiedId ? (
+                          <span className="inline-flex items-center gap-0.5 text-success">
+                            <IconCheck size={10} />
+                            已复制
+                          </span>
+                        ) : (
+                          <span className="text-primary">复制</span>
+                        )}
                       </button>
                     </div>
-                    <div className="break-all font-mono text-[10px] text-muted-foreground">
-                      {target.sessionId}
+                    <div className="font-mono text-[10px] text-muted-foreground">
+                      <MiddleTruncate text={target.sessionId} maxChars={44} as="p" />
                     </div>
                     {preview?.sourcePath ? (
-                      <div className="break-all font-mono text-[10px] text-muted-foreground/80">
-                        {preview.sourcePath}
+                      <div className="font-mono text-[10px] text-muted-foreground/80">
+                        <MiddleTruncate text={preview.sourcePath} maxChars={46} as="p" />
                       </div>
                     ) : null}
                     {item ? (
@@ -1833,7 +1860,7 @@ export function SessionDetailView({
                             setGlobalExpand((prev) => ({ expanded: true, epoch: prev.epoch + 1 }));
                             setMoreOpen(false);
                           }}
-                          className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-foreground hover:bg-secondary"
+                          className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                         >
                           展开全部消息
                         </button>
@@ -1843,7 +1870,7 @@ export function SessionDetailView({
                             setGlobalExpand((prev) => ({ expanded: false, epoch: prev.epoch + 1 }));
                             setMoreOpen(false);
                           }}
-                          className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-foreground hover:bg-secondary"
+                          className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                         >
                           折叠全部消息
                         </button>
@@ -1863,7 +1890,7 @@ export function SessionDetailView({
                           sessionScope: target.sessionScope,
                         });
                       }}
-                      className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-foreground hover:bg-secondary"
+                      className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                     >
                       查看请求日志
                     </button>
@@ -1875,7 +1902,7 @@ export function SessionDetailView({
                             setMoreOpen(false);
                             onKimiAction?.(item.archived ? "unarchive" : "archive", item);
                           }}
-                          className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-foreground hover:bg-secondary"
+                          className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                         >
                           {item.archived ? "取消归档" : "归档会话"}
                         </button>
@@ -1885,7 +1912,7 @@ export function SessionDetailView({
                             setMoreOpen(false);
                             onKimiAction?.("delete", item);
                           }}
-                          className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-destructive hover:bg-destructive/10"
+                          className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40"
                         >
                           删除会话
                         </button>
@@ -1904,12 +1931,13 @@ export function SessionDetailView({
               onClick={() =>
                 copyText(preview.resumeCommand ?? "", () => {
                   setCopiedCmd(true);
+                  toast.success("已复制续聊命令", { id: "sdetail-copy-resume" });
                   window.setTimeout(() => setCopiedCmd(false), 1800);
                 })
               }
               title={preview.resumeCommand}
             >
-              <IconCopy size={12} />
+              {copiedCmd ? <IconCheck size={12} /> : <IconCopy size={12} />}
               <span className="hidden sm:inline">{copiedCmd ? "已复制" : "复制续聊"}</span>
             </Button>
           ) : null}
@@ -1927,16 +1955,13 @@ export function SessionDetailView({
       ) : null}
 
       {/* Expandable inline search strip (Ctrl/Cmd+F) */}
-      {findOpen && hasTranscript && activeView === "messages" ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-[hsl(var(--table-head))] px-3 py-1.5">
+      <AnimatedCollapse open={findOpen && hasTranscript && activeView === "messages"} className="shrink-0">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-[hsl(var(--table-head))] px-3 py-1.5">
           <div className="relative min-w-[200px] max-w-md flex-1">
-            <IconSearch
-              size={12}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-            />
-            <input
+            <Input
               ref={findInputRef}
-              type="text"
+              inputSize="md"
+              type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -1945,16 +1970,20 @@ export function SessionDetailView({
                   jumpMatch(e.shiftKey ? -1 : 1);
                 }
               }}
+              spellCheck={false}
+              autoComplete="off"
+              leadingIcon={<IconSearch size={12} />}
+              wrapperClassName="w-full"
               aria-label="搜索已加载正文"
               placeholder="搜索已加载的会话正文…"
-              className="h-7 w-full rounded-[var(--control-radius)] border border-border/80 bg-[hsl(var(--control-surface))] pl-7 pr-7 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:border-primary/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
+              className="pr-7"
             />
             {searchQuery ? (
               <button
                 type="button"
                 aria-label="清除搜索"
                 onClick={() => setSearchQuery("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
               >
                 <IconClose size={11} />
               </button>
@@ -1991,12 +2020,12 @@ export function SessionDetailView({
               setSearchQuery("");
               findButtonRef.current?.focus();
             }}
-            className="ml-auto inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="ml-auto inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             <IconClose size={13} />
           </button>
         </div>
-      ) : null}
+      </AnimatedCollapse>
 
       {/* Main split workbench area */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -2129,9 +2158,15 @@ export function SessionDetailView({
                   加载失败：{error}
                 </div>
               ) : !preview?.available ? (
-                <div className="py-16 text-center text-xs text-muted-foreground">
-                  <p className="text-sm font-medium text-foreground">当前会话暂不支持正文预览</p>
-                  <p className="mt-1.5">
+                <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center text-xs text-muted-foreground">
+                  <div
+                    aria-hidden="true"
+                    className="flex h-11 w-11 items-center justify-center rounded-xl bg-foreground/[0.05] text-muted-foreground"
+                  >
+                    <IconSessions size={20} />
+                  </div>
+                  <p className="text-sm font-semibold text-foreground">当前会话暂不支持正文预览</p>
+                  <p className="max-w-md leading-relaxed">
                     {preview?.reason === "summary_only_no_transcript"
                       ? "仅检测到会话摘要记录，未找到可读的明文对话日志。"
                       : preview?.reason === "host_only_no_messages"
@@ -2141,14 +2176,20 @@ export function SessionDetailView({
                           : "未找到对应的本地原始日志文件。"}
                   </p>
                   {preview?.sourcePath ? (
-                    <p className="mt-2 break-all font-mono text-[10.5px] opacity-80">
-                      {preview.sourcePath}
-                    </p>
+                    <div className="max-w-full px-4 font-mono text-[10.5px] opacity-80">
+                      <MiddleTruncate text={preview.sourcePath} maxChars={60} as="p" />
+                    </div>
                   ) : null}
                 </div>
               ) : messages.length === 0 ? (
-                <div className="py-16 text-center text-xs text-muted-foreground">
-                  日志中未提取到可显示的文本消息
+                <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground">
+                  <div
+                    aria-hidden="true"
+                    className="flex h-11 w-11 items-center justify-center rounded-xl bg-foreground/[0.05] text-muted-foreground"
+                  >
+                    <IconSessions size={20} />
+                  </div>
+                  <p className="text-sm font-semibold text-foreground">日志中未提取到可显示的文本消息</p>
                 </div>
               ) : activeView === "summary" ? (
                 <div className="space-y-2.5">

@@ -561,10 +561,17 @@ export function TrendAreaChart({
         <div className="skeleton w-full" style={{ height: plotHeight }} />
       ) : count === 0 || series.length === 0 ? (
         <div
-          className="flex items-center justify-center rounded-lg border border-dashed border-border/50 text-xs text-muted-foreground"
+          role="status"
+          className="flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground"
           style={{ height: plotHeight }}
         >
-          所选范围内暂无趋势数据
+          <span
+            aria-hidden="true"
+            className="flex h-9 w-9 items-center justify-center rounded-lg bg-foreground/[0.05] text-muted-foreground"
+          >
+            <IconBarChart size={16} />
+          </span>
+          <span>所选范围内暂无趋势数据</span>
         </div>
       ) : (
         <>

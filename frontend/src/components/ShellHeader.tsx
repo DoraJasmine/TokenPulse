@@ -1,4 +1,4 @@
-﻿import { useState } from "react";
+﻿import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AppTab, Currency, EventConnectionState, ThemeMode, UsageMeta } from "../types";
 import { fmtRelativeIso } from "../lib/format";
@@ -51,12 +51,55 @@ export function ShellHeader({
 }: ShellHeaderProps) {
   const { lang, toggleLang, t } = useI18n();
   const [statusOpen, setStatusOpen] = useState(false);
+  const navRef = useRef<HTMLElement>(null);
+  const navIndicatorRef = useRef<HTMLSpanElement>(null);
+  const navPositionedRef = useRef(false);
   const {
     containerRef: statusContainerRef,
     triggerRef: statusTriggerRef,
     menuRef: statusMenuRef,
     onKeyDown: onStatusKeyDown,
   } = useDropdownMenu(statusOpen, setStatusOpen, "dialog");
+
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const indicator = navIndicatorRef.current;
+    if (!nav || !indicator) return;
+    let rafId: number | null = null;
+    const measure = () => {
+      const active = nav.querySelector<HTMLButtonElement>('button[aria-current="page"]');
+      if (!active || !active.offsetWidth) {
+        indicator.hidden = true;
+        navPositionedRef.current = false;
+        delete indicator.dataset.ready;
+        return;
+      }
+      const { offsetLeft, offsetTop, offsetWidth, offsetHeight } = active;
+      indicator.style.transform = `translate3d(${offsetLeft}px, ${offsetTop - 2}px, 0)`;
+      indicator.style.width = `${offsetWidth}px`;
+      indicator.style.height = `${offsetHeight}px`;
+      indicator.hidden = false;
+      if (!navPositionedRef.current) {
+        navPositionedRef.current = true;
+        rafId = window.requestAnimationFrame(() => {
+          indicator.dataset.ready = "true";
+        });
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+      };
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(nav);
+    for (const button of nav.querySelectorAll("button")) observer.observe(button);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [activeTab, lang]);
 
   const navItems: { id: AppTab; label: string; icon: typeof IconOverview }[] = [
     { id: "usage", label: t("nav_usage"), icon: IconInsights },
@@ -110,9 +153,16 @@ export function ShellHeader({
           </div>
 
           <nav
+            ref={navRef}
             aria-label="Main navigation"
-            className="tp-tray flex flex-wrap items-center gap-0.5"
+            className="tp-tray relative flex flex-wrap items-center gap-0.5"
           >
+            <span
+              ref={navIndicatorRef}
+              aria-hidden="true"
+              hidden
+              className="tp-segmented-indicator"
+            />
             {navItems.map(({ id, label, icon: Icon }) => {
               const active = activeTab === id;
               return (
@@ -121,14 +171,27 @@ export function ShellHeader({
                   type="button"
                   aria-current={active ? "page" : undefined}
                   onClick={() => onTabChange(id)}
-                  className={
+                  className={`relative z-[1] inline-grid touch-manipulation place-items-center whitespace-nowrap px-3 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 motion-safe:transition-[color,transform] motion-safe:active:scale-[0.98] ${
                     active
-                      ? "tp-tray-thumb inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-foreground transition-colors"
-                      : "inline-flex items-center gap-1.5 px-3 py-1 text-xs font-normal text-muted-foreground transition-colors hover:text-foreground"
-                  }
+                      ? "font-medium text-foreground"
+                      : "font-normal text-muted-foreground hover:text-foreground"
+                  }`}
                 >
-                  <Icon size={14} />
-                  <span>{label}</span>
+                  {/* Reserve medium-weight width so switching tabs never shifts neighbors. */}
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none invisible col-start-1 row-start-1 inline-flex select-none items-center gap-1.5 font-medium"
+                  >
+                    <Icon size={14} />
+                    <span>{label}</span>
+                  </span>
+                  <span className="col-start-1 row-start-1 inline-flex items-center gap-1.5">
+                    <Icon
+                      size={14}
+                      className={active ? "text-primary" : "text-current"}
+                    />
+                    <span>{label}</span>
+                  </span>
                 </button>
               );
             })}
@@ -309,6 +372,7 @@ export function ShellHeader({
           <Button
             variant="surface"
             onClick={onToggleCurrency}
+            aria-label={t("switch_currency")}
             title={t("switch_currency")}
           >
             {currency === "CNY" ? "¥ CNY" : "$ USD"}
@@ -317,6 +381,7 @@ export function ShellHeader({
           <Button
             variant="surface"
             onClick={toggleLang}
+            aria-label={t("switch_lang")}
             title={t("switch_lang")}
           >
             {lang === "zh-CN" ? "中" : "EN"}

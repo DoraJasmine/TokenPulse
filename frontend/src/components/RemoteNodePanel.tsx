@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson } from "../lib/api";
+import { AnimatedCollapse } from "./AnimatedCollapse";
 import { Button } from "./Button";
+import { EmptyState } from "./EmptyState";
 import { SingleSelect } from "./FilterDropdown";
+import { Input } from "./Input";
 import { MiddleTruncate } from "./MiddleTruncate";
 import { SegmentedTabs } from "./SegmentedControl";
 import { Switch } from "./Switch";
+import { toast } from "./Toast";
 import {
   IconCheck,
   IconChevronDown,
@@ -13,6 +17,7 @@ import {
   IconEdit,
   IconPlus,
   IconRefresh,
+  IconServer,
   IconTrash,
 } from "./Icons";
 
@@ -1406,18 +1411,17 @@ export function RemoteNodePanel({
     try {
       await navigator.clipboard.writeText(encoded);
       setTokenCopied("pair");
+      toast.success(`已复制配对码（${label}）`);
       window.setTimeout(() => setTokenCopied(null), 2000);
       setNotice({
         kind: "ok",
         text: `已复制配对码（设备名：${label}），可直接粘贴到另一台设备的「粘贴配对码」框中`,
       });
     } catch {
+      toast.error("配对码复制失败，请检查剪贴板权限");
       setNotice({ kind: "error", text: "配对码复制失败，请检查剪贴板权限" });
     }
   };
-
-  const inputClass =
-    "num h-8 w-full rounded-[var(--control-radius)] border border-border/80 bg-input px-3 text-xs text-foreground transition-colors focus:border-primary focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50";
 
   const peers = status?.peers ?? [];
   const localVersion = status?.localVersion ?? "";
@@ -1507,7 +1511,7 @@ export function RemoteNodePanel({
               </span>
             </div>
             <p className="t-set-desc mt-0.5">
-              可通过 SSH 安装并连接远程节点。关闭连接会停止轮询并保留历史。关闭显示会从各页面和后续 CC Switch 写入中排除该设备，已写入的记录会保留。
+              通过 SSH 部署或配对码直连远程节点；关闭连接会暂停轮询并保留历史，关闭显示会从各页面与后续桥接中排除。
             </p>
           </div>
           {!readOnly ? (
@@ -1565,11 +1569,12 @@ export function RemoteNodePanel({
               </p>
             </div>
             {sshUpgradableOutdated.length > 0 ? (
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="lg"
                 disabled={busy}
                 onClick={() => void handleUpgradeAllOutdated(sshUpgradableOutdated)}
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground shadow-sm hover:opacity-90 disabled:opacity-45"
+                className="shrink-0"
               >
                 <IconDownload size={13} />
                 <span>
@@ -1577,7 +1582,7 @@ export function RemoteNodePanel({
                     ? `更新 ${sshUpgradableOutdated[0]!.device}${localVersion ? ` 至 v${localVersion}` : ""}`
                     : `批量更新远端 (${sshUpgradableOutdated.length})`}
                 </span>
-              </button>
+              </Button>
             ) : null}
           </div>
         ) : null}
@@ -1599,7 +1604,7 @@ export function RemoteNodePanel({
         ) : null}
 
         {/* Guided Add / Edit Form */}
-        {composerOpen && !readOnly ? (
+        <AnimatedCollapse open={composerOpen && !readOnly}>
           <div className="mt-4 divide-y divide-border/60 border-t border-border/60 pt-4">
             <div className="flex items-center justify-between gap-2 pb-3">
               <div>
@@ -1608,50 +1613,42 @@ export function RemoteNodePanel({
                 </h3>
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
                   {editingDevice
-                    ? "可修改远程节点地址或更新令牌；令牌留空将自动保留原值"
-                    : "推荐直接通过 SSH 自动在远端免 sudo 安装并启动服务；若远端已装好 TokenPulse，也可直接粘贴配对码"}
+                    ? "修改远程节点地址或更换令牌；令牌留空将保留原值"
+                    : "推荐经 SSH 免 sudo 安装并启动远端服务；已安装设备可直接粘贴配对码"}
                 </p>
               </div>
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="sm"
                 disabled={isDeploying}
                 aria-label="关闭表单"
                 onClick={resetComposer}
-                className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
+                className="h-7 w-7 justify-center px-0 text-muted-foreground hover:text-foreground"
               >
                 <IconClose size={14} />
-              </button>
+              </Button>
             </div>
 
             {/* Mode Switcher (only when adding) */}
             {!editingDevice ? (
-              <div className="flex flex-wrap gap-1 py-3">
-                {(
-                  [
-                    { id: "ssh", label: "SSH 自动部署（推荐）" },
-                    { id: "pair", label: "粘贴配对码" },
-                    { id: "manual", label: "手动填写" },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-aria-pressed={composerMode === tab.id}
-                    type="button"
-                    disabled={isDeploying}
-                    onClick={() => {
-                      if (tab.id !== composerMode) clearComposerSecrets();
-                      setComposerMode(tab.id);
+              <div className="py-3">
+                <div className={isDeploying ? "pointer-events-none opacity-50" : undefined}>
+                  <SegmentedTabs<ComposerMode>
+                    ariaLabel="添加远程设备方式"
+                    value={composerMode}
+                    onChange={(next) => {
+                      if (isDeploying) return;
+                      if (next !== composerMode) clearComposerSecrets();
+                      setComposerMode(next);
                       setFormError(null);
                     }}
-                    className={`rounded px-3 py-1 text-xs font-medium transition-colors ${
-                      composerMode === tab.id
-                        ? "bg-primary text-primary-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
+                    options={[
+                      { value: "ssh", label: "SSH 自动部署（推荐）" },
+                      { value: "pair", label: "粘贴配对码" },
+                      { value: "manual", label: "手动填写" },
+                    ]}
+                  />
+                </div>
               </div>
             ) : null}
 
@@ -1669,17 +1666,18 @@ aria-pressed={composerMode === tab.id}
                       <span className="text-xs font-medium text-foreground">
                         从本机 SSH 配置快速填充{" "}
                         <span className="num font-normal text-muted-foreground">
-  （{sshConfigPath ? "~/.ssh/config" : "本机配置"} · 共 {sshConfigHosts.length} 个主机）
+                          （{sshConfigPath ? "~/.ssh/config" : "本机配置"} · 共 {sshConfigHosts.length} 个主机）
                         </span>
                       </span>
-                      <button
-                        type="button"
+                      <Button
+                        variant="ghost"
+                        size="sm"
                         disabled={busy || isDeploying || sshConfigLoading}
                         onClick={() => void loadSshConfigHosts()}
-                        className="text-[11px] font-medium text-primary hover:underline disabled:opacity-45"
+                        className="text-[11px] text-primary"
                       >
                         {sshConfigLoading ? "读取中…" : "重新读取"}
-                      </button>
+                      </Button>
                     </div>
                     <SingleSelect
                       ariaLabel="选择本机 SSH 配置中的主机"
@@ -1741,10 +1739,11 @@ aria-pressed={composerMode === tab.id}
                     <span className="text-xs font-medium text-foreground">
                       SSH 主机地址 <span className="text-destructive">*</span>
                     </span>
-                    <input
+                    <Input
+                      inputSize="lg"
+                      mono
                       type="text"
-spellCheck={false}
-autoComplete="off"
+                      autoComplete="off"
                       disabled={busy || isDeploying}
                       value={sshHost}
                       onChange={(e) => {
@@ -1752,35 +1751,37 @@ autoComplete="off"
                         setFormError(null);
                       }}
                       placeholder="例如：192.168.1.50、100.x.y.z 或 ~/.ssh/config 别名"
-                      className={`${inputClass} font-mono`}
+                      className="w-full"
                     />
                   </label>
                   <label className="flex flex-col gap-1.5">
                     <span className="text-xs font-medium text-foreground">SSH 用户名</span>
-                    <input
+                    <Input
+                      inputSize="lg"
                       type="text"
-spellCheck={false}
-autoComplete="off"
+                      spellCheck={false}
+                      autoComplete="off"
                       disabled={busy || isDeploying}
                       value={sshUser}
                       onChange={(e) => setSshUser(e.target.value)}
                       placeholder="例如：ubuntu（别名可留空）"
-                      className={inputClass}
+                      className="w-full"
                     />
                   </label>
                   <label className="flex flex-col gap-1.5">
                     <span className="text-xs font-medium text-foreground">SSH 端口</span>
-                    <input
+                    <Input
+                      inputSize="lg"
+                      mono
                       type="number"
-spellCheck={false}
-autoComplete="off"
+                      autoComplete="off"
                       min={1}
                       max={65535}
                       disabled={busy || isDeploying}
-id="remote-ssh-port"
+                      id="remote-ssh-port"
                       value={sshPort}
                       onChange={(e) => setSshPort(e.target.value)}
-                      className={`${inputClass} font-mono`}
+                      className="w-full"
                     />
                   </label>
                 </div>
@@ -1788,53 +1789,35 @@ id="remote-ssh-port"
                 <div className="grid gap-3 sm:grid-cols-2">
                   <label className="flex flex-col gap-1.5">
                     <span className="text-xs font-medium text-foreground">设备显示名称</span>
-                    <input
+                    <Input
+                      inputSize="lg"
                       type="text"
-spellCheck={false}
-autoComplete="off"
+                      spellCheck={false}
+                      autoComplete="off"
                       disabled={busy || isDeploying}
                       value={sshDevice}
                       onChange={(e) => setSshDevice(e.target.value)}
                       placeholder={sshHost.trim() ? `留空默认使用：${sshHost.trim()}` : "例如：gpu-server、公司开发机"}
-                      className={inputClass}
+                      className="w-full"
                     />
                   </label>
 
                   <div className="flex flex-col gap-1.5">
                     <span className="text-xs font-medium text-foreground">SSH 登录认证</span>
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busy || isDeploying}
-                        aria-pressed={sshAuthType === "key"}
-                        onClick={() => {
-                          if (sshAuthType !== "key") clearComposerSecrets();
-                          setSshAuthType("key");
+                    <div className={busy || isDeploying || keySetupBusy ? "pointer-events-none opacity-50" : undefined}>
+                      <SegmentedTabs<"key" | "password">
+                        ariaLabel="SSH 登录认证方式"
+                        value={sshAuthType}
+                        onChange={(next) => {
+                          if (busy || isDeploying || keySetupBusy) return;
+                          if (next !== sshAuthType) clearComposerSecrets();
+                          setSshAuthType(next);
                         }}
-                        className={`h-8 flex-1 rounded-[var(--control-radius)] border text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
-                          sshAuthType === "key"
-                            ? "border-primary bg-primary/10 text-primary"
-                            : "border-border/80 bg-background text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        SSH 密钥登录
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy || isDeploying || keySetupBusy}
-                        aria-pressed={sshAuthType === "password"}
-                        onClick={() => {
-                          if (sshAuthType !== "password") clearComposerSecrets();
-                          setSshAuthType("password");
-                        }}
-                        className={`h-8 flex-1 rounded-[var(--control-radius)] border text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
-                          sshAuthType === "password"
-                            ? "border-primary bg-primary/10 text-primary"
-                            : "border-border/80 bg-background text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        密码登录（自动配密钥）
-                      </button>
+                        options={[
+                          { value: "key", label: "SSH 密钥登录" },
+                          { value: "password", label: "密码登录（自动配密钥）" },
+                        ]}
+                      />
                     </div>
                   </div>
                 </div>
@@ -1853,27 +1836,29 @@ autoComplete="off"
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-medium text-foreground">
-                          私钥文件路径 <span className="font-normal text-muted-foreground">（可选，留空自动使用 ~/.ssh/id_ed25519，请勿填 .pub 公钥）</span>
+                          私钥文件路径 <span className="font-normal text-muted-foreground">（可选，留空自动使用 ~/.ssh/id_ed25519，请勿填 .pub）</span>
                         </span>
-                        <button
-                          type="button"
+                        <Button
+                          variant="ghost"
+                          size="sm"
                           disabled={busy || isDeploying || keySetupBusy}
                           onClick={switchToPasswordAutoKey}
-                          className="text-[11px] font-medium text-primary hover:underline disabled:opacity-45"
+                          className="text-[11px] text-primary"
                         >
                           尚未配置免密？通过密码自动写入公钥
-                        </button>
+                        </Button>
                       </div>
-                      <input
+                      <Input
+                        inputSize="lg"
+                        mono
                         type="text"
-spellCheck={false}
-autoComplete="off"
+                        autoComplete="off"
                         disabled={busy || isDeploying || keySetupBusy}
-aria-label="SSH 私钥文件路径"
+                        aria-label="SSH 私钥文件路径"
                         value={sshIdentityFile}
                         onChange={(e) => setSshIdentityFile(e.target.value)}
                         placeholder="例如：C:\Users\你\.ssh\id_ed25519（留空自动查找默认私钥）"
-                        className={`${inputClass} font-mono`}
+                        className="w-full"
                       />
                       {/\.pub$/i.test(sshIdentityFile.trim()) ? (
                         <p className="text-[11px] text-warning">
@@ -1885,48 +1870,58 @@ aria-label="SSH 私钥文件路径"
                       <div className="flex flex-col gap-1.5">
                         <span className="text-xs font-medium text-foreground">
                           私钥口令（Passphrase）{" "}
-                          <span className="font-normal text-muted-foreground">（可选，仅加密私钥需要；适用于禁止密码登录的服务器）</span>
+                          <span className="font-normal text-muted-foreground">（可选，仅加密私钥需要）</span>
                         </span>
                         <div className="flex flex-wrap items-center gap-2">
-                          <input
+                          <Input
                             ref={sshKeyPassphraseInputRef}
-aria-label="SSH 私钥口令"
+                            inputSize="lg"
+                            aria-label="SSH 私钥口令"
                             type={showSshKeyPassphrase ? "text" : "password"}
                             disabled={busy || isDeploying || keySetupBusy}
                             autoComplete="off"
-spellCheck={false}
+                            spellCheck={false}
                             value={sshKeyPassphrase}
                             onChange={(e) => {
                               setSshKeyPassphrase(e.target.value);
                               setFormError(null);
                             }}
                             placeholder="私钥未设口令请留空；若设了口令仅本次经 SSH_ASKPASS 解锁，绝不保存"
-                            className={`${inputClass} min-w-[200px] flex-1`}
+                            className="min-w-[200px] flex-1"
                           />
-                          <button
-                            type="button"
+                          <Button
+                            variant="surface"
+                            size="lg"
                             onClick={() => setShowSshKeyPassphrase((v) => !v)}
-                            className="tp-tool-btn tp-tool-btn-surface h-8 shrink-0 px-3 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                           >
                             {showSshKeyPassphrase ? "隐藏" : "显示"}
-                          </button>
+                          </Button>
                           {sshKeyPassphrase.length > 0 ? (
-                            <button
-                              type="button"
+                            <Button
+                              variant="surface"
+                              size="lg"
                               disabled={busy || isDeploying || keySetupBusy || !sshHost.trim()}
+                              title={!sshHost.trim() ? "请先填写 SSH 主机地址" : undefined}
                               onClick={() => void handleInstallSshKeyOnly("passphrase")}
-                              className="h-8 shrink-0 rounded-[var(--control-radius)] bg-primary/10 px-3 text-xs font-medium text-primary shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.35)] transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                              className="text-primary"
                             >
                               {keySetupBusy ? "正在授权专用密钥…" : "仅配置专用免密密钥"}
-                            </button>
+                            </Button>
                           ) : null}
                         </div>
                       </div>
                       {sshKeyPassphrase.length > 0 ? (
                         <div className="flex items-center justify-between gap-3">
-                          <span className="text-[11px] text-muted-foreground">
-                            登录后自动生成/写入专用无口令密钥 <code className="font-mono">~/.ssh/tokenpulse_ed25519</code> 到远端 <code className="font-mono">authorized_keys</code>（供隧道断线重连与后续更新免密使用，不改动你的原加密私钥）
-                          </span>
+                          <div className="min-w-0 space-y-0.5">
+                            <span className="block text-[11px] text-muted-foreground">
+                              登录后自动写入专用无口令密钥 <code className="font-mono">~/.ssh/tokenpulse_ed25519</code> 到远端 <code className="font-mono">authorized_keys</code>（不改动原加密私钥）
+                            </span>
+                            {sshNetworkMode === "tunnel" ? (
+                              <span className="block text-[11px] text-muted-foreground/85">
+                                内置 SSH 隧道模式必须启用免密密钥以支持后台断线重连。
+                              </span>
+                            ) : null}
+                          </div>
                           <Switch
                             disabled={busy || isDeploying || keySetupBusy || sshNetworkMode === "tunnel"}
                             checked={sshInstallKey || sshNetworkMode === "tunnel"}
@@ -1944,42 +1939,58 @@ spellCheck={false}
                         SSH 临时密码 <span className="text-destructive">*</span>
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
-                        <input
+                        <Input
                           ref={sshPasswordInputRef}
-aria-label="SSH 临时密码"
+                          inputSize="lg"
+                          aria-label="SSH 临时密码"
                           type={showSshPassword ? "text" : "password"}
                           disabled={busy || isDeploying || keySetupBusy}
                           autoComplete="off"
-spellCheck={false}
+                          spellCheck={false}
                           value={sshPassword}
                           onChange={(e) => {
                             setSshPassword(e.target.value);
                             setFormError(null);
                           }}
-                          placeholder="仅本次经 SSH_ASKPASS 使用，软件自动配置免密后即刻丢弃，绝不保存"
-                          className={`${inputClass} min-w-[200px] flex-1`}
+                          placeholder="仅本次经 SSH_ASKPASS 使用，自动配置免密后即刻丢弃，绝不保存"
+                          className="min-w-[200px] flex-1"
                         />
-                        <button
-                          type="button"
+                        <Button
+                          variant="surface"
+                          size="lg"
                           onClick={() => setShowSshPassword((v) => !v)}
-                          className="tp-tool-btn tp-tool-btn-surface h-8 shrink-0 px-3 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                         >
                           {showSshPassword ? "隐藏" : "显示"}
-                        </button>
-                        <button
-                          type="button"
+                        </Button>
+                        <Button
+                          variant="surface"
+                          size="lg"
                           disabled={busy || isDeploying || keySetupBusy || !sshHost.trim() || !sshPassword.trim()}
+                          title={
+                            !sshHost.trim()
+                              ? "请先填写 SSH 主机地址"
+                              : !sshPassword.trim()
+                                ? "请输入 SSH 临时密码"
+                                : undefined
+                          }
                           onClick={() => void handleInstallSshKeyOnly()}
-                          className="h-8 shrink-0 rounded-[var(--control-radius)] bg-primary/10 px-3 text-xs font-medium text-primary shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.35)] transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                          className="text-primary"
                         >
                           {keySetupBusy ? "正在配置密钥…" : "仅配置免密密钥"}
-                        </button>
+                        </Button>
                       </div>
                     </div>
                     <div className="flex items-center justify-between gap-3">
-                      <span className="text-[11px] text-muted-foreground">
-                        自动检查/生成本机 <code className="font-mono">~/.ssh/id_ed25519</code> 并写入远端 <code className="font-mono">~/.ssh/authorized_keys</code>（开启后只需输这一次密码，部署与后续免密自动完成）
-                      </span>
+                      <div className="min-w-0 space-y-0.5">
+                        <span className="block text-[11px] text-muted-foreground">
+                          自动检查/生成本机 <code className="font-mono">~/.ssh/id_ed25519</code> 并写入远端 <code className="font-mono">~/.ssh/authorized_keys</code>（只需输入这一次密码）
+                        </span>
+                        {sshNetworkMode === "tunnel" ? (
+                          <span className="block text-[11px] text-muted-foreground/85">
+                            内置 SSH 隧道模式必须启用免密密钥以支持后台断线重连。
+                          </span>
+                        ) : null}
+                      </div>
                       <Switch
                         disabled={busy || isDeploying || keySetupBusy || sshNetworkMode === "tunnel"}
                         checked={sshInstallKey || sshNetworkMode === "tunnel"}
@@ -1992,22 +2003,38 @@ spellCheck={false}
 
                 {/* Network mode selection */}
                 <div className="space-y-1.5">
-                  <span className="block text-xs font-medium text-foreground">连接网络模式</span>
-                  <div className="grid divide-y divide-border/50 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+                  <span id="remote-net-mode-label" className="block text-xs font-medium text-foreground">
+                    连接网络模式
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="remote-net-mode-label"
+                    className="grid gap-2 sm:grid-cols-2"
+                  >
                     <button
                       type="button"
+                      role="radio"
+                      aria-checked={sshNetworkMode === "direct"}
                       disabled={busy || isDeploying}
-                      aria-pressed={sshNetworkMode === "direct"}
                       onClick={() => setSshNetworkMode("direct")}
-                      className="py-2 text-left focus-visible:ring-2 focus-visible:ring-primary/40 sm:pr-3"
+                      className={`rounded-lg px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50 ${
+                        sshNetworkMode === "direct"
+                          ? "bg-primary/[0.08] ring-1 ring-primary/45"
+                          : "ring-1 ring-border/60 hover:bg-foreground/[0.03]"
+                      }`}
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-foreground">直连模式（默认）</span>
-                        {sshNetworkMode === "direct" ? (
-                          <span className="rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground">
-                            已选
-                          </span>
-                        ) : null}
+                        <span
+                          aria-hidden="true"
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                            sshNetworkMode === "direct"
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border"
+                          }`}
+                        >
+                          {sshNetworkMode === "direct" ? <IconCheck size={10} strokeWidth={2.5} /> : null}
+                        </span>
                       </div>
                       <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
                         适合局域网、Tailscale 或已放行端口的服务器。远端监听 <code className="num font-mono">0.0.0.0:{sshRemotePort || "3849"}</code>，本机直连。
@@ -2015,18 +2042,28 @@ spellCheck={false}
                     </button>
                     <button
                       type="button"
+                      role="radio"
+                      aria-checked={sshNetworkMode === "tunnel"}
                       disabled={busy || isDeploying}
-                      aria-pressed={sshNetworkMode === "tunnel"}
                       onClick={() => setSshNetworkMode("tunnel")}
-                      className="py-2 text-left focus-visible:ring-2 focus-visible:ring-primary/40 sm:pl-3"
+                      className={`rounded-lg px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50 ${
+                        sshNetworkMode === "tunnel"
+                          ? "bg-primary/[0.08] ring-1 ring-primary/45"
+                          : "ring-1 ring-border/60 hover:bg-foreground/[0.03]"
+                      }`}
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-foreground">内置 SSH 隧道</span>
-                        {sshNetworkMode === "tunnel" ? (
-                          <span className="rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground">
-                            已选
-                          </span>
-                        ) : null}
+                        <span
+                          aria-hidden="true"
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                            sshNetworkMode === "tunnel"
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border"
+                          }`}
+                        >
+                          {sshNetworkMode === "tunnel" ? <IconCheck size={10} strokeWidth={2.5} /> : null}
+                        </span>
                       </div>
                       <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
                         适合<strong>仅开放 22 端口</strong>的云服务器。远端仅监听 <code className="font-mono">127.0.0.1</code>，本机自动维护加密隧道并断线重连。
@@ -2041,44 +2078,46 @@ spellCheck={false}
                     type="button"
                     aria-expanded={showSshAdvanced}
                     onClick={() => setShowSshAdvanced((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                    className="inline-flex items-center gap-1 rounded text-[11px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   >
                     <IconChevronDown
                       size={13}
-                      className={`transition-transform ${showSshAdvanced ? "rotate-180" : ""}`}
+                      className={`motion-safe:transition-transform motion-safe:duration-200 ${showSshAdvanced ? "rotate-180" : ""}`}
                     />
                     <span>高级选项（端口、自定义直连地址、离线本地包、强制重装）</span>
                   </button>
-                  {showSshAdvanced ? (
+                  <AnimatedCollapse open={showSshAdvanced}>
                     <div className="mt-2.5 grid gap-3 sm:grid-cols-2">
                       <label className="flex flex-col gap-1">
                         <span className="text-[11px] text-muted-foreground">远端只读节点端口</span>
-                        <input
+                        <Input
+                          inputSize="lg"
+                          mono
                           type="number"
-spellCheck={false}
-autoComplete="off"
+                          autoComplete="off"
                           min={1}
                           max={65535}
                           disabled={busy || isDeploying}
-id="remote-node-port"
+                          id="remote-node-port"
                           value={sshRemotePort}
                           onChange={(e) => setSshRemotePort(e.target.value)}
-                          className={`${inputClass} font-mono`}
+                          className="w-full"
                         />
                       </label>
                       <label className="flex flex-col gap-1">
                         <span className="text-[11px] text-muted-foreground">远端 Web 服务端口</span>
-                        <input
+                        <Input
+                          inputSize="lg"
+                          mono
                           type="number"
-spellCheck={false}
-autoComplete="off"
+                          autoComplete="off"
                           min={1}
                           max={65535}
                           disabled={busy || isDeploying}
-id="remote-web-port"
+                          id="remote-web-port"
                           value={sshWebPort}
                           onChange={(e) => setSshWebPort(e.target.value)}
-                          className={`${inputClass} font-mono`}
+                          className="w-full"
                         />
                       </label>
                       {sshNetworkMode === "direct" ? (
@@ -2086,16 +2125,17 @@ id="remote-web-port"
                           <span className="text-[11px] text-muted-foreground">
                             自定义直连 URL（可选，默认使用 http://{sshHost.trim() || "<SSH主机>"}:{sshRemotePort || "3849"}）
                           </span>
-                          <input
+                          <Input
+                            inputSize="lg"
+                            mono
                             type="text"
-spellCheck={false}
-autoComplete="off"
+                            autoComplete="off"
                             disabled={busy || isDeploying}
-id="remote-direct-url"
+                            id="remote-direct-url"
                             value={sshDirectUrl}
                             onChange={(e) => setSshDirectUrl(e.target.value)}
                             placeholder="例如：http://100.x.y.z:3849 或 http://127.0.0.1:3849"
-                            className={`${inputClass} font-mono`}
+                            className="w-full"
                           />
                         </label>
                       ) : null}
@@ -2103,15 +2143,16 @@ id="remote-direct-url"
                         <span className="text-[11px] text-muted-foreground">
                           本地 Linux 安装包路径（可选，留空自动从 GitHub Releases 下载并缓存）
                         </span>
-                        <input
+                        <Input
+                          inputSize="lg"
+                          mono
                           type="text"
-spellCheck={false}
-autoComplete="off"
+                          autoComplete="off"
                           disabled={busy || isDeploying}
                           value={sshLocalPkg}
                           onChange={(e) => setSshLocalPkg(e.target.value)}
                           placeholder="例如：D:\downloads\tokenpulse_2.8.0_amd64-headless.deb"
-                          className={`${inputClass} font-mono`}
+                          className="w-full"
                         />
                       </label>
                       <div className="flex items-center justify-between gap-2 sm:col-span-2">
@@ -2126,7 +2167,7 @@ autoComplete="off"
                         />
                       </div>
                     </div>
-                  ) : null}
+                  </AnimatedCollapse>
                 </div>
 
                 {/* Live 5-Step Progress Card */}
@@ -2201,13 +2242,14 @@ autoComplete="off"
                             sshAuthType === "key" &&
                             !provisionJob.running ? (
                               <div className="mt-2">
-                                <button
-                                  type="button"
+                                <Button
+                                  variant="surface"
+                                  size="md"
                                   onClick={switchToPasswordAutoKey}
-                                  className="inline-flex h-7 items-center rounded-[var(--control-radius)] bg-primary/10 px-2.5 text-[11px] font-medium text-primary shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.35)] transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                  className="text-primary"
                                 >
                                   改用密码登录并自动配置免密密钥
-                                </button>
+                                </Button>
                               </div>
                             ) : null}
                           </div>
@@ -2221,15 +2263,15 @@ autoComplete="off"
                           type="button"
                           aria-expanded={showProvisionLogs}
                           onClick={() => setShowProvisionLogs((v) => !v)}
-                          className="num text-[11px] text-muted-foreground underline hover:text-foreground"
+                          className="num rounded text-[11px] text-muted-foreground underline hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                         >
                           {showProvisionLogs ? "收起诊断日志" : `查看诊断日志（${provisionJob.logs.length} 条）`}
                         </button>
-                        {showProvisionLogs ? (
+                        <AnimatedCollapse open={showProvisionLogs}>
                           <pre className="num mt-2 max-h-36 overflow-auto font-mono text-[10px] text-muted-foreground">
                             {provisionJob.logs.join("\n")}
                           </pre>
-                        ) : null}
+                        </AnimatedCollapse>
                       </div>
                     ) : null}
                   </div>
@@ -2239,7 +2281,7 @@ autoComplete="off"
 
             {/* Tab 2: Pair Code Import */}
             {composerMode === "pair" && !editingDevice ? (
-              <div className="mt-3 space-y-3">
+              <div className="mt-3 space-y-3 pt-3">
                 <div className="space-y-1.5">
                   <label htmlFor="remote-pair-code" className="block text-xs font-medium text-foreground">配对码</label>
                   <textarea
@@ -2251,10 +2293,10 @@ autoComplete="off"
                     value={pairCodeInput}
                     onChange={(e) => handlePairCodeChange(e.target.value)}
                     placeholder="在此粘贴从远程设备复制的配对码（tokenpulse-pair:… 或 dora-pair:…）"
-className="w-full rounded-md border border-border/80 bg-input p-2.5 font-mono text-[11px] text-foreground focus:border-primary focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50"
+                    className="w-full rounded-[var(--control-radius)] border border-border/85 bg-input p-2.5 font-mono text-[11px] text-foreground outline-none transition-[color,background-color,border-color,box-shadow] focus:border-primary focus:ring-1 focus:ring-primary/30 disabled:opacity-50"
                   />
                   <p className="text-[11px] text-muted-foreground">
-                    适合远程机器已安装 TokenPulse 的场景：在远端「共享本机给其他设备」中复制配对码后粘贴到此即可。
+                    适合远程机器已安装 TokenPulse 的场景：在远端「本机只读服务」中复制配对码后粘贴到此即可。
                   </p>
                 </div>
 
@@ -2272,26 +2314,28 @@ className="w-full rounded-md border border-border/80 bg-input p-2.5 font-mono te
                     <div className="grid gap-3 sm:grid-cols-2">
                       <label className="flex flex-col gap-1">
                         <span className="text-[11px] font-medium text-foreground">设备名称</span>
-                        <input
+                        <Input
+                          inputSize="lg"
                           type="text"
-spellCheck={false}
-autoComplete="off"
+                          spellCheck={false}
+                          autoComplete="off"
                           disabled={busy}
                           value={peerDevice}
                           onChange={(e) => setPeerDevice(e.target.value)}
-                          className={inputClass}
+                          className="w-full"
                         />
                       </label>
                       <label className="flex flex-col gap-1">
                         <span className="text-[11px] font-medium text-foreground">远程节点地址</span>
-                        <input
+                        <Input
+                          inputSize="lg"
+                          mono
                           type="text"
-spellCheck={false}
-autoComplete="off"
+                          autoComplete="off"
                           disabled={busy}
                           value={peerUrl}
                           onChange={(e) => setPeerUrl(e.target.value)}
-                          className={`${inputClass} font-mono`}
+                          className="w-full"
                         />
                       </label>
                     </div>
@@ -2305,16 +2349,17 @@ autoComplete="off"
 
             {/* Tab 3: Manual Add / Edit */}
             {composerMode === "manual" || editingDevice ? (
-              <div className="mt-3 space-y-3.5">
+              <div className="mt-3 space-y-3.5 pt-3">
                 <div className="grid gap-3.5 sm:grid-cols-2">
                   <label className="flex flex-col gap-1.5">
                     <span className="text-xs font-medium text-foreground">
                       设备名称 <span className="text-destructive">*</span>
                     </span>
-                    <input
+                    <Input
+                      inputSize="lg"
                       type="text"
-spellCheck={false}
-autoComplete="off"
+                      spellCheck={false}
+                      autoComplete="off"
                       disabled={busy || Boolean(editingDevice)}
                       value={peerDevice}
                       onChange={(e) => {
@@ -2322,7 +2367,7 @@ autoComplete="off"
                         setFormError(null);
                       }}
                       placeholder="例如：wsl、WorkMac、测试服务器"
-                      className={inputClass}
+                      className="w-full"
                     />
                     <span className="text-[11px] text-muted-foreground">
                       {editingDevice
@@ -2335,10 +2380,11 @@ autoComplete="off"
                     <span className="text-xs font-medium text-foreground">
                       远程节点地址 <span className="text-destructive">*</span>
                     </span>
-                    <input
+                    <Input
+                      inputSize="lg"
+                      mono
                       type="text"
-spellCheck={false}
-autoComplete="off"
+                      autoComplete="off"
                       disabled={busy || peerUrl.startsWith("ssh-tunnel://")}
                       value={peerUrl}
                       onChange={(e) => {
@@ -2346,34 +2392,34 @@ autoComplete="off"
                         setFormError(null);
                       }}
                       placeholder="http://127.0.0.1:3849"
-                      className={`${inputClass} font-mono`}
+                      className="w-full"
                     />
                     {!peerUrl.startsWith("ssh-tunnel://") ? (
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[11px] text-muted-foreground">快捷填入：</span>
-                        <button
-                          type="button"
+                        <Button
+                          variant="surface"
+                          size="sm"
                           disabled={busy}
                           onClick={() => {
                             setPeerUrl("http://127.0.0.1:3849");
                             if (!editingDevice && !peerDevice.trim()) setPeerDevice("wsl");
                             setFormError(null);
                           }}
-                          className="rounded border border-border/80 bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
                         >
                           WSL2 本机转发 (:3849)
-                        </button>
-                        <button
-                          type="button"
+                        </Button>
+                        <Button
+                          variant="surface"
+                          size="sm"
                           disabled={busy}
                           onClick={() => {
                             setPeerUrl("http://192.168.1.100:3849");
                             setFormError(null);
                           }}
-                          className="rounded border border-border/80 bg-card px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
                         >
                           局域网 / Tailscale
-                        </button>
+                        </Button>
                       </div>
                     ) : (
                       <span className="text-[11px] text-muted-foreground">
@@ -2398,12 +2444,13 @@ autoComplete="off"
                     )}
                   </span>
                   <div className="flex items-center gap-2">
-                    <input
+                    <Input
+                      inputSize="lg"
+                      mono
                       type={showPeerToken ? "text" : "password"}
                       disabled={busy}
                       autoComplete="off"
-spellCheck={false}
-aria-label="远程节点访问令牌（Token）"
+                      aria-label="远程节点访问令牌（Token）"
                       value={peerToken}
                       onChange={(e) => {
                         setPeerToken(e.target.value);
@@ -2414,15 +2461,15 @@ aria-label="远程节点访问令牌（Token）"
                           ? "留空则保留原已保存令牌；如需更换请粘贴新令牌"
                           : "粘贴远程设备生成的访问令牌"
                       }
-                      className={`${inputClass} flex-1 font-mono`}
+                      className="flex-1"
                     />
-                    <button
-                      type="button"
+                    <Button
+                      variant="surface"
+                      size="lg"
                       onClick={() => setShowPeerToken((v) => !v)}
-                      className="tp-tool-btn tp-tool-btn-surface h-8 shrink-0 px-3 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                     >
                       {showPeerToken ? "隐藏" : "显示"}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               </div>
@@ -2439,20 +2486,17 @@ aria-label="远程节点访问令牌（Token）"
               {composerMode === "ssh" && !editingDevice ? (
                 <>
                   {provisionJob?.ok ? (
-                    <button
-                      type="button"
-                      onClick={resetComposer}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90"
-                    >
+                    <Button variant="primary" size="lg" onClick={resetComposer}>
                       <IconCheck size={13} />
                       <span>完成</span>
-                    </button>
+                    </Button>
                   ) : (
-                    <button
-                      type="button"
+                    <Button
+                      variant="primary"
+                      size="lg"
                       disabled={busy || isDeploying || !sshHost.trim()}
+                      title={!sshHost.trim() ? "请先填写 SSH 主机地址" : undefined}
                       onClick={() => void handleStartProvision()}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                     >
                       <IconPlus size={13} />
                       <span>
@@ -2462,35 +2506,43 @@ aria-label="远程节点访问令牌（Token）"
                             ? "重试自动部署"
                             : "开始连接并自动部署"}
                       </span>
-                    </button>
+                    </Button>
                   )}
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="lg"
                     disabled={isDeploying}
                     onClick={resetComposer}
-                    className="h-8 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
                   >
                     取消
-                  </button>
+                  </Button>
                 </>
               ) : (
                 <>
-                  <button
-                    type="button"
+                  <Button
+                    variant="primary"
+                    size="lg"
                     disabled={
                       busy ||
                       (composerMode === "pair" && !editingDevice && !pairParsed) ||
                       !peerDevice.trim() ||
                       !peerUrl.trim()
                     }
+                    title={
+                      composerMode === "pair" && !editingDevice && !pairParsed
+                        ? "请先粘贴有效配对码"
+                        : !peerDevice.trim() || !peerUrl.trim()
+                          ? "请填写设备名称与远程节点地址"
+                          : undefined
+                    }
                     onClick={() => void handleSavePeer(true)}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
                   >
                     <IconCheck size={13} />
                     <span>{editingDevice ? "保存并测试连接" : "添加并测试连接"}</span>
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="surface"
+                    size="lg"
                     disabled={
                       busy ||
                       (composerMode === "pair" && !editingDevice && !pairParsed) ||
@@ -2498,47 +2550,47 @@ aria-label="远程节点访问令牌（Token）"
                       !peerUrl.trim()
                     }
                     onClick={() => void handleSavePeer(false)}
-                    className="tp-tool-btn tp-tool-btn-surface h-8 px-3 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
                   >
                     仅保存
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={resetComposer}
-                    className="h-8 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
-                  >
+                  </Button>
+                  <Button variant="ghost" size="lg" disabled={busy} onClick={resetComposer}>
                     取消
-                  </button>
+                  </Button>
                 </>
               )}
             </div>
           </div>
-        ) : null}
+        </AnimatedCollapse>
+      </section>
 
-        {peers.length === 0 && !composerOpen ? (
-          <div className="mt-4 border-t border-border/60 py-6 text-center">
-            <div className="text-xs font-medium text-foreground">暂未添加远程设备</div>
-            <p className="mx-auto mt-1 max-w-md text-[11px] leading-relaxed text-muted-foreground">
-              直接填写 SSH 连接信息即可自动在远程 Linux 主机免 sudo 安装并启动服务；也支持通过配对码或手动地址连接已安装设备。
-            </p>
-            {!readOnly ? (
-              <div className="mt-3 flex flex-wrap justify-center gap-2">
-                <Button variant="primary" size="lg" onClick={() => openAddComposer("ssh")}>
-                  <IconPlus size={13} />
-                  <span>SSH 部署并连接</span>
-                </Button>
+      {peers.length === 0 && !composerOpen ? (
+        <EmptyState
+          size="page"
+          icon={<IconServer size={20} />}
+          title="暂未添加远程设备"
+          description="填写 SSH 信息即可免 sudo 自动安装并连接远程 Linux 主机，或通过配对码直连已安装设备。"
+          action={
+            !readOnly ? (
+              <Button variant="primary" size="lg" onClick={() => openAddComposer("ssh")}>
+                <IconPlus size={13} />
+                <span>SSH 部署并连接</span>
+              </Button>
+            ) : undefined
+          }
+          secondaryAction={
+            !readOnly ? (
+              <>
                 <Button variant="surface" size="lg" onClick={() => openAddComposer("pair")}>
                   粘贴配对码
                 </Button>
-                <Button variant="surface" size="lg" onClick={() => openAddComposer("manual")}>
+                <Button variant="ghost" size="lg" onClick={() => openAddComposer("manual")}>
                   手动填写
                 </Button>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </section>
+              </>
+            ) : undefined
+          }
+        />
+      ) : null}
 
       {/* Peer Cards List: each remote device is its own top-level `.tp-well` card for clear separation */}
       {peers.length > 0 ? (
@@ -2639,20 +2691,21 @@ aria-label="远程节点访问令牌（Token）"
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       {!readOnly && isPeerEnabled && isPeerUnreachable ? (
-                        <button
-                          type="button"
+                        <Button
+                          variant="primary"
+                          size="md"
                           disabled={busy || isRetrying}
                           onClick={() => void handleRetryPeer(p.device)}
-                          data-variant="primary"
-                          className="tp-tool-btn inline-flex h-7 items-center gap-1 px-2.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                          className="text-[11px]"
                         >
                           <IconRefresh size={11} className={isRetrying ? "icon-spin" : ""} />
                           <span>{isRetrying ? "正在重试…" : "重试连接"}</span>
-                        </button>
+                        </Button>
                       ) : null}
                       {!readOnly && isPeerEnabled && (p.updateAvailable || isThisUpgrading || isThisQueued) ? (
-                        <button
-                          type="button"
+                        <Button
+                          variant="amber"
+                          size="md"
                           disabled={
                             busy ||
                             isDeploying ||
@@ -2660,8 +2713,7 @@ aria-label="远程节点访问令牌（Token）"
                             isThisQueued
                           }
                           onClick={() => handleUpgradePeer(p)}
-                          data-variant="amber"
-                          className="tp-tool-btn inline-flex h-7 items-center gap-1 px-2.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                          className="text-[11px]"
                         >
                           {isThisUpgrading && inlineUpgradeJob?.running ? (
                             <IconRefresh size={11} className="icon-spin" />
@@ -2677,73 +2729,87 @@ aria-label="远程节点访问令牌（Token）"
                                   ? `更新至 v${localVersion}`
                                   : "更新远端"}
                           </span>
-                        </button>
+                        </Button>
                       ) : null}
                       {isPeerEnabled && !isPeerUnreachable ? (
-                        <button
-                          type="button"
+                        <Button
+                          variant="surface"
+                          size="md"
                           disabled={busy || probe?.state === "testing"}
                           onClick={() => void handleProbePeer(p.device)}
-                          className="tp-tool-btn tp-tool-btn-surface inline-flex h-7 items-center gap-1 px-2.5 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                          className="text-[11px]"
                         >
-                          <IconRefresh size={11} />
+                          <IconRefresh size={11} className={probe?.state === "testing" ? "icon-spin" : ""} />
                           <span>测试连接</span>
-                        </button>
+                        </Button>
                       ) : null}
                       {!readOnly ? (
                         <>
                           {isPeerEnabled && !p.updateAvailable && !isThisUpgrading && !isThisQueued ? (
-                            <button
-                              type="button"
+                            <Button
+                              variant="ghost"
+                              size="md"
                               disabled={busy || isDeploying}
                               onClick={() => handleUpgradePeer(p)}
                               title="推送本机版本并重启远端服务"
-                              className="tp-tool-btn inline-flex h-7 items-center gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                              className="px-2 text-[11px] text-muted-foreground hover:text-foreground"
                             >
                               <IconDownload size={11} />
                               <span>更新</span>
-                            </button>
+                            </Button>
                           ) : null}
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="md"
                             disabled={busy}
                             onClick={() => openEditComposer(p)}
-                            className="tp-tool-btn inline-flex h-7 items-center gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                            className="px-2 text-[11px] text-muted-foreground hover:text-foreground"
                           >
                             <IconEdit size={11} />
                             <span>编辑</span>
-                          </button>
+                          </Button>
                           {isConfirmingRemove ? (
                             <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
+                              <Button
+                                variant="danger"
+                                size="md"
                                 disabled={busy}
                                 onClick={() => void handleRemovePeer(p.device)}
-                                className="h-7 rounded-md bg-destructive px-2.5 text-[11px] font-medium text-destructive-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                className="text-[11px]"
                               >
                                 确认移除
-                              </button>
-                              <button
-                                type="button"
+                              </Button>
+                              <Button
+                                variant="surface"
+                                size="md"
                                 disabled={busy}
                                 onClick={() => setConfirmRemoveDevice(null)}
-                                className="tp-tool-btn tp-tool-btn-surface h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                className="px-2 text-[11px]"
                               >
                                 取消
-                              </button>
+                              </Button>
                             </div>
                           ) : (
-                            <button
-                              type="button"
+                            <Button
+                              variant="ghost"
+                              size="md"
                               disabled={busy}
                               aria-label={`移除 ${p.device}`}
+                              title={`移除 ${p.device}`}
                               onClick={() => setConfirmRemoveDevice(p.device)}
-                              className="tp-tool-btn inline-flex h-7 items-center gap-1 px-2 text-[11px] text-destructive hover:bg-destructive/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
+                              className="px-2 text-[11px] text-destructive hover:bg-destructive/12"
                             >
                               <IconTrash size={11} />
-                            </button>
+                            </Button>
                           )}
-                          <div className="ml-1 flex items-center pl-2 border-l border-border/50">
+                          <div
+                            className="ml-1 flex items-center border-l border-border/50 pl-2"
+                            title={
+                              isDeploying || (isThisUpgrading && Boolean(inlineUpgradeJob?.running))
+                                ? "正在更新或部署，完成后可切换"
+                                : undefined
+                            }
+                          >
                             <Switch
                               aria-label={`${p.device} 连接与同步`}
                               disabled={
@@ -2769,7 +2835,10 @@ aria-label="远程节点访问令牌（Token）"
                       className="num min-w-0 font-mono text-[11px]"
                     />
                     {!readOnly ? (
-                      <div className="flex shrink-0 items-center gap-2">
+                      <div
+                        className="flex shrink-0 items-center gap-2"
+                        title={!isPeerEnabled && !visible ? "请先开启右侧连接开关" : undefined}
+                      >
                         <span className="text-[11px]">
                           {isPeerEnabled
                             ? "在各页面显示"
@@ -2847,18 +2916,20 @@ aria-label="远程节点访问令牌（Token）"
                             </button>
                           ) : null}
                           {!inlineUpgradeJob.running && inlineUpgradeJob.ok === false ? (
-                            <button
-                              type="button"
+                            <Button
+                              variant="surface"
+                              size="sm"
                               disabled={busy}
                               onClick={() => void handleUpgradePeer(p)}
-                              className="rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                              className="text-primary"
                             >
                               重试更新
-                            </button>
+                            </Button>
                           ) : null}
                           {!inlineUpgradeJob.running ? (
-                            <button
-                              type="button"
+                            <Button
+                              variant="ghost"
+                              size="sm"
                               aria-label="关闭更新提示"
                               onClick={() => {
                                 persistedUpgradeBatch.dismissedUpdatedAt =
@@ -2866,24 +2937,24 @@ aria-label="远程节点访问令牌（Token）"
                                 persistedUpgradeBatch.activeJob = null;
                                 setInlineUpgradeJob(null);
                               }}
-                              className="text-muted-foreground hover:text-foreground"
+                              className="h-6 w-6 justify-center px-0 text-muted-foreground hover:text-foreground"
                             >
                               <IconClose size={12} />
-                            </button>
+                            </Button>
                           ) : null}
                         </div>
                       </div>
 
                       {/* Slim progress bar */}
                       <div
-                      role="progressbar"
-                      aria-label={`${p.device} 远程服务更新进度`}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={upgradeSummary.percent}
-                      aria-valuetext={`${upgradeSummary.percent}% · ${upgradeSummary.phaseLabel}`}
-                      className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--well-sub)]"
-                    >
+                        role="progressbar"
+                        aria-label={`${p.device} 远程服务更新进度`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={upgradeSummary.percent}
+                        aria-valuetext={`${upgradeSummary.percent}% · ${upgradeSummary.phaseLabel}`}
+                        className="tp-well-sub mt-2 h-1.5 w-full overflow-hidden rounded-full"
+                      >
                         <div
                           className={`h-full w-full origin-left rounded-full transition-transform duration-300 ${
                             inlineUpgradeJob.ok === false
@@ -2898,11 +2969,11 @@ aria-label="远程节点访问令牌（Token）"
                         />
                       </div>
 
-                      {showUpgradeLogs && inlineUpgradeJob.logs.length > 0 ? (
+                      <AnimatedCollapse open={showUpgradeLogs && inlineUpgradeJob.logs.length > 0}>
                         <pre className="mt-2 max-h-36 overflow-auto font-mono text-[10px] leading-relaxed text-muted-foreground">
                           {inlineUpgradeJob.logs.join("\n")}
                         </pre>
-                      ) : null}
+                      </AnimatedCollapse>
                     </div>
                   ) : null}
                 </article>
@@ -2972,48 +3043,52 @@ aria-label="远程节点访问令牌（Token）"
           </div>
         ) : null}
 
-        {shareEnabled || status?.running ? (
+        <AnimatedCollapse open={shareEnabled || Boolean(status?.running)}>
           <div className="mt-4 space-y-4 border-t border-border/50 pt-4">
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-x-6">
               <span className="text-[13px] font-medium text-foreground">监听范围</span>
-              <SegmentedTabs<ListenMode>
-                ariaLabel="监听范围"
-                value={listenMode}
-                onChange={(next) => {
-                  if (readOnly || busy) return;
-                  setListenMode(next);
-                  if (next === "loopback") setBindHost("127.0.0.1");
-                  else if (next === "lan") setBindHost("0.0.0.0");
-                }}
-                options={[
-                  { value: "loopback", label: "本机 / WSL" },
-                  { value: "lan", label: "局域网 / Tailscale" },
-                  { value: "custom", label: "自定义 IP" },
-                ]}
-              />
+              <div className={readOnly || busy ? "pointer-events-none opacity-50" : undefined}>
+                <SegmentedTabs<ListenMode>
+                  ariaLabel="监听范围"
+                  value={listenMode}
+                  onChange={(next) => {
+                    if (readOnly || busy) return;
+                    setListenMode(next);
+                    if (next === "loopback") setBindHost("127.0.0.1");
+                    else if (next === "lan") setBindHost("0.0.0.0");
+                  }}
+                  options={[
+                    { value: "loopback", label: "本机 / WSL" },
+                    { value: "lan", label: "局域网 / Tailscale" },
+                    { value: "custom", label: "自定义 IP" },
+                  ]}
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-[128px_minmax(0,1fr)]">
               {listenMode === "custom" ? (
                 <label className="flex flex-col gap-1 sm:col-span-2">
                   <span className="text-[11.5px] font-medium text-muted-foreground">监听地址</span>
-                  <input
+                  <Input
+                    inputSize="lg"
+                    mono
                     type="text"
-                    spellCheck={false}
                     autoComplete="off"
                     disabled={readOnly || busy}
                     value={bindHost}
                     onChange={(e) => setBindHost(e.target.value)}
                     placeholder="127.0.0.1"
-                    className={`${inputClass} max-w-[260px] font-mono`}
+                    className="max-w-[260px]"
                   />
                 </label>
               ) : null}
               <label className="flex flex-col gap-1">
                 <span className="text-[11.5px] font-medium text-muted-foreground">监听端口</span>
-                <input
+                <Input
+                  inputSize="lg"
+                  mono
                   type="number"
-                  spellCheck={false}
                   autoComplete="off"
                   min={0}
                   max={65535}
@@ -3021,31 +3096,33 @@ aria-label="远程节点访问令牌（Token）"
                   id="remote-listen-port"
                   value={portInput}
                   onChange={(e) => setPortInput(e.target.value)}
-                  className={`${inputClass} num w-full font-mono`}
+                  className="w-full"
                 />
               </label>
               <label className="flex flex-col gap-1">
                 <span className="text-[11.5px] font-medium text-muted-foreground">
                   外部访问地址（可选，写入配对码）
                 </span>
-                <input
+                <Input
+                  inputSize="lg"
+                  mono
                   type="text"
-                  spellCheck={false}
                   autoComplete="off"
                   disabled={readOnly || busy}
                   value={advertiseUrl}
                   onChange={(e) => setAdvertiseUrl(e.target.value)}
                   placeholder="http://100.x.y.z:3849"
-                  className={`${inputClass} font-mono`}
+                  className="w-full"
                 />
               </label>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <Button
-                variant="surface"
+                variant="primary"
                 size="lg"
                 disabled={readOnly || busy}
+                title={readOnly ? "只读模式下不可修改" : undefined}
                 onClick={() => void handleSaveNode(true)}
               >
                 保存并启动
@@ -3054,6 +3131,7 @@ aria-label="远程节点访问令牌（Token）"
                 variant="surface"
                 size="lg"
                 disabled={readOnly || busy}
+                title={readOnly ? "只读模式下不可轮换令牌" : undefined}
                 onClick={() => void handleRotateToken()}
               >
                 {status?.hasToken ? "轮换配对令牌" : "生成配对令牌"}
@@ -3079,8 +3157,10 @@ aria-label="远程节点访问令牌（Token）"
                       try {
                         await navigator.clipboard.writeText(revealedToken);
                         setTokenCopied("token");
+                        toast.success("已复制访问令牌");
                         window.setTimeout(() => setTokenCopied(null), 1800);
                       } catch {
+                        toast.error("复制令牌失败，请手动选中复制");
                         setNotice({ kind: "error", text: "复制令牌失败，请手动选中复制" });
                       }
                     }}
@@ -3088,13 +3168,14 @@ aria-label="远程节点访问令牌（Token）"
                     {tokenCopied === "token" ? "已复制" : "仅复制令牌"}
                   </Button>
                 </div>
-                <button
-                  type="button"
-                  className="rounded text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="px-0 text-primary"
                   onClick={() => setRevealedToken(null)}
                 >
                   隐藏并清除
-                </button>
+                </Button>
               </div>
             ) : status?.hasToken ? (
               <p className="text-[11.5px] text-muted-foreground">
@@ -3102,7 +3183,7 @@ aria-label="远程节点访问令牌（Token）"
               </p>
             ) : null}
           </div>
-        ) : null}
+        </AnimatedCollapse>
       </section>
     </div>
   );

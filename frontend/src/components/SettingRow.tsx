@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 interface SettingRowProps {
   title: ReactNode;
   description?: ReactNode;
+  disabledReason?: ReactNode;
   htmlFor?: string;
   control: ReactNode;
   className?: string;
@@ -16,6 +17,7 @@ interface SettingRowProps {
 export function SettingRow({
   title,
   description,
+  disabledReason,
   htmlFor,
   control,
   className = "",
@@ -34,6 +36,9 @@ export function SettingRow({
         )}
         {description ? (
           <p className="text-[12px] leading-[18px] text-muted-foreground">{description}</p>
+        ) : null}
+        {disabledReason ? (
+          <p className="text-[11px] leading-[16px] text-muted-foreground/85">{disabledReason}</p>
         ) : null}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-self-end">{control}</div>

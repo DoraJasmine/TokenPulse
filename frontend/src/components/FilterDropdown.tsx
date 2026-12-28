@@ -26,6 +26,7 @@ interface FilterDropdownProps {
   searchable?: boolean;
   searchPlaceholder?: string;
   triggerClassName?: string;
+  triggerButtonClassName?: string;
   triggerIcon?: ReactNode;
 }
 
@@ -65,7 +66,7 @@ function SearchBox({ query, onChange, placeholder = "搜索…" }: {
         value={query}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
-        className="h-7 w-full min-w-0 rounded-[var(--control-inner-radius)] bg-muted pl-6 pr-2 text-xs text-foreground outline-none focus:ring-1 focus:ring-ring"
+        className="h-7 w-full min-w-0 rounded-[var(--control-inner-radius)] bg-muted pl-6 pr-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
       />
     </div>
   );
@@ -75,11 +76,11 @@ function CheckMark({ checked }: { checked: boolean }) {
   return (
     <span
       aria-hidden
-      className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[var(--control-checkbox-radius)] border ${
+      className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[var(--control-checkbox-radius)] border transition-[border-color,background-color] duration-150 ${
         checked ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/60 bg-input"
       }`}
     >
-      {checked ? <IconCheck size={12} strokeWidth={2.2} /> : null}
+      {checked ? <IconCheck size={12} strokeWidth={2.2} className="tp-check-pop" /> : null}
     </span>
   );
 }
@@ -93,7 +94,8 @@ export function FilterDropdown({
   ariaLabel,
   searchable = false,
   searchPlaceholder = "搜索…",
-  triggerClassName = "min-w-[104px] max-w-[168px] flex-1",
+  triggerClassName = "max-w-[152px] shrink-0",
+  triggerButtonClassName = "",
   triggerIcon,
 }: FilterDropdownProps) {
   const listId = useId();
@@ -125,12 +127,14 @@ export function FilterDropdown({
         open={open}
         active={!allSelected}
         onClick={() => setOpen((prev) => !prev)}
-        className="w-full"
+        className={`w-full ${triggerButtonClassName}`}
         suffix={
           !allSelected ? (
-            <span className="num ml-auto rounded bg-primary/10 px-1 text-[11px]">{count}</span>
+            <span className="num rounded-full bg-primary/14 px-1.5 text-[10.5px] font-semibold text-accent-foreground">
+              {count}
+            </span>
           ) : allRightText ? (
-            <span className="num ml-auto text-[11px] text-muted-foreground">{allRightText}</span>
+            <span className="num text-[11px] text-muted-foreground">{allRightText}</span>
           ) : null
         }
       >
@@ -226,7 +230,7 @@ export function SingleSelect({
   onChange,
   options,
   placeholder,
-  className = "min-w-[100px]",
+  className = "",
   align = "left",
   disabled = false,
   searchable = false,
@@ -316,7 +320,7 @@ export function SingleSelect({
                               {opt.meta}
                             </span>
                           ) : null}
-                          {selected ? <IconCheck size={14} className="shrink-0 text-primary" /> : null}
+                          {selected ? <IconCheck size={14} className="tp-check-pop shrink-0 text-primary" /> : null}
                         </span>
                       </button>
                     );

@@ -393,7 +393,7 @@ export function GlobalTooltip() {
         opacity: pos.ready ? 1 : 0,
         transformOrigin: `${pos.originX}px ${pos.side === "top" ? "100%" : "0%"}`,
       }}
-      className={`pointer-events-none z-[120] max-w-[320px] break-words whitespace-pre-line rounded-lg border border-border/90 bg-popover px-2.5 py-1.5 text-[11px] leading-snug text-popover-foreground shadow-panel ${
+      className={`tp-tooltip pointer-events-none z-[120] max-w-[320px] break-words whitespace-pre-line rounded-[var(--control-radius)] border border-border/90 bg-popover px-2.5 py-1.5 text-[11px] leading-snug text-popover-foreground shadow-panel ${
         pos.ready && !state.instant ? "tp-tooltip-enter" : ""
       }`}
     >

@@ -40,8 +40,8 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   const numCls = props.type === "number" ? "num" : "";
   const monoCls = mono ? "font-mono" : "";
   const toneCls = invalid
-    ? "border-destructive focus:border-destructive focus:ring-1 focus:ring-destructive/30"
-    : "border-border/85 focus:border-primary focus:ring-1 focus:ring-primary/30";
+    ? "border-destructive focus-visible:border-destructive focus-visible:ring-1 focus-visible:ring-destructive/30"
+    : "border-border/85 hover:border-border focus-visible:border-primary focus-visible:ring-1 focus-visible:ring-primary/30";
 
   const control = (
     <input
@@ -49,7 +49,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
       aria-invalid={invalid || undefined}
       {...props}
       spellCheck={mono ? false : spellCheck}
-      className={`min-w-0 rounded-[var(--control-radius)] border bg-input text-foreground outline-none transition-[color,background-color,border-color,box-shadow] placeholder:text-muted-foreground/70 disabled:cursor-not-allowed disabled:opacity-50 ${SIZE_CLASSES[inputSize]} ${pad} ${numCls} ${monoCls} ${toneCls} ${leadingIcon ? "w-full" : ""} ${className}`}
+      className={`tp-input min-w-0 rounded-[var(--control-radius)] border bg-input text-foreground outline-none placeholder:text-muted-foreground/70 disabled:cursor-not-allowed disabled:opacity-50 ${SIZE_CLASSES[inputSize]} ${pad} ${numCls} ${monoCls} ${toneCls} ${leadingIcon ? "w-full" : ""} ${className}`}
     />
   );
 

@@ -16,7 +16,8 @@ import {
 } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
 import { ModelMark } from "./ModelMark";
-import { IconClose } from "./Icons";
+import { IconClose, IconCopy } from "./Icons";
+import { toast } from "./Toast";
 
 const STANDARD_RECORD_KEYS = new Set([
   "tool",
@@ -124,7 +125,7 @@ export function RequestDetailModal({
             type="button"
             onClick={onClose}
             aria-label="关闭弹窗"
-            className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             <IconClose size={16} />
           </button>
@@ -294,14 +295,46 @@ export function RequestDetailModal({
           {record.session ? (
             <>
               <dt className="text-muted-foreground">会话 ID</dt>
-              <dd className="break-all font-mono text-[11px] text-foreground">{record.session}</dd>
+              <dd className="flex min-w-0 items-start justify-between gap-2 font-mono text-[11px] text-foreground">
+                <span className="break-all">{record.session}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard
+                      ?.writeText(record.session!)
+                      .then(() => toast.success("已复制会话 ID", { id: "copy-req-meta", durationMs: 1800 }))
+                      .catch(() => {});
+                  }}
+                  aria-label="复制会话 ID"
+                  title="复制会话 ID"
+                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                >
+                  <IconCopy size={11} />
+                </button>
+              </dd>
             </>
           ) : null}
 
           {record.nativeId ? (
             <>
               <dt className="text-muted-foreground">原生记录 ID</dt>
-              <dd className="break-all font-mono text-[11px] text-foreground">{record.nativeId}</dd>
+              <dd className="flex min-w-0 items-start justify-between gap-2 font-mono text-[11px] text-foreground">
+                <span className="break-all">{record.nativeId}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard
+                      ?.writeText(record.nativeId!)
+                      .then(() => toast.success("已复制原生记录 ID", { id: "copy-req-meta", durationMs: 1800 }))
+                      .catch(() => {});
+                  }}
+                  aria-label="复制原生记录 ID"
+                  title="复制原生记录 ID"
+                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                >
+                  <IconCopy size={11} />
+                </button>
+              </dd>
             </>
           ) : null}
 

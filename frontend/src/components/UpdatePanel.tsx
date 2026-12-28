@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState, type MouseEvent } from "react";
 import {
   fetchUpdateStatus,
   fetchVersionCheck,
@@ -13,12 +13,23 @@ import {
   type UpdateJobState,
   type VersionCheckInfo,
 } from "../lib/updater";
-import { getDesktopVersion } from "../lib/desktop";
+import { desktopOpenExternal, getDesktopVersion, isDesktopRuntime } from "../lib/desktop";
+import { AnimatedCollapse } from "./AnimatedCollapse";
 import { Switch } from "./Switch";
 import { Button } from "./Button";
 import { Modal } from "./Modal";
 import { SafeMarkdown } from "./SafeMarkdown";
+import { toast } from "./Toast";
 import { IconCheck, IconClose, IconDownload, IconRefresh } from "./Icons";
+
+function openExternalLink(url: string) {
+  return (event: MouseEvent<HTMLAnchorElement>) => {
+    if (isDesktopRuntime()) {
+      event.preventDefault();
+      void desktopOpenExternal(url);
+    }
+  };
+}
 
 function useUpdateController(initialInfo?: VersionCheckInfo | null) {
   const [info, setInfo] = useState<VersionCheckInfo | null>(
@@ -146,9 +157,12 @@ function useUpdateController(initialInfo?: VersionCheckInfo | null) {
       ?.writeText(job.manualCommand)
       .then(() => {
         setCmdCopied(true);
+        toast.success("已复制手动安装命令");
         window.setTimeout(() => setCmdCopied(false), 1800);
       })
-      .catch(() => {});
+      .catch(() => {
+        toast.error("复制命令失败，请手动选中复制");
+      });
   }, [job?.manualCommand]);
 
   return {
@@ -314,91 +328,106 @@ export function UpdatePanel({
         />
       </div>
 
-      {info ? (
-        info.ok && info.latestVersion ? (
-          info.hasUpdate ? (
-            <div className="space-y-3 border-t border-border/60 pt-4 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="num rounded bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground">
-                    发现新版本 v{info.latestVersion}
-                  </span>
-                  {info.assetName ? (
-                    <span className="num font-mono text-[11px] text-muted-foreground">
-                      {info.assetName}
-                      {info.assetSize ? ` (${formatBytes(info.assetSize)})` : ""}
+      <AnimatedCollapse open={Boolean(info)}>
+        {info ? (
+          info.ok && info.latestVersion ? (
+            info.hasUpdate ? (
+              <div className="space-y-3 border-t border-border/60 pt-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="num rounded bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground">
+                      发现新版本 v{info.latestVersion}
                     </span>
-                  ) : null}
-                  <span className="rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-medium text-success">
-                    SHA-256 校验保护
-                  </span>
+                    {info.assetName ? (
+                      <span className="num font-mono text-[11px] text-muted-foreground">
+                        {info.assetName}
+                        {info.assetSize ? ` (${formatBytes(info.assetSize)})` : ""}
+                      </span>
+                    ) : null}
+                    <span className="rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-medium text-success">
+                      SHA-256 校验保护
+                    </span>
+                  </div>
+                  <a
+                    href={info.releaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={openExternalLink(info.releaseUrl)}
+                    className="rounded text-[11px] text-primary underline hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                  >
+                    查看 Release 详情 →
+                  </a>
                 </div>
+
+                {info.releaseNotes ? (
+                  <div className="num max-h-56 select-text overflow-auto overscroll-contain pr-1">
+                    <SafeMarkdown
+                      text={info.releaseNotes}
+                      className="space-y-1.5 text-[11.5px] leading-relaxed text-muted-foreground"
+                    />
+                  </div>
+                ) : null}
+
+                {readOnly && info.canAutoUpdate ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    只读模式下暂不支持软件内自动更新，可前往 GitHub Releases 手动下载安装。
+                  </p>
+                ) : !readOnly && info.canAutoUpdate ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="primary"
+                      size="lg"
+                      disabled={isUpdating}
+                      onClick={() => void runUpdate()}
+                    >
+                      <IconDownload size={13} />
+                      <span>
+                        {isUpdating
+                          ? "正在更新…"
+                          : info.installStrategy === "deb_manual"
+                            ? "下载并校验 .deb 更新包"
+                            : "立即下载并自动更新"}
+                      </span>
+                    </Button>
+                    <span className="text-[11px] text-muted-foreground">
+                      {info.installStrategy === "windows_nsis"
+                        ? "下载校验后自动静默升级并重启客户端（保留全部本地数据）"
+                        : info.installStrategy === "linux_self_replace"
+                          ? "下载校验后原子替换二进制并自动重启服务"
+                          : "下载校验后生成安装命令"}
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 border-t border-border/50 pt-3 text-xs">
+                <IconCheck size={14} className="text-success" />
+                <span className="font-medium text-success">当前已是最新版本</span>
                 <a
                   href={info.releaseUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[11px] text-primary underline hover:opacity-80"
+                  onClick={openExternalLink(info.releaseUrl)}
+                  className="ml-auto rounded text-[11px] text-muted-foreground underline hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                 >
-                  查看 Release 详情 →
+                  GitHub Releases
                 </a>
               </div>
-
-              {info.releaseNotes ? (
-                <div className="num max-h-56 select-text overflow-auto overscroll-contain pr-1">
-                  <SafeMarkdown
-                    text={info.releaseNotes}
-                    className="space-y-1.5 text-[11.5px] leading-relaxed text-muted-foreground"
-                  />
-                </div>
-              ) : null}
-
-              {!readOnly && info.canAutoUpdate ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isUpdating}
-                    onClick={() => void runUpdate()}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-45"
-                  >
-                    <IconDownload size={13} />
-                    <span>
-                      {isUpdating
-                        ? "正在更新…"
-                        : info.installStrategy === "deb_manual"
-                          ? "下载并校验 .deb 更新包"
-                          : "立即下载并自动更新"}
-                    </span>
-                  </button>
-                  <span className="text-[11px] text-muted-foreground">
-                    {info.installStrategy === "windows_nsis"
-                      ? "下载校验后自动静默升级并重启客户端（保留全部本地数据）"
-                      : info.installStrategy === "linux_self_replace"
-                        ? "下载校验后原子替换二进制并自动重启服务"
-                        : "下载校验后生成安装命令"}
-                  </span>
-                </div>
-              ) : null}
-            </div>
+            )
           ) : (
-            <div className="flex items-center gap-2 border-t border-border/50 pt-3 text-xs">
-              <IconCheck size={14} className="text-success" />
-              <span className="font-medium text-success">当前已是最新版本</span>
-              <a
-                href={info.releaseUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="ml-auto text-[11px] text-muted-foreground underline hover:text-foreground"
-              >
-                GitHub Releases
-              </a>
+            <div
+              role="alert"
+              className="num flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground"
+            >
+              <span>无法连接 GitHub Releases（{info.error || "网络离线"}）</span>
+              <Button variant="ghost" size="sm" disabled={checking} onClick={() => void checkNow()}>
+                <IconRefresh size={11} className={checking ? "icon-spin" : ""} />
+                <span>重试</span>
+              </Button>
             </div>
           )
-        ) : (
-          <div role="alert" className="num border-t border-border/60 pt-4 text-xs text-muted-foreground">
-            无法连接 GitHub Releases（{info.error || "离线"}）
-          </div>
-        )
-      ) : null}
+        ) : null}
+      </AnimatedCollapse>
 
       {startError ? (
         <div role="alert" className="num border-t border-border/60 pt-3 text-xs text-destructive">
@@ -457,15 +486,16 @@ export function UpdateModal({
               {info.assetSize ? ` (${formatBytes(info.assetSize)})` : ""}
             </p>
           </div>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             disabled={closeDisabled}
             aria-label="关闭更新弹窗"
             onClick={onClose}
-            className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
+            className="h-7 w-7 justify-center px-0 text-muted-foreground hover:text-foreground"
           >
             <IconClose size={15} />
-          </button>
+          </Button>
         </div>
 
         {info.releaseNotes ? (
@@ -497,26 +527,17 @@ export function UpdateModal({
             href={info.releaseUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-xs text-muted-foreground underline hover:text-foreground"
+            onClick={openExternalLink(info.releaseUrl)}
+            className="rounded text-xs text-muted-foreground underline hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             在 GitHub 查看完整更新说明
           </a>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={closeDisabled}
-              onClick={onClose}
-              className="tp-tool-btn tp-tool-btn-surface h-8 px-3 text-xs text-foreground disabled:opacity-40"
-            >
+            <Button variant="surface" size="lg" disabled={closeDisabled} onClick={onClose}>
               {stalled ? "关闭" : "稍后再说"}
-            </button>
+            </Button>
             {info.canAutoUpdate ? (
-              <button
-                type="button"
-                disabled={isUpdating}
-                onClick={() => void runUpdate()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
-              >
+              <Button variant="primary" size="lg" disabled={isUpdating} onClick={() => void runUpdate()}>
                 <IconDownload size={13} />
                 <span>
                   {isUpdating
@@ -525,13 +546,15 @@ export function UpdateModal({
                       ? "下载更新包"
                       : "立即下载并更新"}
                 </span>
-              </button>
+              </Button>
             ) : (
               <a
                 href={info.releaseUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+                onClick={openExternalLink(info.releaseUrl)}
+                className="tp-tool-btn inline-flex h-8 items-center gap-1.5 px-3 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                data-variant="primary"
               >
                 前往下载
               </a>

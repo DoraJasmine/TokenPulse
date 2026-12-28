@@ -1,11 +1,22 @@
-﻿import { useState } from "react";
-import { getDesktopVersion } from "../lib/desktop";
+﻿import { useState, type MouseEvent } from "react";
+import { desktopOpenExternal, getDesktopVersion, isDesktopRuntime } from "../lib/desktop";
 import { Button } from "./Button";
 import { BrandMark, IconCheck, IconCopy, IconExternalLink } from "./Icons";
+import { MiddleTruncate } from "./MiddleTruncate";
 import { SettingsSectionHeader } from "./settings/SettingsLayout";
+import { toast } from "./Toast";
 import { UpdatePanel } from "./UpdatePanel";
 
 const REPO_URL = "https://github.com/DoraJasmine/TokenPulse";
+
+function handleExternalClick(url: string) {
+  return (event: MouseEvent<HTMLAnchorElement>) => {
+    if (isDesktopRuntime()) {
+      event.preventDefault();
+      void desktopOpenExternal(url);
+    }
+  };
+}
 
 export function AboutPanel({
   dataDir,
@@ -27,8 +38,10 @@ export function AboutPanel({
     try {
       await navigator.clipboard.writeText(text);
       setCopyFeedback({ target, ok: true });
+      toast.success(target === "dir" ? "已复制本地数据目录路径" : "已复制版本诊断信息");
     } catch {
       setCopyFeedback({ target, ok: false });
+      toast.error("复制失败，请手动选中复制");
     }
     window.setTimeout(() => setCopyFeedback(null), 2500);
   };
@@ -42,44 +55,28 @@ export function AboutPanel({
     void copy("version", lines.join("\n"));
   };
 
+  const linkItems = [
+    { href: REPO_URL, label: "GitHub" },
+    { href: `${REPO_URL}/blob/main/CHANGELOG.md`, label: "更新日志" },
+    { href: `${REPO_URL}/blob/main/docs/README.md`, label: "文档" },
+    { href: `${REPO_URL}/issues`, label: "反馈" },
+  ] as const;
+
   const links = (
     <>
-      <a
-        href={REPO_URL}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-      >
-        <IconExternalLink size={11} />
-        <span>GitHub</span>
-      </a>
-      <a
-        href={`${REPO_URL}/blob/main/CHANGELOG.md`}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-      >
-        <IconExternalLink size={11} />
-        <span>更新日志</span>
-      </a>
-      <a
-        href={`${REPO_URL}/blob/main/docs/README.md`}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-      >
-        <IconExternalLink size={11} />
-        <span>文档</span>
-      </a>
-      <a
-        href={`${REPO_URL}/issues`}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-      >
-        <IconExternalLink size={11} />
-        <span>反馈</span>
-      </a>
+      {linkItems.map(({ href, label }) => (
+        <a
+          key={label}
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={handleExternalClick(href)}
+          className="tp-tool-btn tp-tool-btn-surface inline-flex h-6 items-center gap-1 px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        >
+          <IconExternalLink size={11} />
+          <span>{label}</span>
+        </a>
+      ))}
     </>
   );
 
@@ -170,12 +167,12 @@ export function AboutPanel({
           <div className="flex items-center justify-between gap-3 border-t border-border/45 pt-3">
             <div className="min-w-0">
               <div className="text-[11px] text-muted-foreground">本地数据目录</div>
-              <div
-                title={dataDir || "~/.tokenpulse"}
-                className="mt-0.5 truncate font-mono text-[11.5px] text-foreground select-text"
-              >
-                {dataDir || "~/.tokenpulse"}
-              </div>
+              <MiddleTruncate
+                as="p"
+                text={dataDir || "~/.tokenpulse"}
+                maxChars={46}
+                className="mt-0.5 font-mono text-[11.5px] text-foreground select-text"
+              />
             </div>
             {dataDir ? (
               <Button variant="surface" size="sm" onClick={() => void copy("dir", dataDir)}>

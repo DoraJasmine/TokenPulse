@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fmtInt } from "../../lib/format";
 import { computeQuestionHueIndex, filterTocPrompts } from "../../lib/readingPrefs";
 import { IconClose, IconPanelLeftClose, IconSearch } from "../Icons";
+import { Input } from "../Input";
 
 export interface TocPromptItem {
   key: number;
@@ -78,11 +79,8 @@ export function SessionTocSidebar({
 
       <div className="shrink-0 border-b border-border/50 px-2.5 py-2">
         <div className="relative flex items-center">
-          <IconSearch
-            size={12}
-            className="pointer-events-none absolute left-2.5 text-muted-foreground"
-          />
-          <input
+          <Input
+            inputSize="md"
             type="search"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
@@ -93,17 +91,21 @@ export function SessionTocSidebar({
               e.stopPropagation();
               setFilter("");
             }}
+            spellCheck={false}
+            autoComplete="off"
+            leadingIcon={<IconSearch size={12} />}
+            wrapperClassName="w-full"
             placeholder="筛选提问…"
             aria-label="筛选提问目录"
             title="多个词用空格分隔，全部命中才显示；仅匹配提问预览"
-            className="h-7 w-full rounded-[var(--control-radius)] border border-border/75 bg-background pl-7 pr-6 text-xs text-foreground transition-colors placeholder:text-muted-foreground/70 focus-visible:border-primary/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
+            className="pr-7"
           />
           {filter ? (
             <button
               type="button"
               aria-label="清除提问筛选"
               onClick={() => setFilter("")}
-              className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
               <IconClose size={11} />
             </button>

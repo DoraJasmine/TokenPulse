@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { AnimatedCollapse } from "../AnimatedCollapse";
 import { Button } from "../Button";
 import { IconChevronDown, IconClose } from "../Icons";
 import { SegmentedTabs } from "../SegmentedControl";
@@ -69,7 +70,7 @@ export function QuotaRecentChanges({
             {recordsOpen ? "收起完整记录" : "完整记录"}
             <IconChevronDown
               size={12}
-              className={`transition-transform duration-150 ${recordsOpen ? "rotate-180" : ""}`}
+              className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${recordsOpen ? "rotate-180" : ""}`}
             />
           </Button>
         ) : null}
@@ -127,121 +128,126 @@ export function QuotaChangeRecordsDisclosure({
   const displayedEvents = useMemo(() => [...changeEvents].reverse(), [changeEvents]);
   const displayedRaw = useMemo(() => [...samples].reverse(), [samples]);
 
-  if (!open || samples.length === 0) return null;
-
+  const isVisible = open && samples.length > 0;
   const total = logMode === "changes" ? displayedEvents.length : displayedRaw.length;
 
   return (
-    <section
-      id="quota-change-records"
-      className="mt-4 border-t border-border/50 pt-3"
-      aria-label="完整额度变化记录"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="flex items-baseline gap-1.5 text-[12px] font-semibold text-foreground">
-          完整记录
-          <span className="num text-[11px] font-normal text-muted-foreground">
-            {logMode === "changes" ? `${changeEvents.length} 条变化` : `${samples.length} 条原始采样`}
-          </span>
-        </h3>
-        <div className="flex items-center gap-2">
-          <SegmentedTabs
-            ariaLabel="记录类型"
-            value={logMode}
-            onChange={(v) => {
-              setLogMode(v);
-              setLimit(RECORD_PAGE);
-            }}
-            options={LOG_MODES}
-          />
-          <Button size="md" onClick={onClose} aria-label="收起完整记录" title="收起完整记录">
-            <IconClose size={12} />
-          </Button>
+    <AnimatedCollapse open={isVisible}>
+      <section
+        id="quota-change-records"
+        className="mt-4 border-t border-border/50 pt-3"
+        aria-label="完整额度变化记录"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-baseline gap-1.5 text-[12px] font-semibold text-foreground">
+            完整记录
+            <span className="num text-[11px] font-normal text-muted-foreground">
+              {logMode === "changes" ? `${changeEvents.length} 条变化` : `${samples.length} 条原始采样`}
+            </span>
+          </h3>
+          <div className="flex items-center gap-2">
+            <SegmentedTabs
+              ariaLabel="记录类型"
+              value={logMode}
+              onChange={(v) => {
+                setLogMode(v);
+                setLimit(RECORD_PAGE);
+              }}
+              options={LOG_MODES}
+            />
+            <Button size="md" onClick={onClose} aria-label="收起完整记录" title="收起完整记录">
+              <IconClose size={12} />
+            </Button>
+          </div>
         </div>
-      </div>
 
-      <div className="mt-2 overflow-x-auto">
-        {logMode === "changes" ? (
-          <table className="num w-full text-xs">
-            <thead className="border-b border-border/60 text-muted-foreground">
-              <tr>
-                <th scope="col" className={`${DETAIL_CELL} pl-0 font-medium`}>时间</th>
-                <th scope="col" className={`${DETAIL_CELL} font-medium`}>已用变化</th>
-                <th scope="col" className={`${DETAIL_CELL} font-medium`}>剩余比例</th>
-                <th scope="col" className={`${DETAIL_CELL} font-medium`}>变动幅度</th>
-                <th scope="col" className={`${DETAIL_CELL} font-medium`}>来源</th>
-                <th scope="col" className={`${DETAIL_CELL} pr-0 font-medium`}>重置时间</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border/45">
-              {displayedEvents.slice(0, limit).map((row, idx) => (
-                <tr key={`${row.sampledAt}:${idx}`} className="hover:bg-foreground/[0.03]">
-                  <td className={`${DETAIL_CELL} pl-0`}>
-                    <time dateTime={row.sampledAt}>{dateLabel(row.sampledAt)}</time>
-                  </td>
-                  <td className={DETAIL_CELL}>
-                    {row.prevUsed != null ? (
-                      <>
-                        <span className="text-muted-foreground">{quotaPercent(row.prevUsed)}</span>
-                        <span className="mx-1 text-muted-foreground">→</span>
+        <div className="mt-2 overflow-x-auto">
+          {logMode === "changes" ? (
+            <table className="num w-full text-xs">
+              <thead className="border-b border-border/60 text-muted-foreground">
+                <tr>
+                  <th scope="col" className={`${DETAIL_CELL} pl-0 font-medium`}>时间</th>
+                  <th scope="col" className={`${DETAIL_CELL} text-right font-medium`}>已用变化</th>
+                  <th scope="col" className={`${DETAIL_CELL} text-right font-medium`}>剩余比例</th>
+                  <th scope="col" className={`${DETAIL_CELL} font-medium`}>变动幅度</th>
+                  <th scope="col" className={`${DETAIL_CELL} font-medium`}>来源</th>
+                  <th scope="col" className={`${DETAIL_CELL} pr-0 font-medium`}>重置时间</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/45">
+                {displayedEvents.slice(0, limit).map((row, idx) => (
+                  <tr key={`${row.sampledAt}:${idx}`} className="transition-colors hover:bg-foreground/[0.03]">
+                    <td className={`${DETAIL_CELL} pl-0`}>
+                      <time dateTime={row.sampledAt}>{dateLabel(row.sampledAt)}</time>
+                    </td>
+                    <td className={`${DETAIL_CELL} text-right`}>
+                      {row.prevUsed != null ? (
+                        <>
+                          <span className="text-muted-foreground">{quotaPercent(row.prevUsed)}</span>
+                          <span className="mx-1 text-muted-foreground">→</span>
+                          <strong className="text-foreground">{quotaPercent(row.usedPercent)}</strong>
+                        </>
+                      ) : (
                         <strong className="text-foreground">{quotaPercent(row.usedPercent)}</strong>
-                      </>
-                    ) : (
-                      <strong className="text-foreground">{quotaPercent(row.usedPercent)}</strong>
-                    )}
-                  </td>
-                  <td className={DETAIL_CELL}>{quotaPercent(100 - row.usedPercent)}</td>
-                  <td className={DETAIL_CELL}>
-                    <DeltaTag row={row} />
-                  </td>
-                  <td className={`${DETAIL_CELL} text-muted-foreground`}>{row.source}</td>
-                  <td className={`${DETAIL_CELL} pr-0 text-muted-foreground`}>
-                    {dateLabel(row.resetsAt)}
-                  </td>
+                      )}
+                    </td>
+                    <td className={`${DETAIL_CELL} text-right font-medium text-foreground`}>
+                      {quotaPercent(100 - row.usedPercent)}
+                    </td>
+                    <td className={DETAIL_CELL}>
+                      <DeltaTag row={row} />
+                    </td>
+                    <td className={`${DETAIL_CELL} text-muted-foreground`}>{row.source}</td>
+                    <td className={`${DETAIL_CELL} pr-0 text-muted-foreground`}>
+                      {dateLabel(row.resetsAt)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <table className="num w-full text-xs">
+              <thead className="border-b border-border/60 text-muted-foreground">
+                <tr>
+                  <th scope="col" className={`${DETAIL_CELL} pl-0 font-medium`}>采样时间</th>
+                  <th scope="col" className={`${DETAIL_CELL} text-right font-medium`}>已用比例</th>
+                  <th scope="col" className={`${DETAIL_CELL} text-right font-medium`}>剩余比例</th>
+                  <th scope="col" className={`${DETAIL_CELL} font-medium`}>来源</th>
+                  <th scope="col" className={`${DETAIL_CELL} pr-0 font-medium`}>重置时间</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <table className="num w-full text-xs">
-            <thead className="border-b border-border/60 text-muted-foreground">
-              <tr>
-                <th scope="col" className={`${DETAIL_CELL} pl-0 font-medium`}>采样时间</th>
-                <th scope="col" className={`${DETAIL_CELL} font-medium`}>已用比例</th>
-                <th scope="col" className={`${DETAIL_CELL} font-medium`}>剩余比例</th>
-                <th scope="col" className={`${DETAIL_CELL} font-medium`}>来源</th>
-                <th scope="col" className={`${DETAIL_CELL} pr-0 font-medium`}>重置时间</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border/45">
-              {displayedRaw.slice(0, limit).map((row, idx) => (
-                <tr key={`${row.sampledAt}:${idx}`} className="hover:bg-foreground/[0.03]">
-                  <td className={`${DETAIL_CELL} pl-0`}>
-                    <time dateTime={row.sampledAt}>{dateLabel(row.sampledAt)}</time>
-                  </td>
-                  <td className={DETAIL_CELL}>{quotaPercent(row.usedPercent)}</td>
-                  <td className={DETAIL_CELL}>{quotaPercent(100 - row.usedPercent)}</td>
-                  <td className={`${DETAIL_CELL} text-muted-foreground`}>{row.source}</td>
-                  <td className={`${DETAIL_CELL} pr-0 text-muted-foreground`}>
-                    {dateLabel(row.resetsAt)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {total > limit ? (
-        <div className="mt-2 flex items-center gap-2">
-          <Button size="sm" onClick={() => setLimit((n) => n + RECORD_PAGE)}>
-            加载更多记录
-          </Button>
-          <span className="t-caption num">
-            已显示 {Math.min(limit, total)} / {total}
-          </span>
+              </thead>
+              <tbody className="divide-y divide-border/45">
+                {displayedRaw.slice(0, limit).map((row, idx) => (
+                  <tr key={`${row.sampledAt}:${idx}`} className="transition-colors hover:bg-foreground/[0.03]">
+                    <td className={`${DETAIL_CELL} pl-0`}>
+                      <time dateTime={row.sampledAt}>{dateLabel(row.sampledAt)}</time>
+                    </td>
+                    <td className={`${DETAIL_CELL} text-right`}>{quotaPercent(row.usedPercent)}</td>
+                    <td className={`${DETAIL_CELL} text-right font-medium text-foreground`}>
+                      {quotaPercent(100 - row.usedPercent)}
+                    </td>
+                    <td className={`${DETAIL_CELL} text-muted-foreground`}>{row.source}</td>
+                    <td className={`${DETAIL_CELL} pr-0 text-muted-foreground`}>
+                      {dateLabel(row.resetsAt)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
-      ) : null}
-    </section>
+
+        {total > limit ? (
+          <div className="mt-2 flex items-center gap-2">
+            <Button size="sm" onClick={() => setLimit((n) => n + RECORD_PAGE)}>
+              加载更多记录
+            </Button>
+            <span className="t-caption num">
+              已显示 {Math.min(limit, total)} / {total}
+            </span>
+          </div>
+        ) : null}
+      </section>
+    </AnimatedCollapse>
   );
 }

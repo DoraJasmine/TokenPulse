@@ -32,12 +32,14 @@ import {
   saveSidebarCollapsed,
   type LayoutPreference,
 } from "./lib/desktop";
+import { Button } from "./components/Button";
 import { ShellHeader } from "./components/ShellHeader";
 import { DesktopShell } from "./components/DesktopShell";
 import { FilterDropdown } from "./components/FilterDropdown";
 import { GlobalTooltip } from "./components/GlobalTooltip";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { hasOpenModal } from "./components/Modal";
+import { toast, ToastViewport } from "./components/Toast";
 import { DelayedFallback } from "./hooks/useDelayedFlag";
 import {
   checkUpdatesOnStartup,
@@ -320,10 +322,14 @@ export function App() {
     if (refreshing || meta?.readOnly) return;
     const seq = ++refreshSeq.current;
     setRefreshing(true);
+    toast(t("rescanning"), { id: "manual-rescan", durationMs: 2000 });
     triggerUsageRefresh().catch(() => {
-      if (seq === refreshSeq.current) setRefreshing(false);
+      if (seq === refreshSeq.current) {
+        setRefreshing(false);
+        toast.error(t("status_error"), { id: "manual-rescan" });
+      }
     });
-  }, [refreshing, meta?.readOnly]);
+  }, [refreshing, meta?.readOnly, t]);
 
   const navigateRoute = useCallback((next: AppRoute) => {
     setNavState((prev) => {
@@ -602,12 +608,13 @@ export function App() {
       ?.writeText(fullUrl)
       .then(() => {
         setLinkCopied(true);
+        toast.success(t("link_copied"), { id: "copy-filter-link", durationMs: 2200 });
         window.setTimeout(() => setLinkCopied(false), 1800);
       })
       .catch(() => {
         /* ignore */
       });
-  }, [route, queryScope, usageExtras]);
+  }, [route, queryScope, usageExtras, t]);
 
   const fxRate = meta?.fxRate && meta.fxRate > 0 ? meta.fxRate : 6.67;
   const isFullHeightSession = route.tab === "sessions" && Boolean(route.sessionDetail);
@@ -793,6 +800,7 @@ export function App() {
         </DesktopShell>
         {commandPalette}
         {updateModal}
+        <ToastViewport />
         <GlobalTooltip />
       </>
     );
@@ -847,23 +855,23 @@ export function App() {
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="md"
                 onClick={() => setUpdateModalOpen(true)}
-                className="h-7 rounded-md bg-primary px-2.5 text-[11px] font-medium text-primary-foreground hover:opacity-90"
               >
                 立即更新
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="ghost"
+                size="md"
                 onClick={() => {
                   dismissUpdateVersion(availableUpdateVersion);
                   setBannerDismissed(true);
                 }}
-                className="h-7 rounded-md px-2 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
               >
                 忽略此版本
-              </button>
+              </Button>
             </div>
           </div>
         ) : null}
@@ -872,6 +880,7 @@ export function App() {
 
       {commandPalette}
       {updateModal}
+      <ToastViewport />
       <GlobalTooltip />
     </div>
   );

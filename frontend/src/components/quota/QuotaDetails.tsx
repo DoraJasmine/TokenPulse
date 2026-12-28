@@ -2,10 +2,12 @@
 import { Button } from "../Button";
 import { SingleSelect } from "../FilterDropdown";
 import { HoverCard } from "../HoverCard";
-import { IconClose } from "../Icons";
+import { IconCheck, IconClose, IconCopy } from "../Icons";
+import { MiddleTruncate } from "../MiddleTruncate";
 import { PlanTierBadge } from "../PlanTierBadge";
 import { ProviderMark } from "../ProviderMark";
 import { SegmentedTabs } from "../SegmentedControl";
+import { toast } from "../Toast";
 import {
   fetchQuotaSamples,
   isHistoricalProvider,
@@ -66,6 +68,7 @@ export function QuotaDetails({
   const [range, setRange] = useState<(typeof TREND_RANGES)[number]["value"]>("24");
   const [metric, setMetric] = useState<(typeof METRIC_MODES)[number]["value"]>("remaining");
   const [recordsOpen, setRecordsOpen] = useState(false);
+  const [copiedKey, setCopiedKey] = useState(false);
   const hours: QuotaHours = range === "6" ? 6 : range === "24" ? 24 : range === "168" ? 168 : 720;
 
   const deviceId = provider.device || "local";
@@ -110,18 +113,24 @@ export function QuotaDetails({
     [rawSamples, changeEvents, selected?.value],
   );
 
-  const shortKey =
-    provider.accountKey.length > 18
-      ? `${provider.accountKey.slice(0, 8)}…${provider.accountKey.slice(-6)}`
-      : provider.accountKey;
+  const handleCopyAccountKey = () => {
+    navigator.clipboard
+      ?.writeText(provider.accountKey)
+      .then(() => {
+        setCopiedKey(true);
+        toast.success("已复制账号标识", { id: "quota-copy-account-key" });
+        window.setTimeout(() => setCopiedKey(false), 1600);
+      })
+      .catch(() => {});
+  };
 
   return (
     <section
       id="quota-account-details"
       className={
         embedded
-          ? "tp-qdetail border-t border-border/50 px-5 py-4"
-          : "tp-well tp-qdetail p-4"
+          ? "tp-qdetail page-enter border-t border-border/50 px-5 py-4"
+          : "tp-well tp-qdetail page-enter p-4"
       }
       aria-label={`${provider.label}额度变化趋势`}
     >
@@ -144,12 +153,19 @@ export function QuotaDetails({
             className="inline-flex min-w-0"
             widthClassName="w-[300px] max-w-[90vw]"
             trigger={
-              <span
-                tabIndex={0}
-                className="cursor-default truncate rounded px-1 font-mono text-[10.5px] text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
+              <button
+                type="button"
+                onClick={handleCopyAccountKey}
+                aria-label={copiedKey ? "已复制账号标识" : `复制账号标识 ${provider.accountKey}`}
+                className="inline-flex max-w-[180px] items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
               >
-                {shortKey}
-              </span>
+                <MiddleTruncate text={provider.accountKey} maxChars={18} className="min-w-0" />
+                {copiedKey ? (
+                  <IconCheck size={10} className="shrink-0 text-success" />
+                ) : (
+                  <IconCopy size={10} className="shrink-0 opacity-65" />
+                )}
+              </button>
             }
             content={
               <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
@@ -157,6 +173,8 @@ export function QuotaDetails({
                 <dd className="break-all text-right font-mono text-foreground">{provider.accountKey}</dd>
                 <dt className="text-muted-foreground">当前设备</dt>
                 <dd className="text-right text-foreground">{provider.deviceLabel || deviceId}</dd>
+                <dt className="text-muted-foreground">操作</dt>
+                <dd className="text-right text-primary">{copiedKey ? "已复制到剪贴板" : "点击标识一键复制"}</dd>
               </dl>
             }
           />

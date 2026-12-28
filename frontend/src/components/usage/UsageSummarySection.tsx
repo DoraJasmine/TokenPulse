@@ -16,9 +16,13 @@ import { resolveHeatHighlight } from "../../lib/heatmapStats";
 import { resolveModelFamily } from "../../lib/modelIdentity";
 import { computeCardPaceMetrics, computeComparison } from "../../lib/visualStats";
 import { ActivityHeatmap } from "../ActivityHeatmap";
+import { AnimatedCollapse } from "../AnimatedCollapse";
+import { EmptyState } from "../EmptyState";
 import { HoverCard } from "../HoverCard";
 import { ModelMark } from "../ModelMark";
 import { ProviderMark } from "../ProviderMark";
+import { middleTruncateText } from "../truncateMiddle";
+import { AnimatedNumber } from "./AnimatedNumber";
 
 interface UsageSummarySectionProps {
   data: UsageQueryResponse | null;
@@ -78,9 +82,9 @@ function SummaryStat({
             className="min-w-0 cursor-default rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             <dt className="t-caption">{label}</dt>
-            <dd className="t-metric num mt-0.5 truncate text-foreground">
-              {value}
-              {suffix}
+            <dd className="t-metric num mt-0.5 flex min-w-0 items-baseline gap-1 text-foreground">
+              <span className="shrink-0">{value}</span>
+              {suffix ? <span className="min-w-0 truncate">{suffix}</span> : null}
             </dd>
           </div>
         }
@@ -192,9 +196,11 @@ export function UsageSummarySection({
     range === "custom";
 
   const hiddenToolCount = Math.max(0, rankedTools.length - CONTRIB_ROWS_VISIBLE);
-  const visibleTools = showAllTools ? rankedTools : rankedTools.slice(0, CONTRIB_ROWS_VISIBLE);
+  const headTools = rankedTools.slice(0, CONTRIB_ROWS_VISIBLE);
+  const tailTools = rankedTools.slice(CONTRIB_ROWS_VISIBLE);
   const hiddenModelCount = Math.max(0, rankedModels.length - CONTRIB_ROWS_VISIBLE);
-  const visibleModels = showAllModels ? rankedModels : rankedModels.slice(0, CONTRIB_ROWS_VISIBLE);
+  const headModels = rankedModels.slice(0, CONTRIB_ROWS_VISIBLE);
+  const tailModels = rankedModels.slice(CONTRIB_ROWS_VISIBLE);
   const hasPace = Boolean(pace && pace.activeCount > 0);
   const hasContributions = rankedTools.length > 0 || rankedModels.length > 0;
 
@@ -217,12 +223,12 @@ export function UsageSummarySection({
                   <span className="skeleton inline-block h-8 w-40" />
                 ) : (
                   <>
-                    <span
-                      key={totalTokens}
-                      className={`num text-[32px] font-semibold leading-none tracking-[-0.03em] text-foreground${settle ? " tp-hero-settle" : ""}`}
-                    >
-                      {fmtTokensCompact(totalTokens)}
-                    </span>
+                    <AnimatedNumber
+                      value={totalTokens}
+                      formatted={fmtTokensCompact(totalTokens)}
+                      animate={animate || settle}
+                      className="num text-[32px] font-semibold leading-none tracking-[-0.03em] text-foreground"
+                    />
                     <span className="text-[12px] font-medium text-muted-foreground">Token</span>
                   </>
                 )}
@@ -268,10 +274,17 @@ export function UsageSummarySection({
             <dl className="tp-summary-stats">
               <SummaryStat
                 label="估算费用"
-                value={allUnpriced ? "未定价" : fmtMoney(costCny, currency, fxRate)}
+                value={
+                  <AnimatedNumber
+                    value={allUnpriced ? null : costCny}
+                    formatted={allUnpriced ? "未定价" : fmtMoney(costCny, currency, fxRate)}
+                    animate={animate}
+                    className="num"
+                  />
+                }
                 suffix={
                   !allUnpriced && unpricedRequests > 0 ? (
-                    <span className="t-micro ml-1 font-normal text-muted-foreground" title={unpricedNote(unpricedRequests)}>
+                    <span className="t-micro font-normal text-muted-foreground" title={unpricedNote(unpricedRequests)}>
                       含未定价
                     </span>
                   ) : null
@@ -306,10 +319,17 @@ export function UsageSummarySection({
               />
               <SummaryStat
                 label="请求"
-                value={fmtInt(requests)}
+                value={
+                  <AnimatedNumber
+                    value={requests}
+                    formatted={fmtInt(requests)}
+                    animate={animate}
+                    className="num"
+                  />
+                }
                 suffix={
                   totalSessions > 0 ? (
-                    <span className="t-micro ml-1 font-normal">
+                    <span className="t-micro font-normal">
                       {fmtInt(totalSessions)} {sessionLabel}
                     </span>
                   ) : null
@@ -331,10 +351,17 @@ export function UsageSummarySection({
               />
               <SummaryStat
                 label="缓存命中"
-                value={fmtPct(cacheRate)}
+                value={
+                  <AnimatedNumber
+                    value={cacheRate}
+                    formatted={fmtPct(cacheRate)}
+                    animate={animate}
+                    className="num"
+                  />
+                }
                 suffix={
                   cacheSavedCny > 0 ? (
-                    <span className="t-micro ml-1 font-normal text-success">
+                    <span className="t-micro font-normal text-success">
                       省 {fmtMoney(cacheSavedCny, currency, fxRate)}
                     </span>
                   ) : null
@@ -363,8 +390,15 @@ export function UsageSummarySection({
               />
               <SummaryStat
                 label="单次均值"
-                value={pace?.tokensPerRequest != null ? fmtTokensCompact(pace.tokensPerRequest) : "—"}
-                suffix={<span className="t-micro ml-1 font-normal">/ 请求</span>}
+                value={
+                  <AnimatedNumber
+                    value={pace?.tokensPerRequest ?? null}
+                    formatted={pace?.tokensPerRequest != null ? fmtTokensCompact(pace.tokensPerRequest) : "—"}
+                    animate={animate}
+                    className="num"
+                  />
+                }
+                suffix={<span className="t-micro font-normal">/ 请求</span>}
                 detail={
                   <DetailList>
                     <dt className="text-muted-foreground">平均 Token / 请求</dt>
@@ -400,7 +434,7 @@ export function UsageSummarySection({
                     <span className="tp-contrib-tok">Token</span>
                   </div>
                   <ul className="flex flex-col" aria-label="各工具贡献，点击筛选单个工具">
-                    {visibleTools.map((row) => (
+                    {headTools.map((row) => (
                       <li key={row.tool}>
                         <ToolContribRow
                           animate={animate}
@@ -416,15 +450,36 @@ export function UsageSummarySection({
                       </li>
                     ))}
                   </ul>
-                  {hiddenToolCount > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllTools((v) => !v)}
-                      aria-expanded={showAllTools}
-                      className="num mt-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-accent-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-                    >
-                      {showAllTools ? "收起" : `显示其余 ${hiddenToolCount} 个工具`}
-                    </button>
+                  {tailTools.length > 0 ? (
+                    <>
+                      <AnimatedCollapse open={showAllTools}>
+                        <ul className="flex flex-col" aria-label="其余工具贡献">
+                          {tailTools.map((row) => (
+                            <li key={row.tool}>
+                              <ToolContribRow
+                                animate={animate}
+                                row={row}
+                                share={totalTokens > 0 ? row.totalTokens / totalTokens : 0}
+                                active={toolsSel.length === 1 && toolsSel[0] === row.tool}
+                                sessions={sessionByTool?.[row.tool] ?? 0}
+                                sessionLabel={sessionLabel}
+                                currency={currency}
+                                fxRate={fxRate}
+                                onToggle={onToggleTool}
+                              />
+                            </li>
+                          ))}
+                        </ul>
+                      </AnimatedCollapse>
+                      <button
+                        type="button"
+                        onClick={() => setShowAllTools((v) => !v)}
+                        aria-expanded={showAllTools}
+                        className="num mt-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-accent-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                      >
+                        {showAllTools ? "收起" : `显示其余 ${hiddenToolCount} 个工具`}
+                      </button>
+                    </>
                   ) : null}
                 </div>
 
@@ -440,7 +495,7 @@ export function UsageSummarySection({
                     <span className="tp-contrib-tok">Token</span>
                   </div>
                   <ul className="flex flex-col" aria-label="各模型贡献，点击筛选单个模型">
-                    {visibleModels.map((row) => (
+                    {headModels.map((row) => (
                       <li key={row.model}>
                         <ModelContribRow
                           animate={animate}
@@ -455,24 +510,42 @@ export function UsageSummarySection({
                       </li>
                     ))}
                   </ul>
-                  {hiddenModelCount > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllModels((v) => !v)}
-                      aria-expanded={showAllModels}
-                      className="num mt-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-accent-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-                    >
-                      {showAllModels ? "收起" : `显示其余 ${hiddenModelCount} 个模型`}
-                    </button>
+                  {tailModels.length > 0 ? (
+                    <>
+                      <AnimatedCollapse open={showAllModels}>
+                        <ul className="flex flex-col" aria-label="其余模型贡献">
+                          {tailModels.map((row) => (
+                            <li key={row.model}>
+                              <ModelContribRow
+                                animate={animate}
+                                row={row}
+                                share={totalTokens > 0 ? row.totalTokens / totalTokens : 0}
+                                active={modelsSel.length === 1 && modelsSel[0] === row.model}
+                                currency={currency}
+                                fxRate={fxRate}
+                                toolLabelMap={toolLabelMap}
+                                onToggle={onToggleModel}
+                              />
+                            </li>
+                          ))}
+                        </ul>
+                      </AnimatedCollapse>
+                      <button
+                        type="button"
+                        onClick={() => setShowAllModels((v) => !v)}
+                        aria-expanded={showAllModels}
+                        className="num mt-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-accent-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                      >
+                        {showAllModels ? "收起" : `显示其余 ${hiddenModelCount} 个模型`}
+                      </button>
+                    </>
                   ) : null}
                 </div>
               </div>
             </div>
           ) : !loading ? (
             <div className="tp-contrib-section">
-              <p className="py-3 text-center text-xs text-muted-foreground">
-                所选范围内暂无用量记录
-              </p>
+              <EmptyState size="row" title="所选范围内暂无工具或模型用量记录" className="px-0 py-2" />
             </div>
           ) : null}
         </div>
@@ -616,6 +689,7 @@ function ModelContribRow({
   onToggle: (modelId: string) => void;
 }) {
   const display = row.modelDisplay || row.model;
+  const compactDisplay = middleTruncateText(display, 28).display;
   const family = resolveModelFamily(row.model, row.modelDisplay);
   const cacheHit = computeCacheHitRate(row);
   const cost = isUnpriced(row)
@@ -670,7 +744,7 @@ function ModelContribRow({
         >
           <span className="tp-contrib-name">
             <ModelMark model={row.model} label={display} size={14} />
-            <span className="truncate text-[12.5px] font-medium text-foreground">{display}</span>
+            <span className="truncate text-[12.5px] font-medium text-foreground">{compactDisplay}</span>
           </span>
           <span className="tp-contrib-bar tp-well-sub" aria-hidden="true">
             <span

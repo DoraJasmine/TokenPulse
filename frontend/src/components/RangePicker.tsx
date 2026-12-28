@@ -522,7 +522,7 @@ function RangeForm({
                     return { y: dt.getFullYear(), m: dt.getMonth() };
                   })
                 }
-                className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-35"
+                className="rounded-[var(--control-inner-radius)] p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-35"
               >
                 <IconChevronLeft size={14} />
               </button>
@@ -537,7 +537,7 @@ function RangeForm({
                       const n = new Date(todayMs);
                       setCal({ y: n.getFullYear(), m: n.getMonth() });
                     }}
-                    className="rounded px-1.5 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10"
+                    className="rounded-[var(--control-inner-radius)] px-1.5 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   >
                     回到本月
                   </button>
@@ -553,7 +553,7 @@ function RangeForm({
                     return { y: dt.getFullYear(), m: dt.getMonth() };
                   })
                 }
-                className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-35"
+                className="rounded-[var(--control-inner-radius)] p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-35"
               >
                 <IconChevronRight size={14} />
               </button>
@@ -592,7 +592,7 @@ function RangeForm({
                     onClick={() => onPickDay(cell.ms)}
                     onMouseEnter={() => !future && setHoverDay(cell.ms)}
                     onMouseLeave={() => setHoverDay(null)}
-                    className={`num h-8 w-full rounded-md text-center text-xs transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
+                    className={`num h-8 w-full rounded-[var(--control-inner-radius)] text-center text-xs transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 motion-safe:active:scale-[0.94] ${
                       isEndpoint
                         ? "bg-primary font-semibold text-primary-foreground"
                         : inSpan
@@ -661,7 +661,7 @@ function TimeColumnPicker({
 
   return (
     <div className="flex flex-col gap-2.5">
-      <div className="grid grid-cols-2 divide-x divide-border/50 rounded-lg bg-[hsl(var(--well-sub)/0.75)] p-1">
+      <div className="grid grid-cols-2 divide-x divide-border/50 rounded-[var(--control-radius)] bg-[hsl(var(--well-sub)/0.75)] p-1">
         <div className="flex flex-col px-1">
           <div className="py-1 text-center text-[11px] font-medium text-muted-foreground">小时</div>
           <div
@@ -685,7 +685,7 @@ function TimeColumnPicker({
                     const nextMin = isToday && h === maxH && minute > now.getMinutes() ? now.getMinutes() : minute;
                     onChange(h, nextMin);
                   }}
-                  className={`num flex h-7 w-full items-center justify-center rounded-md text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                  className={`num flex h-7 w-full items-center justify-center rounded-[4px] text-xs transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 motion-safe:active:scale-[0.94] ${
                     selected
                       ? "bg-primary font-semibold text-primary-foreground"
                       : "text-foreground hover:bg-secondary"
@@ -718,7 +718,7 @@ function TimeColumnPicker({
                   data-time-val={m}
                   disabled={disabled}
                   onClick={() => onChange(hour, m)}
-                  className={`num flex h-7 w-full items-center justify-center rounded-md text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                  className={`num flex h-7 w-full items-center justify-center rounded-[4px] text-xs transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 motion-safe:active:scale-[0.94] ${
                     selected
                       ? "bg-primary font-semibold text-primary-foreground"
                       : "text-foreground hover:bg-secondary"
@@ -737,7 +737,7 @@ function TimeColumnPicker({
           <button
             type="button"
             onClick={() => onChange(0, 0)}
-            className="num rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="num rounded-[var(--control-inner-radius)] px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             00:00
           </button>
@@ -745,7 +745,7 @@ function TimeColumnPicker({
             type="button"
             disabled={isToday && maxH < 12}
             onClick={() => onChange(12, 0)}
-            className="num rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
+            className="num rounded-[var(--control-inner-radius)] px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-35"
           >
             12:00
           </button>
@@ -753,7 +753,7 @@ function TimeColumnPicker({
             type="button"
             disabled={isToday}
             onClick={() => onChange(23, 59)}
-            className="num rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
+            className="num rounded-[var(--control-inner-radius)] px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-35"
           >
             23:59
           </button>
@@ -761,7 +761,7 @@ function TimeColumnPicker({
         <button
           type="button"
           onClick={pickNow}
-          className="rounded-md px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10"
+          className="rounded-[var(--control-inner-radius)] px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
         >
           此刻
         </button>
