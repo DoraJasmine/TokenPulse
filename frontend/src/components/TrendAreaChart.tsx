@@ -777,7 +777,7 @@ export function TrendAreaChart({
 
             {hoverDetails ? (
               <div
-                className="pointer-events-none absolute top-2 z-20 min-w-[175px] rounded-xl border border-border bg-popover/95 px-3 py-2 text-xs shadow-panel backdrop-blur-sm"
+                className="pointer-events-none absolute top-2 z-20 min-w-[175px] rounded-xl border border-border bg-popover px-3 py-2 text-xs shadow-panel"
                 style={{
                   left:
                     hoverDetails.x > width * 0.62

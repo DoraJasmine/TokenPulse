@@ -229,7 +229,7 @@ export function UsageSummarySection({
                 {comparison && comparison.deltaText ? (
                   <span
                     title={comparison.detail ?? comparison.prefix}
-                    className={`num self-center rounded-full px-[7px] py-[2px] text-[11px] font-semibold ${
+                    className={`num self-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${
                       comparison.direction === "up"
                         ? "bg-warning/15 text-warning"
                         : comparison.direction === "down"

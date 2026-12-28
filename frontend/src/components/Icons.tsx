@@ -9,7 +9,7 @@ function base(size = 16): SVGProps<SVGSVGElement> {
     viewBox: "0 0 24 24",
     fill: "none",
     stroke: "currentColor",
-    strokeWidth: 1.9,
+    strokeWidth: 1.6,
     strokeLinecap: "round",
     strokeLinejoin: "round",
     "aria-hidden": true,

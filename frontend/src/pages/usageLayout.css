@@ -109,7 +109,7 @@
 .tp-contrib-row-btn {
   cursor: pointer;
   touch-action: manipulation;
-  transition: background-color 140ms ease, box-shadow 140ms ease;
+  transition: background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
 }
 
 .tp-contrib-row-btn:hover {

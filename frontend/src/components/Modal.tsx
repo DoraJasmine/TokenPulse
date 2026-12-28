@@ -106,7 +106,7 @@ export function Modal({
   if (!open) return null;
   return createPortal(
     <div
-      className={`fixed inset-0 z-[70] flex justify-center bg-[var(--overlay-scrim)] px-4 backdrop-blur-[2px] ${
+      className={`fixed inset-0 z-[70] flex justify-center bg-[var(--overlay-scrim)] px-4 ${
         align === "top" ? "items-start pt-[10dvh]" : "items-center"
       }`}
       onMouseDown={(event) => {

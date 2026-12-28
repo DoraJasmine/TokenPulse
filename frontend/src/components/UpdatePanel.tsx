@@ -279,7 +279,7 @@ export function UpdatePanel({
             </span>
           </div>
           <p className="text-[11.5px] leading-relaxed text-muted-foreground">
-            自动检测 GitHub Releases，SHA-256 校验保护，支持软件内一键升级
+            自动检测 GitHub Releases，SHA-256 校验保护，支持软件内直接更新
           </p>
         </div>
         <Button
@@ -374,7 +374,7 @@ export function UpdatePanel({
                       ? "下载校验后自动静默升级并重启客户端（保留全部本地数据）"
                       : info.installStrategy === "linux_self_replace"
                         ? "下载校验后原子替换二进制并自动重启服务"
-                        : "下载校验后生成一键安装命令"}
+                        : "下载校验后生成安装命令"}
                   </span>
                 </div>
               ) : null}

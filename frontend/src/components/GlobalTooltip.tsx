@@ -333,7 +333,7 @@ export function GlobalTooltip() {
         left: `${pos.left}px`,
         opacity: pos.ready ? 1 : 0,
       }}
-      className="pointer-events-none z-[120] max-w-[320px] break-words whitespace-pre-line rounded-lg border border-border/90 bg-popover/95 px-2.5 py-1.5 text-[11px] leading-snug text-popover-foreground shadow-panel backdrop-blur-md transition-opacity duration-100"
+      className="pointer-events-none z-[120] max-w-[320px] break-words whitespace-pre-line rounded-lg border border-border/90 bg-popover px-2.5 py-1.5 text-[11px] leading-snug text-popover-foreground shadow-panel transition-opacity duration-100"
     >
       {state.text}
     </div>,

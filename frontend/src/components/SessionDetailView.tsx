@@ -1918,10 +1918,10 @@ export function SessionDetailView({
 
       {/* Hairline progress indicator while older messages remain unloaded */}
       {hasTranscript && hasMoreBefore && messages.length < totalCount ? (
-        <div className="h-[2px] w-full shrink-0 bg-border/30" aria-hidden="true">
+        <div className="h-[2px] w-full shrink-0 overflow-hidden bg-border/30" aria-hidden="true">
           <div
-            className="h-full bg-primary/50 transition-[width] duration-200"
-            style={{ width: `${progressPct}%` }}
+            className="h-full w-full origin-left bg-primary/50 transition-transform duration-200"
+            style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})` }}
           />
         </div>
       ) : null}
@@ -2050,7 +2050,7 @@ export function SessionDetailView({
                 setTocDrawerOpen(false);
                 drawerBtnRef.current?.focus();
               }}
-              className="flex-1 bg-[var(--overlay-scrim)] backdrop-blur-[2px]"
+              className="flex-1 bg-[var(--overlay-scrim)]"
             />
           </div>
         ) : null}
@@ -2314,7 +2314,7 @@ export function SessionDetailView({
                   aria-label="跳转到顶部"
                   title="跳转到顶部"
                   onClick={() => viewportRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-panel)] transition-transform hover:scale-105 hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-panel)] transition-colors hover:bg-primary/90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                 >
                   <IconArrowUp size={14} />
                 </button>
@@ -2328,7 +2328,7 @@ export function SessionDetailView({
                     const vp = viewportRef.current;
                     if (vp) vp.scrollTo({ top: vp.scrollHeight, behavior: "smooth" });
                   }}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-panel)] transition-transform hover:scale-105 hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-panel)] transition-colors hover:bg-primary/90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                 >
                   <IconArrowDown size={14} />
                 </button>

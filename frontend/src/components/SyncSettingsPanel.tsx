@@ -604,7 +604,7 @@ export function SyncSettingsPanel({
                 <div className="border-t border-border/60 pt-3 text-[11px] leading-relaxed text-muted-foreground">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-foreground">
-                      后台定时同步使用免密密钥（支持下方用密码一键自动配置）
+                      后台定时同步使用免密密钥（支持下方通过密码自动配置）
                     </span>
                     <Button
                       variant="surface"
@@ -618,7 +618,7 @@ export function SyncSettingsPanel({
                       }}
                       active={sshKeyPanelOpen}
                     >
-                      {sshKeyPanelOpen ? "收起密码配密钥" : "用密码一键配置免密密钥"}
+                      {sshKeyPanelOpen ? "收起密码配密钥" : "通过密码配置免密密钥"}
                     </Button>
                   </div>
                   <p className="mt-1">

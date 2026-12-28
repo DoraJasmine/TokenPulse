@@ -87,7 +87,7 @@ export function AboutPanel({
     return (
       <section
         id="settings-about"
-        className="tp-well p-4 sm:px-[18px]"
+        className="tp-well p-4 sm:px-5"
         aria-label="关于 TokenPulse"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -97,7 +97,7 @@ export function AboutPanel({
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-foreground" translate="no">
+                <h2 className="text-[15px] font-semibold text-foreground" translate="no">
                   TokenPulse
                 </h2>
                 <span className="tp-tag tp-tag-primary num font-mono">v{version}</span>

@@ -1574,7 +1574,7 @@ export function RemoteNodePanel({
                 <span>
                   {sshUpgradableOutdated.length === 1
                     ? `更新 ${sshUpgradableOutdated[0]!.device}${localVersion ? ` 至 v${localVersion}` : ""}`
-                    : `一键更新全部远端 (${sshUpgradableOutdated.length})`}
+                    : `批量更新远端 (${sshUpgradableOutdated.length})`}
                 </span>
               </button>
             ) : null}
@@ -1627,7 +1627,7 @@ export function RemoteNodePanel({
               <div className="flex flex-wrap gap-1 py-3">
                 {(
                   [
-                    { id: "ssh", label: "SSH 一键部署（推荐）" },
+                    { id: "ssh", label: "SSH 自动部署（推荐）" },
                     { id: "pair", label: "粘贴配对码" },
                     { id: "manual", label: "手动填写" },
                   ] as const
@@ -1860,7 +1860,7 @@ autoComplete="off"
                           onClick={switchToPasswordAutoKey}
                           className="text-[11px] font-medium text-primary hover:underline disabled:opacity-45"
                         >
-                          还没配免密？用密码一键配置密钥
+                          尚未配置免密？通过密码自动写入公钥
                         </button>
                       </div>
                       <input
@@ -2376,7 +2376,7 @@ autoComplete="off"
                       </div>
                     ) : (
                       <span className="text-[11px] text-muted-foreground">
-                        该设备通过内置 SSH 隧道连接；如需变更主机或端口，请用「SSH 一键部署」重新配置
+                        该设备通过内置 SSH 隧道连接；如需变更主机或端口，请使用「SSH 自动部署」重新配置
                       </span>
                     )}
                     {urlWasAutoPrefixed ? (
@@ -2599,7 +2599,7 @@ aria-label="远程节点访问令牌（Token）"
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex min-w-0 flex-[1_1_18rem] flex-wrap items-center gap-x-2.5 gap-y-1">
                       <span aria-hidden="true" className={`tp-dot ${statusDotClass}`} />
-                      <strong className="text-[14px] font-semibold tracking-[-0.01em] text-foreground">
+                      <strong className="text-[14px] font-semibold text-foreground">
                         {p.device}
                       </strong>
                       <span className="text-[11.5px] text-muted-foreground">{summaryText}</span>
@@ -2882,14 +2882,16 @@ aria-label="远程节点访问令牌（Token）"
                       className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--well-sub)]"
                     >
                         <div
-                          className={`h-full rounded-full transition-[width] duration-300 ${
+                          className={`h-full w-full origin-left rounded-full transition-transform duration-300 ${
                             inlineUpgradeJob.ok === false
                               ? "bg-destructive"
                               : inlineUpgradeJob.ok
                                 ? "bg-success"
                                 : "bg-primary"
                           }`}
-                          style={{ width: `${upgradeSummary.percent}%` }}
+                          style={{
+                            transform: `scaleX(${Math.max(0, Math.min(1, upgradeSummary.percent / 100))})`,
+                          }}
                         />
                       </div>
 

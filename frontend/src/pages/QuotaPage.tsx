@@ -226,7 +226,7 @@ function WindowBar({
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs">
         <span className="num min-w-0 break-words font-medium text-foreground">{label}</span>
         <span className="num ml-auto inline-flex items-baseline gap-2 whitespace-nowrap">
-          <strong className="font-bold text-foreground">剩余 {quotaPercent(remaining)}</strong>
+          <strong className="font-semibold text-foreground">剩余 {quotaPercent(remaining)}</strong>
           <span className="text-[11px] text-muted-foreground">已用 {quotaPercent(used)}</span>
         </span>
       </div>
@@ -993,7 +993,7 @@ function ProviderHeading({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex min-h-6 items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
-              <h3 className="truncate text-[13px] font-semibold leading-[18px] tracking-[-0.01em] text-foreground">
+              <h3 className="truncate text-[13px] font-semibold leading-[18px] text-foreground">
                 {provider.label}
               </h3>
               <PlanTierBadge tool={provider.tool} planType={provider.planType} responsiveCompact />
@@ -1384,7 +1384,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
     <div className="space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">官方额度</h1>
+          <h1 className="tp-page-h1">官方额度</h1>
           <p className="t-caption">统一查看本机、WSL 与同步对端的官方额度、重置倒计时与变化趋势。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -1576,9 +1576,9 @@ export function QuotaPage({ readOnly }: QuotaProps) {
               key={cardId}
               data-units={span}
               style={cardStyle}
-              className={`group/qcard tp-quota-card flex min-w-0 flex-col gap-2.5 px-3.5 py-3 ${
+              className={`group/qcard tp-quota-card flex min-w-0 flex-col gap-3 p-4 ${
                 hasTrend ? "cursor-pointer" : "cursor-default"
-              } ${historical ? "tp-quota-card-historical" : "tp-quota-card-glow"} ${
+              } ${historical ? "tp-quota-card-historical" : ""} ${
                 active ? "tp-well ring-1 ring-primary/55" : hasTrend ? "tp-well-interactive" : "tp-well"
               }`}
             >

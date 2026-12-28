@@ -1,4 +1,4 @@
-﻿﻿import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+﻿import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { fmtTokensCompact } from "../lib/format";
 import { activeOption, coversOptions, toggleOption } from "./dropdown";
 import { IconCheck, IconSearch } from "./Icons";
@@ -78,7 +78,7 @@ function CheckMark({ checked }: { checked: boolean }) {
         checked ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/60 bg-input"
       }`}
     >
-      {checked ? <IconCheck size={12} strokeWidth={3} /> : null}
+      {checked ? <IconCheck size={12} strokeWidth={2.2} /> : null}
     </span>
   );
 }

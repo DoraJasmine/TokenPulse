@@ -104,12 +104,12 @@ export function ShellHeader({
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-primary-foreground">
         跳至主内容
       </a>
-      <div className="mx-auto flex min-h-[52px] max-w-[1360px] flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2 sm:px-6">
+      <div className="mx-auto flex min-h-14 max-w-[1360px] flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2 sm:px-6">
         <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
           <div className="flex items-center gap-2.5">
             <BrandMark size={24} />
             <div className="flex items-baseline gap-1.5">
-              <span className="text-sm font-semibold tracking-tight text-foreground">
+              <span className="text-sm font-semibold text-foreground">
                 TokenPulse
               </span>
               {meta?.readOnly ? (

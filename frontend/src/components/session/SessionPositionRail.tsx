@@ -125,8 +125,8 @@ export function SessionPositionRail({
         />
 
         <div
-          className={`pointer-events-none absolute left-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary shadow-sm transition-transform ${
-            dragging ? "scale-125" : "group-hover:scale-110"
+          className={`pointer-events-none absolute left-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary shadow-sm transition-shadow ${
+            dragging ? "ring-2 ring-primary/45" : "group-hover:ring-2 group-hover:ring-primary/30"
           }`}
           style={{ top: `${displayPct}%` }}
         />

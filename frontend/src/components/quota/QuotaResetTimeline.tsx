@@ -71,7 +71,7 @@ export function QuotaResetTimeline({
       aria-label="即将重置时间线"
     >
       <header className="flex items-baseline justify-between gap-2">
-        <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">即将重置</h2>
+        <h2 className="text-[13px] font-semibold text-foreground">即将重置</h2>
         <span className="t-caption num shrink-0">未来 7 天 · {items.length} 项</span>
       </header>
 

@@ -274,7 +274,7 @@ export function CommandPalette({
                 execute(filtered[activeIndex]);
               }
             }}
-            placeholder={t("command_placeholder").replace("...", "…")}
+            placeholder={t("command_placeholder")}
             className="min-w-0 flex-1 rounded bg-transparent px-1.5 py-1 text-xs text-foreground outline-none placeholder:text-muted-foreground/70 focus:ring-2 focus:ring-primary/40"
           />
           <button

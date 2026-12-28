@@ -119,10 +119,16 @@ export function QuotaConsumptionBar({
 
   const effectiveMax = Number.isFinite(scaleMax) ? Math.max(100, scaleMax) : 100;
   const value = Math.max(0, deltaPercent);
-  const pctWidth = value > 0 ? Math.max(2, Math.min(100, (value / effectiveMax) * 100)) : 0;
-  const isOver = value > 100;
-  const splitPct = isOver ? (100 / value) * 100 : 100;
+  const clampedValue = Math.min(effectiveMax, value);
+  const isOver = value > 100 && effectiveMax > 100;
   const tickLeft = effectiveMax > 100 ? (100 / effectiveMax) * 100 : null;
+  const baseFraction =
+    clampedValue > 0
+      ? Math.max(0.02, Math.min(1, Math.min(clampedValue, 100) / effectiveMax))
+      : 0;
+  const overflowFraction = isOver
+    ? Math.max(0, Math.min(1, (clampedValue - 100) / (effectiveMax - 100)))
+    : 0;
 
   return (
     <div
@@ -133,19 +139,22 @@ export function QuotaConsumptionBar({
       aria-valuemin={0}
       aria-valuemax={effectiveMax}
     >
-      <div
-        className={`absolute inset-y-0 left-0 rounded-full transition-[width] duration-300 ${
-          isOver ? "" : "bg-primary"
-        }`}
-        style={{
-          width: `${pctWidth}%`,
-          ...(isOver
-            ? {
-                backgroundImage: `linear-gradient(90deg, hsl(var(--primary)) 0, hsl(var(--primary)) ${splitPct}%, hsl(var(--warning)) ${splitPct}%)`,
-              }
-            : null),
-        }}
-      />
+      <div className="absolute inset-0 overflow-hidden rounded-full">
+        <div
+          className="tp-bar-scale absolute inset-y-0 left-0 w-full bg-primary"
+          style={{ transform: `scaleX(${baseFraction})` }}
+        />
+        {isOver && tickLeft != null ? (
+          <div
+            className="tp-bar-scale absolute inset-y-0 bg-warning"
+            style={{
+              left: `${tickLeft}%`,
+              right: 0,
+              transform: `scaleX(${overflowFraction})`,
+            }}
+          />
+        ) : null}
+      </div>
       {tickLeft != null ? (
         <span
           aria-hidden="true"

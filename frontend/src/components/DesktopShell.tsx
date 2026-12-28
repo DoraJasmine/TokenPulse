@@ -169,21 +169,21 @@ export function DesktopShell({
 
   const navGroups: NavGroup[] = [
     {
-      label: lang === "en" ? "MONITOR" : "监控观测",
+      label: lang === "en" ? "Monitor" : "监控观测",
       items: [
         { key: "usage", id: "usage", label: t("nav_usage"), shortcut: "1", icon: IconInsights },
         { key: "quota", id: "quota", label: t("nav_quota"), shortcut: "2", icon: IconMonitor },
       ],
     },
     {
-      label: lang === "en" ? "ASSETS" : "资产与会话",
+      label: lang === "en" ? "Assets" : "资产与会话",
       items: [
         { key: "sessions", id: "sessions", label: t("nav_sessions"), shortcut: "3", icon: IconSessions },
         { key: "extensions", id: "extensions", label: t("nav_extensions"), shortcut: "4", icon: IconBlocks },
       ],
     },
     {
-      label: lang === "en" ? "SYSTEM" : "系统",
+      label: lang === "en" ? "System" : "系统",
       items: [{ key: "settings", id: "settings", label: t("nav_settings"), shortcut: ",", icon: IconSettings }],
     },
   ];
@@ -237,11 +237,11 @@ export function DesktopShell({
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-primary-foreground">
         跳至主内容
       </a>
-      {/* Zone 1: Integrated Custom Titlebar (38px) */}
+      {/* Zone 1: Integrated Custom Titlebar (40px) */}
       <header
         data-tauri-drag-region
         onMouseDown={handleTitlebarMouseDown}
-        className="flex h-[38px] shrink-0 items-center justify-between border-b border-border/55 bg-sidebar"
+        className="flex h-10 shrink-0 items-center justify-between border-b border-border/55 bg-sidebar"
       >
         <div
           className={`flex min-w-0 items-center gap-1.5 ${isMacDesktop ? "pl-[76px]" : "pl-2.5"}`}
@@ -261,9 +261,9 @@ export function DesktopShell({
                 height="11"
                 rx="2"
                 stroke="currentColor"
-                strokeWidth="1.3"
+                strokeWidth="1.5"
               />
-              <path d="M5.5 2.5v11" stroke="currentColor" strokeWidth="1.3" />
+              <path d="M5.5 2.5v11" stroke="currentColor" strokeWidth="1.5" />
             </svg>
           </button>
 
@@ -291,7 +291,7 @@ export function DesktopShell({
           </div>
 
           <div className="ml-1 flex min-w-0 items-center gap-1.5 text-xs">
-            <span className="font-semibold tracking-tight text-foreground">TokenPulse</span>
+            <span className="font-semibold text-foreground">TokenPulse</span>
             <span className="text-muted-foreground/50">/</span>
             <span className="truncate font-medium text-muted-foreground">{activeNavLabel}</span>
             {breadcrumbSub ? (
@@ -308,17 +308,17 @@ export function DesktopShell({
           </div>
         </div>
 
-        {/* Center Command Palette Pill */}
+        {/* Center Command Palette Trigger */}
         <button
           type="button"
           onClick={onOpenCommandPalette}
           title={`${t("command_palette")} (Ctrl+K)`}
-          className="hidden h-[26px] w-64 items-center justify-between rounded-md border border-border/80 bg-background/70 px-2.5 text-[11px] text-muted-foreground transition-colors hover:border-primary/40 hover:bg-secondary/70 hover:text-foreground md:flex lg:w-80"
+          className="hidden h-7 w-64 items-center justify-between rounded-md border border-border/80 bg-background/70 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-secondary/70 hover:text-foreground md:flex lg:w-80"
         >
           <span className="inline-flex items-center gap-1.5 truncate">
             <IconSearch size={12} />
             <span className="truncate">
-              {lang === "en" ? "Search pages, tools, or commands…" : "搜索页面、工具或快捷命令…"}
+              {lang === "en" ? "Search" : "搜索或跳转"}
             </span>
           </span>
           <kbd className="rounded border border-border/70 bg-card px-1 py-0.5 font-mono text-[10px]">
@@ -424,15 +424,15 @@ export function DesktopShell({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Zone 2: Collapsible Grouped Sidebar */}
         <aside
-          className={`flex shrink-0 flex-col border-r border-border/55 bg-sidebar transition-[width] duration-150 ${
-            sidebarCollapsed ? "w-[56px]" : "w-[188px]"
+          className={`flex shrink-0 flex-col border-r border-border/55 bg-sidebar ${
+            sidebarCollapsed ? "w-[56px]" : "w-[200px]"
           }`}
         >
           <div className="flex items-center gap-2.5 px-3.5 pt-3 pb-2">
             <BrandMark size={22} />
             {!sidebarCollapsed ? (
               <div className="min-w-0">
-                <div className="truncate text-xs font-semibold tracking-tight text-foreground">
+                <div className="truncate text-xs font-semibold text-foreground">
                   TokenPulse
                 </div>
                 <div className="num truncate text-[10px] text-muted-foreground">
@@ -452,7 +452,7 @@ export function DesktopShell({
             {navGroups.map((group) => (
               <div key={group.label} className="space-y-0.5">
                 {!sidebarCollapsed ? (
-                  <div className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-muted-foreground/75 uppercase">
+                  <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground/80">
                     {group.label}
                   </div>
                 ) : (
@@ -629,8 +629,8 @@ export function DesktopShell({
         </main>
       </div>
 
-      {/* Zone 4: Compact Bottom Status Bar (26px) */}
-      <footer className="flex h-[26px] shrink-0 items-center justify-between border-t border-border/55 bg-sidebar/80 px-3 text-[11px] text-muted-foreground">
+      {/* Zone 4: Compact Bottom Status Bar (28px) */}
+      <footer className="flex h-7 shrink-0 items-center justify-between border-t border-border/55 bg-sidebar/80 px-3 text-[11px] text-muted-foreground">
         <div className="flex min-w-0 items-center gap-3">
           {/* Upward Service & Device Diagnostics Popover */}
           <div ref={popoverRef} className="relative">
@@ -760,7 +760,7 @@ export function DesktopShell({
             <button
               type="button"
               onClick={onOpenUpdate}
-              title={`发现新版本 v${updateVersion}，点击一键更新`}
+              title={`发现新版本 v${updateVersion}，点击查看并更新`}
               className="ml-1 inline-flex h-[20px] items-center gap-1 rounded bg-primary/15 px-1.5 font-mono text-[10px] font-semibold text-primary hover:bg-primary/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
               <span className="num">↑ 新版本 v{updateVersion}</span>

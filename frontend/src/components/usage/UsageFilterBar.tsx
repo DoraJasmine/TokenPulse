@@ -94,7 +94,7 @@ export function UsageFilterBar({
     !selectedDay && range !== "custom" && QUICK_RANGE_PRESETS.includes(range) ? range : null;
 
   return (
-    <div className="sticky top-14 [.shell-sidebar_&]:top-0 z-20 -mx-1 flex flex-wrap items-center gap-2 border-b border-border/40 bg-background px-1 py-2 [&_[role=dialog]]:motion-safe:animate-[pop-in_140ms_cubic-bezier(0.2,0,0,1)_both]">
+    <div className="sticky top-14 [.shell-sidebar_&]:top-0 z-20 -mx-1 flex flex-wrap items-center gap-2 border-b border-border/40 bg-background px-1 py-2 [&_[role=dialog]]:motion-safe:animate-[pop-in_160ms_cubic-bezier(0.22,1,0.36,1)_both]">
       <div className="tp-filter-progress" data-active={refreshing ? "true" : undefined} aria-hidden="true" />
       <div className="flex flex-wrap items-center gap-1.5">
         <div className="tp-usage-presets-tabs">

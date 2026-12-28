@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 
 export type Lang = "zh-CN" | "en";
@@ -31,12 +31,12 @@ const DICT = {
     device_offline: "离线",
     covered_by_sync: "由同步覆盖",
     rescan_now: "立即重扫",
-    rescanning: "扫描中...",
+    rescanning: "扫描中…",
     update_channel_title: "版本更新状态",
     update_channel_summary:
-      "已接入 GitHub Releases 软件内更新（含 SHA-256 校验），可在「设置」页面检查并一键升级。",
+      "已接入 GitHub Releases 软件内更新（含 SHA-256 校验），可在「设置」页面检查并应用更新。",
     command_palette: "命令面板",
-    command_placeholder: "输入页面、工具或操作命令...",
+    command_placeholder: "搜索页面、工具或操作…",
     command_empty: "未找到匹配的命令",
     copy_filter_link: "复制筛选链接",
     link_copied: "已复制链接",
@@ -79,12 +79,12 @@ const DICT = {
     device_offline: "Offline",
     covered_by_sync: "Covered by sync",
     rescan_now: "Rescan Now",
-    rescanning: "Scanning...",
+    rescanning: "Scanning…",
     update_channel_title: "Update Channel",
     update_channel_summary:
       "In-app GitHub Releases updater enabled with SHA-256 verification. Check and install updates from Settings.",
     command_palette: "Command Palette",
-    command_placeholder: "Jump to page, tool, or action...",
+    command_placeholder: "Search pages, tools, or actions…",
     command_empty: "No matching commands",
     copy_filter_link: "Copy Filter Link",
     link_copied: "Link Copied",
@@ -128,6 +128,10 @@ function readInitialLang(): Lang {
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>(readInitialLang);
+
+  useEffect(() => {
+    document.documentElement.lang = lang === "en" ? "en" : "zh-Hans";
+  }, [lang]);
 
   const setLang = useCallback((next: Lang) => {
     setLangState(next);

@@ -1050,7 +1050,7 @@ export function ExtensionsPage({
                   {row.scope === "project" ? "项目级" : "全局"}（只读）
                 </dd>
                 <dt className="text-muted-foreground">传输方式</dt>
-                <dd className="font-mono uppercase text-foreground">{row.sample.transport}</dd>
+                <dd className="font-mono text-foreground">{row.sample.transport}</dd>
                 <dt className="text-muted-foreground">命令 / 端点</dt>
                 <dd className="break-all font-mono text-[10px] text-foreground">{summary.text}</dd>
                 {envKeys.length > 0 ? (
@@ -1239,7 +1239,7 @@ export function ExtensionsPage({
         <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-base font-semibold tracking-tight text-foreground">拓展</h1>
+              <h1 className="tp-page-h1">拓展</h1>
               <SegmentedTabs<ExtTab>
                 ariaLabel="扩展类型"
                 value={tab}
@@ -1707,7 +1707,7 @@ export function ExtensionsPage({
                             {srv.target}
                           </div>
                         </div>
-                        <span className="shrink-0 font-mono text-[10px] uppercase text-muted-foreground">
+                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
                           {srv.transport}
                         </span>
                       </div>
@@ -1738,7 +1738,7 @@ export function ExtensionsPage({
                   {mcpDetail.name}
                 </h2>
                 <DevicePill isLocal={mcpDetail.isLocal} label={mcpDetail.deviceLabel} />
-                <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
+                <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                   {mcpDetail.sample.transport}
                 </span>
                 <span className="inline-flex shrink-0 items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
@@ -1802,7 +1802,7 @@ export function ExtensionsPage({
                         <ProviderMark tool={entry.tool} label={entry.toolLabel} size={13} />
                         <span>{entry.toolLabel}</span>
                       </span>
-                      <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
+                      <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                         {entry.transport}
                       </span>
                       <span

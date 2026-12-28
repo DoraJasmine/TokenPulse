@@ -95,17 +95,19 @@ export interface PlotMotion {
   aligned: boolean;
 }
 
-// Solve x(t) for cubic-bezier(0.2, 0, 0, 1), then evaluate y(t).
+// Solve x(t) for cubic-bezier(0.22, 1, 0.36, 1), then evaluate y(t).
 function ease(progress: number) {
   let lo = 0;
   let hi = 1;
   for (let i = 0; i < 12; i++) {
     const t = (lo + hi) / 2;
-    if (0.6 * t * (1 - t) ** 2 + t ** 3 < progress) lo = t;
+    const inv = 1 - t;
+    if (0.66 * t * inv * inv + 1.08 * t * t * inv + t * t * t < progress) lo = t;
     else hi = t;
   }
   const t = (lo + hi) / 2;
-  return t * t * (3 - 2 * t);
+  const inv = 1 - t;
+  return 1 - inv * inv * inv;
 }
 
 export interface PlotSeries {
@@ -178,7 +180,7 @@ export function AnimatedPlot({ target, motion, children }: {
   useLayoutEffect(() => {
     if (!outgoing || !oldGroup.current) return;
     const fade = oldGroup.current.animate([{ opacity: 0.55 }, { opacity: 0 }], {
-      duration: 150, easing: "cubic-bezier(0.2, 0, 0, 1)", fill: "both",
+      duration: 160, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "both",
     });
     fade.onfinish = () => setOutgoing(null);
     return () => fade.cancel();

@@ -934,7 +934,7 @@ export function SettingsPage({
               >
                 {rows.length === 0 ? (
                   <p className="py-6 text-center text-xs text-muted-foreground">
-                    当前全部使用内置参考价。可点击「新增一行」，或从下方目录一键覆盖 / 导入。
+                    当前全部使用内置参考价。可点击「新增一行」，或从下方目录导入参考价。
                   </p>
                 ) : (
                   <div className="overflow-x-auto has-[[aria-expanded=true]]:pb-20">
@@ -1088,7 +1088,7 @@ export function SettingsPage({
 
               <SettingsCard
                 title="models.dev 价格目录"
-                description="检索本地缓存的 models.dev 美元参考价，一键导入到自定义价格。"
+                description="检索本地缓存的 models.dev 美元参考价，直接导入到自定义价格。"
                 actions={
                   <>
                     <Input

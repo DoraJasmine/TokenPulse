@@ -725,7 +725,7 @@ export function PerformanceTrendChart({
 
             {hoverInfo ? (
               <div
-                className="pointer-events-none absolute top-2 z-20 min-w-[205px] rounded-xl border border-border bg-popover/95 px-3 py-2 text-xs shadow-panel backdrop-blur-sm"
+                className="pointer-events-none absolute top-2 z-20 min-w-[205px] rounded-xl border border-border bg-popover px-3 py-2 text-xs shadow-panel"
                 style={{
                   left:
                     hoverInfo.x > width * 0.62
