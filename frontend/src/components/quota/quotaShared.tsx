@@ -103,7 +103,11 @@ export function useQuotaRequest<T>(
   }, [attempt, cacheKey, fallback, load, revision]);
   const fetching =
     state?.cacheKey !== cacheKey || state.load !== load || state.revision !== revision || state.attempt !== attempt;
-  const resolvedData = (state?.cacheKey === cacheKey ? state.data : null) ?? initialData ?? null;
+  // Keep previous valid data visible while switching keys (e.g. 24h -> 7d) so panels don't collapse and jump scroll.
+  const resolvedData =
+    (state?.cacheKey === cacheKey ? state.data : null) ??
+    initialData ??
+    (fetching ? state?.data ?? null : null);
   return {
     data: resolvedData,
     error: fetching ? null : state.error,

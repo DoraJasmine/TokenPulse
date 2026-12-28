@@ -26,16 +26,19 @@ interface HoverCardProps {
   disabled?: boolean;
 }
 
+// Global single-instance coordinator so only one HoverCard is open at a time.
+let activeHoverCard: { id: string; close: () => void } | null = null;
+
 /**
- * Portal-rendered hover detail card with smart viewport clamping and flip,
- * so table rows inside `overflow-x-auto` / `overflow-hidden` never clip tooltips.
+ * Portal-rendered hover detail card with smart viewport clamping, flip,
+ * invisible hover bridge across the trigger gap, and single-instance coordination.
  */
 export function HoverCard({
   trigger,
   content,
   widthClassName = "w-[360px] max-w-[92vw]",
-  openDelayMs = 180,
-  closeDelayMs = 140,
+  openDelayMs = 360,
+  closeDelayMs = 260,
   className = "",
   disabled = false,
 }: HoverCardProps) {
@@ -48,9 +51,17 @@ export function HoverCard({
   const pointerUpCleanupRef = useRef<(() => void) | null>(null);
 
   const [open, setOpen] = useState(false);
-  const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    side: "top" | "bottom";
+    originX: number;
+    ready: boolean;
+  }>({
     top: 0,
     left: 0,
+    side: "bottom",
+    originX: 0,
     ready: false,
   });
 
@@ -97,33 +108,46 @@ export function HoverCard({
     const spaceBelow = window.innerHeight - rect.bottom - margin;
     const spaceAbove = rect.top - margin;
     let top: number;
+    let side: "top" | "bottom";
     if (spaceBelow >= cardH + gap || spaceBelow >= spaceAbove) {
       top = Math.min(rect.bottom + gap, window.innerHeight - cardH - margin);
+      side = "bottom";
     } else {
       top = Math.max(margin, rect.top - cardH - gap);
+      side = "top";
     }
-    setCoords({ top, left, ready: true });
+    const originX = Math.round(Math.max(0, Math.min(cardW, rect.left + rect.width / 2 - left)));
+    setCoords({ top, left, side, originX, ready: true });
   }, []);
+
+  const closeCard = useCallback(() => {
+    clearTimers();
+    if (activeHoverCard?.id === id) activeHoverCard = null;
+    setOpen(false);
+  }, [clearTimers, id]);
 
   const scheduleOpen = (pointerTriggered = false) => {
     if (disabled || (pointerTriggered && isScrollHoverSuppressed())) return;
     clearTimers();
+    const delay = pointerTriggered && activeHoverCard && activeHoverCard.id !== id
+      ? Math.min(openDelayMs, 140)
+      : openDelayMs;
     openTimerRef.current = window.setTimeout(() => {
+      if (activeHoverCard && activeHoverCard.id !== id) {
+        activeHoverCard.close();
+      }
+      activeHoverCard = { id, close: closeCard };
       setOpen(true);
-    }, openDelayMs);
+    }, delay);
   };
 
   const scheduleClose = () => {
     clearTimers();
     closeTimerRef.current = window.setTimeout(() => {
+      if (activeHoverCard?.id === id) activeHoverCard = null;
       setOpen(false);
     }, closeDelayMs);
   };
-
-  const closeCard = useCallback(() => {
-    clearTimers();
-    setOpen(false);
-  }, [clearTimers]);
 
   const clearPointerListeners = useCallback(() => {
     if (pointerUpCleanupRef.current) {
@@ -207,8 +231,9 @@ export function HoverCard({
     () => () => {
       clearTimers();
       clearPointerListeners();
+      if (activeHoverCard?.id === id) activeHoverCard = null;
     },
-    [clearTimers, clearPointerListeners],
+    [clearTimers, clearPointerListeners, id],
   );
 
   return (
@@ -230,6 +255,7 @@ export function HoverCard({
               ref={cardRef}
               id={id}
               role="tooltip"
+              data-side={coords.side}
               onMouseEnter={() => {
                 if (closeTimerRef.current !== null) {
                   window.clearTimeout(closeTimerRef.current);
@@ -242,10 +268,13 @@ export function HoverCard({
                 top: `${coords.top}px`,
                 left: `${coords.left}px`,
                 opacity: coords.ready ? 1 : 0,
+                transformOrigin: `${coords.originX}px ${coords.side === "bottom" ? "0%" : "100%"}`,
               }}
-              className={`tp-well z-[70] max-h-[70dvh] overflow-y-auto overscroll-contain px-3.5 py-3 text-left text-xs text-foreground shadow-panel transition-opacity duration-100 select-text ${widthClassName}`}
+              className={`tp-hovercard-bridge z-[70] ${coords.ready ? "tp-hovercard-enter" : ""} ${widthClassName}`}
             >
-              {content}
+              <div className="tp-well max-h-[70dvh] overflow-y-auto overscroll-contain px-3.5 py-3 text-left text-xs text-foreground shadow-panel select-text">
+                {content}
+              </div>
             </div>,
             document.body,
           )

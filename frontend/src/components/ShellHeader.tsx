@@ -1,9 +1,11 @@
-﻿import { useEffect, useRef, useState } from "react";
+﻿import { useState } from "react";
+import { createPortal } from "react-dom";
 import type { AppTab, Currency, EventConnectionState, ThemeMode, UsageMeta } from "../types";
 import { fmtRelativeIso } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { Button } from "./Button";
 import { ProviderMark } from "./ProviderMark";
+import { useDropdownMenu } from "./useDropdownMenu";
 import {
   BrandMark,
   IconBlocks,
@@ -49,25 +51,12 @@ export function ShellHeader({
 }: ShellHeaderProps) {
   const { lang, toggleLang, t } = useI18n();
   const [statusOpen, setStatusOpen] = useState(false);
-  const popoverRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!statusOpen) return undefined;
-    const onPointerDown = (event: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
-        setStatusOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setStatusOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [statusOpen]);
+  const {
+    containerRef: statusContainerRef,
+    triggerRef: statusTriggerRef,
+    menuRef: statusMenuRef,
+    onKeyDown: onStatusKeyDown,
+  } = useDropdownMenu(statusOpen, setStatusOpen, "dialog");
 
   const navItems: { id: AppTab; label: string; icon: typeof IconOverview }[] = [
     { id: "usage", label: t("nav_usage"), icon: IconInsights },
@@ -162,11 +151,13 @@ export function ShellHeader({
           </Button>
 
           {/* Live service & per-device tool status pill + popover */}
-          <div ref={popoverRef} className="relative">
+          <div ref={statusContainerRef} onKeyDown={onStatusKeyDown} className="relative">
             <Button
+              ref={statusTriggerRef}
               variant="surface"
               active={statusOpen}
               aria-expanded={statusOpen}
+              aria-haspopup="dialog"
               aria-label={`${t("devices_and_sources")}：${statusText}`}
               onClick={() => setStatusOpen((prev) => !prev)}
               title={t("devices_and_sources")}
@@ -175,8 +166,14 @@ export function ShellHeader({
               <span aria-live="polite" className="num sr-only sm:not-sr-only">{statusText}</span>
             </Button>
 
-            {statusOpen ? (
-              <div className="tp-well absolute right-0 top-10 z-50 max-h-[75dvh] w-[22rem] max-w-[92vw] overflow-y-auto overscroll-contain p-3.5 text-xs shadow-panel">
+            {statusOpen && typeof document !== "undefined"
+              ? createPortal(
+                  <div
+                    ref={statusMenuRef}
+                    role="dialog"
+                    aria-label={t("service_status")}
+                    className="tp-well tp-popover-panel fixed z-[80] max-h-[min(75dvh,var(--menu-height,75dvh))] w-[22rem] max-w-[min(92vw,var(--menu-available))] overflow-y-auto overscroll-contain p-3.5 text-xs shadow-panel select-text"
+                  >
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <span className="font-semibold text-foreground">{t("service_status")}</span>
                   <div className="flex items-center gap-2">
@@ -293,8 +290,10 @@ export function ShellHeader({
                   <div className="font-medium text-foreground">{t("update_channel_title")}</div>
                   <p className="mt-0.5">{t("update_channel_summary")}</p>
                 </div>
-              </div>
-            ) : null}
+                  </div>,
+                  document.body,
+                )
+              : null}
           </div>
 
           <Button

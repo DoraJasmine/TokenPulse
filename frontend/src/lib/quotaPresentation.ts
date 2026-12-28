@@ -842,7 +842,7 @@ export function splitGroupedOverflowRow<T>(
   return { gridEntries: [...entries], fullWidthEntry: null };
 }
 
-/** Decoupled layout: independent account grid on the left + fixed-width sticky timeline sidebar on the right. */
+/** Decoupled layout: independent account grid on the left + fixed-width static timeline sidebar on the right. */
 export function quotaPrimaryLayout(count: number, hasResets: boolean): {
   layoutClass: string;
   cardsClass: string;
@@ -859,7 +859,6 @@ export function quotaPrimaryLayout(count: number, hasResets: boolean): {
   return {
     layoutClass: `${ACCOUNT_GRID} [@container_quota_(min-width:920px)]:grid-cols-[minmax(0,1fr)_clamp(300px,28%,340px)]`,
     cardsClass,
-    timelineClass:
-      "self-start top-14 [.shell-sidebar_&]:top-0 [@container_quota_(min-width:920px)]:sticky",
+    timelineClass: "self-start",
   };
 }

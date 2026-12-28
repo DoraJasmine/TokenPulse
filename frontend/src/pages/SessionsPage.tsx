@@ -1703,7 +1703,7 @@ export function SessionsPage({
               autoComplete="off"
               aria-label="搜索会话标题、短 ID、工作区或子代理"
               placeholder="搜索标题、短 ID 或工作区…"
-              className="h-[29px] w-full rounded-[var(--control-radius)] border border-border/80 bg-[hsl(var(--control-surface))] pl-7 pr-7 text-xs text-foreground transition-colors placeholder:text-muted-foreground/70 focus-visible:border-primary/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              className="h-7 w-full rounded-[var(--control-radius)] border border-border/80 bg-[hsl(var(--control-surface))] pl-7 pr-7 text-xs text-foreground transition-colors placeholder:text-muted-foreground/70 focus-visible:border-primary/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
             />
             {searchInput ? (
               <button
@@ -1766,8 +1766,13 @@ export function SessionsPage({
       ) : null}
 
       {/* Empty State */}
-      {!loading && data && !hasVisibleList ? (
-        <section className="tp-well flex flex-col items-center justify-center gap-2.5 px-6 py-14 text-center">
+      {data && !hasVisibleList ? (
+        <section
+          aria-busy={loading}
+          className={`tp-well flex flex-col items-center justify-center gap-2.5 px-6 py-14 text-center transition-opacity duration-150 ${
+            loading ? "opacity-60" : ""
+          }`}
+        >
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-foreground/[0.05] text-muted-foreground">
             <IconSessions size={20} />
           </div>
@@ -1798,11 +1803,12 @@ export function SessionsPage({
       ) : null}
 
       {/* Direction A Main Workspace (full width until a row is clicked) */}
-      {!loading && hasVisibleList ? (
+      {hasVisibleList ? (
         <div
-          className={`grid grid-cols-1 items-start gap-[18px] ${
-            selectedSession ? "xl:grid-cols-[minmax(0,1.5fr)_396px]" : ""
-          }`}
+          aria-busy={loading}
+          className={`grid grid-cols-1 items-start gap-[18px] transition-opacity duration-150 ${
+            loading ? "opacity-60" : ""
+          } ${selectedSession ? "xl:grid-cols-[minmax(0,1.5fr)_396px]" : ""}`}
         >
           {/* Left: Airy Linear-Grade List + Sub-Session Tree */}
           <div className="flex min-w-0 flex-col gap-3.5">

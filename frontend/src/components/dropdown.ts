@@ -47,3 +47,51 @@ export function dropdownPosition(
     maxHeight: upward ? space.above : space.below,
   };
 }
+
+export function dropdownTransformOrigin(
+  trigger: Pick<DOMRect, "left" | "right">,
+  menuLeft: number,
+  menuWidth: number,
+  upward: boolean,
+  align: "left" | "right" | "dialog" = "left",
+): string {
+  const anchorEdge =
+    align === "right"
+      ? trigger.right
+      : align === "dialog"
+        ? (trigger.left + trigger.right) / 2
+        : trigger.left;
+  const x = Math.round(Math.max(0, Math.min(menuWidth, anchorEdge - menuLeft)));
+  return `${x}px ${upward ? "100%" : "0%"}`;
+}
+
+export interface TreeNodeLike {
+  parentNode: TreeNodeLike | null;
+}
+
+/**
+ * Checks whether `target` belongs to a menu's logical subtree, following portal
+ * owner edges (`menu -> owning container`) so nested portaled dropdowns inside
+ * dialog popovers (e.g. FilterDropdown inside "More filters") do not dismiss
+ * their parent popover on focus or pointer interaction.
+ */
+export function isWithinMenuTree<T extends TreeNodeLike>(
+  target: T | null,
+  rootContainer: T,
+  rootMenu: T,
+  owners: WeakMap<T, T>,
+): boolean {
+  let node: T | null = target;
+  const visited = new Set<T>();
+  while (node && !visited.has(node)) {
+    visited.add(node);
+    if (node === rootContainer || node === rootMenu) return true;
+    const owner = owners.get(node);
+    if (owner) {
+      node = owner;
+      continue;
+    }
+    node = node.parentNode as T | null;
+  }
+  return false;
+}

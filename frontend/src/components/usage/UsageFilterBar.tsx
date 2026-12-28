@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { RangePreset } from "../../types";
 import { Button, FilterTrigger } from "../Button";
 import { FilterDropdown, SingleSelect, type FilterOption } from "../FilterDropdown";
@@ -200,39 +201,42 @@ export function UsageFilterBar({
             {extraCount > 0 ? `更多筛选 · ${extraCount}` : "更多筛选"}
           </span>
         </FilterTrigger>
-        {moreOpen ? (
-          <div
-            ref={moreMenu.menuRef}
-            role="dialog"
-            aria-label="更多筛选"
-            className="tp-well absolute left-0 top-9 z-50 w-[260px] max-w-[var(--menu-available)] space-y-2.5 p-3 shadow-panel"
-          >
-            <div className="space-y-1">
-              <div className="t-micro">工作区</div>
-              <FilterDropdown
-                allLabel="全部工作区"
-                ariaLabel="筛选工作区"
-                searchable
-                searchPlaceholder="搜索工作区…"
-                value={workspacesSel}
-                onChange={onChangeWorkspaces}
-                options={workspaceOptions}
-              />
-            </div>
-            <div className="space-y-1">
-              <div className="t-micro">模型</div>
-              <FilterDropdown
-                allLabel="全部模型"
-                ariaLabel="筛选模型"
-                searchable
-                searchPlaceholder="搜索模型…"
-                value={modelsSel}
-                onChange={onChangeModels}
-                options={modelOptions}
-              />
-            </div>
-          </div>
-        ) : null}
+        {moreOpen && typeof document !== "undefined"
+          ? createPortal(
+              <div
+                ref={moreMenu.menuRef}
+                role="dialog"
+                aria-label="更多筛选"
+                className="tp-well tp-popover-panel fixed z-[75] w-[260px] max-w-[var(--menu-available)] space-y-2.5 p-3 shadow-panel"
+              >
+                <div className="space-y-1">
+                  <div className="t-micro">工作区</div>
+                  <FilterDropdown
+                    allLabel="全部工作区"
+                    ariaLabel="筛选工作区"
+                    searchable
+                    searchPlaceholder="搜索工作区…"
+                    value={workspacesSel}
+                    onChange={onChangeWorkspaces}
+                    options={workspaceOptions}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="t-micro">模型</div>
+                  <FilterDropdown
+                    allLabel="全部模型"
+                    ariaLabel="筛选模型"
+                    searchable
+                    searchPlaceholder="搜索模型…"
+                    value={modelsSel}
+                    onChange={onChangeModels}
+                    options={modelOptions}
+                  />
+                </div>
+              </div>,
+              document.body,
+            )
+          : null}
       </div>
 
       <div className="tp-usage-actions ml-auto flex shrink-0 items-center gap-2">

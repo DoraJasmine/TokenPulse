@@ -1,4 +1,4 @@
-﻿import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "../Button";
 import { SingleSelect } from "../FilterDropdown";
 import { HoverCard } from "../HoverCard";
@@ -198,7 +198,10 @@ export function QuotaDetails({
       {!selected ? <p className="t-caption pt-4">没有可查看的额度窗口。</p> : null}
 
       {selected ? (
-        <Fragment key={`${deviceId}:${selected.value}`}>
+        <div
+          aria-busy={samplesReq.refreshing}
+          className={samplesReq.refreshing && rawSamples ? "opacity-70 transition-opacity duration-150" : undefined}
+        >
           <QuotaTrendPanel
             windowKind={selected?.value}
             metric={metric}
@@ -220,7 +223,7 @@ export function QuotaDetails({
             open={recordsOpen}
             onClose={() => setRecordsOpen(false)}
           />
-        </Fragment>
+        </div>
       ) : null}
     </section>
   );

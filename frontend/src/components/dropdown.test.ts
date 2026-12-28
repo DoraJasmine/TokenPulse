@@ -1,6 +1,6 @@
 ﻿import assert from "node:assert/strict";
 import test from "node:test";
-import { activeOption, coversOptions, dropdownPosition, dropdownSpace, toggleOption } from "./dropdown.ts";
+import { activeOption, coversOptions, dropdownPosition, dropdownSpace, dropdownTransformOrigin, isWithinMenuTree, toggleOption, type TreeNodeLike } from "./dropdown.ts";
 
 const ids = new Set(["a", "b", "c"]);
 
@@ -50,4 +50,30 @@ test("should stay below when a short menu fits or neither side fits and below is
   assert.deepEqual(dropdownPosition(space, 150, 320, 430), {
     left: 430, upward: false, maxHeight: 260,
   });
+});
+
+test("should derive transform-origin from trigger anchor edge and flipped side", () => {
+  assert.equal(dropdownTransformOrigin(trigger, 430, 200, false, "left"), "0px 0%");
+  assert.equal(dropdownTransformOrigin(trigger, 380, 200, false, "right"), "200px 0%");
+  assert.equal(dropdownTransformOrigin(trigger, 352, 240, true, "left"), "78px 100%");
+  assert.equal(dropdownTransformOrigin(trigger, 400, 200, true, "dialog"), "105px 100%");
+});
+
+test("isWithinMenuTree treats nested portaled dropdowns as inside their parent popover", () => {
+  const body: TreeNodeLike = { parentNode: null };
+  const parentContainer: TreeNodeLike = { parentNode: body };
+  const parentMenu: TreeNodeLike = { parentNode: body };
+  const childContainer: TreeNodeLike = { parentNode: parentMenu };
+  const childMenu: TreeNodeLike = { parentNode: body };
+  const childOption: TreeNodeLike = { parentNode: childMenu };
+  const outsideNode: TreeNodeLike = { parentNode: body };
+
+  const owners = new WeakMap<TreeNodeLike, TreeNodeLike>([
+    [parentMenu, parentContainer],
+    [childMenu, childContainer],
+  ]);
+
+  assert.equal(isWithinMenuTree(childOption, parentContainer, parentMenu, owners), true);
+  assert.equal(isWithinMenuTree(childMenu, parentContainer, parentMenu, owners), true);
+  assert.equal(isWithinMenuTree(outsideNode, parentContainer, parentMenu, owners), false);
 });

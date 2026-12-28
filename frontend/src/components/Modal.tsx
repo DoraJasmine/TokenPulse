@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 interface ModalProps {
@@ -47,6 +47,24 @@ export function Modal({
   const id = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const backdropDown = useRef(false);
+  const [rendered, setRendered] = useState(open);
+
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      return;
+    }
+    if (!rendered) return;
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      setRendered(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setRendered(false), 110);
+    return () => window.clearTimeout(timer);
+  }, [open, rendered]);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -103,10 +121,12 @@ export function Modal({
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [open, id, closeDisabled, onClose]);
 
-  if (!open) return null;
+  if (!rendered) return null;
+  const stateAttr = open ? "open" : "closing";
   return createPortal(
     <div
-      className={`fixed inset-0 z-[70] flex justify-center bg-[var(--overlay-scrim)] px-4 ${
+      data-state={stateAttr}
+      className={`tp-modal-backdrop fixed inset-0 z-[70] flex justify-center bg-[var(--overlay-scrim)] px-4 ${
         align === "top" ? "items-start pt-[10dvh]" : "items-center"
       }`}
       onMouseDown={(event) => {
@@ -121,13 +141,14 @@ export function Modal({
     >
       <div
         ref={panelRef}
+        data-state={stateAttr}
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy}
         aria-describedby={describedBy}
         aria-label={ariaLabel}
         tabIndex={-1}
-        className={`tp-well max-h-[90dvh] w-full overflow-y-auto overscroll-contain shadow-[var(--shadow-panel)] ${widthClassName} ${panelClassName}`}
+        className={`tp-well tp-modal-panel max-h-[90dvh] w-full overflow-y-auto overscroll-contain shadow-[var(--shadow-panel)] ${widthClassName} ${panelClassName}`}
       >
         {children}
       </div>

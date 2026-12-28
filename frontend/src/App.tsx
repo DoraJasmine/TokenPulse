@@ -38,6 +38,7 @@ import { FilterDropdown } from "./components/FilterDropdown";
 import { GlobalTooltip } from "./components/GlobalTooltip";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { hasOpenModal } from "./components/Modal";
+import { DelayedFallback } from "./hooks/useDelayedFlag";
 import {
   checkUpdatesOnStartup,
   dismissUpdateVersion,
@@ -642,7 +643,7 @@ export function App() {
       ) : null}
 
       <PageErrorBoundary key={route.tab === "settings" ? "settings" : deviceRevision} resetKey={`${route.tab}:${route.sessionDetail?.sessionId ?? ""}`}>
-        <Suspense fallback={<div role="status" className="p-4 text-xs text-muted-foreground">加载中…</div>}>
+        <Suspense fallback={<DelayedFallback />}>
           {route.tab === "usage" ? (
             <UsagePage
               meta={meta}

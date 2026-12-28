@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson } from "../lib/api";
 import { Button } from "./Button";
 import { SingleSelect } from "./FilterDropdown";
+import { MiddleTruncate } from "./MiddleTruncate";
 import { SegmentedTabs } from "./SegmentedControl";
 import { Switch } from "./Switch";
 import {
@@ -2762,9 +2763,11 @@ aria-label="远程节点访问令牌（Token）"
 
                   {/* Row 2: Tunnel endpoint + linked dependent visibility switch */}
                   <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-2.5 text-[11.5px] text-muted-foreground">
-                    <span title={endpointText} className="num min-w-0 truncate font-mono text-[11px]">
-                      {endpointText}
-                    </span>
+                    <MiddleTruncate
+                      text={endpointText}
+                      maxChars={54}
+                      className="num min-w-0 font-mono text-[11px]"
+                    />
                     {!readOnly ? (
                       <div className="flex shrink-0 items-center gap-2">
                         <span className="text-[11px]">

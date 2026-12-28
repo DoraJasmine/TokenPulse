@@ -592,7 +592,9 @@ export function ExtensionsPage({
 
   useEffect(() => {
     activeKeyRef.current = devicesKey;
-    setData(extensionsPageStore.devicesKey === devicesKey ? extensionsPageStore.data : null);
+    if (extensionsPageStore.devicesKey === devicesKey && extensionsPageStore.data) {
+      setData(extensionsPageStore.data);
+    }
     load();
     return () => {
       activeKeyRef.current = null;
@@ -1376,7 +1378,10 @@ export function ExtensionsPage({
         </div>
       </section>
 
-      <div className="min-w-0">
+      <div
+        aria-busy={loading}
+        className={`min-w-0 transition-opacity duration-150 ${loading && data ? "opacity-65" : ""}`}
+      >
         {loading && !data ? (
           <div className="space-y-3">
             <div className="skeleton h-40 w-full" />

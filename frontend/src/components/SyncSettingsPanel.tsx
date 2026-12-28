@@ -7,6 +7,7 @@ import { Input } from "./Input";
 import { SegmentedTabs } from "./SegmentedControl";
 import { SingleSelect } from "./FilterDropdown";
 import { Switch } from "./Switch";
+import { DelayedFallback } from "../hooks/useDelayedFlag";
 
 const RemoteNodePanel = lazy(() =>
   import("./RemoteNodePanel").then((m) => ({ default: m.RemoteNodePanel })),
@@ -534,7 +535,7 @@ export function SyncSettingsPanel({
       />
 
       {activeTab === "remote" ? (
-        <Suspense fallback={<div role="status" className="p-4 text-xs text-muted-foreground">加载中…</div>}>
+        <Suspense fallback={<DelayedFallback />}>
           <RemoteNodePanel
             readOnly={readOnly}
             deviceName={saved?.deviceName || draft?.deviceName}

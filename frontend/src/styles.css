@@ -64,13 +64,62 @@
     background-color: hsl(var(--segment-thumb));
   }
   .tp-dropdown {
-    @apply absolute z-50 flex flex-col overflow-hidden border border-border bg-popover text-popover-foreground shadow-panel;
+    @apply fixed z-[80] flex flex-col overflow-hidden border border-border bg-popover text-popover-foreground shadow-panel;
     border-radius: var(--control-radius);
     width: max-content;
     min-width: var(--menu-min-width);
     max-width: min(280px, var(--menu-available));
     max-height: var(--menu-height, 100vh);
-    animation: pop-in 160ms var(--ease-out) both;
+    animation: pop-in var(--duration-sm) var(--ease-out) both;
+  }
+  .tp-dropdown[data-side="top"] {
+    animation-name: pop-in-up;
+  }
+  .tp-popover-panel {
+    animation: pop-in var(--duration-sm) var(--ease-out) both;
+  }
+  .tp-popover-panel[data-side="top"] {
+    animation-name: pop-in-up;
+  }
+  .tp-tooltip-enter {
+    animation: tooltip-in-down var(--duration-xs) var(--ease-out) both;
+  }
+  .tp-tooltip-enter[data-side="top"] {
+    animation-name: tooltip-in-up;
+  }
+  .tp-hovercard-enter {
+    animation: pop-in var(--duration-sm) var(--ease-out) both;
+  }
+  .tp-hovercard-enter[data-side="top"] {
+    animation-name: pop-in-up;
+  }
+  .tp-hovercard-bridge {
+    position: relative;
+  }
+  .tp-hovercard-bridge::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 10px;
+  }
+  .tp-hovercard-bridge[data-side="bottom"]::before {
+    top: -10px;
+  }
+  .tp-hovercard-bridge[data-side="top"]::before {
+    bottom: -10px;
+  }
+  .tp-modal-backdrop {
+    animation: dialog-fade-in var(--duration-sm) var(--ease-out) both;
+  }
+  .tp-modal-backdrop[data-state="closing"] {
+    animation: dialog-fade-out 110ms var(--ease-in) both;
+  }
+  .tp-modal-panel {
+    animation: modal-panel-in 180ms var(--ease-out) both;
+  }
+  .tp-modal-panel[data-state="closing"] {
+    animation: modal-panel-out 110ms var(--ease-in) both;
   }
   .tp-options {
     @apply min-h-0 max-h-64 overflow-y-auto overscroll-contain p-1;
@@ -360,6 +409,11 @@
     --ring: 222 91% 63%;
     --radius: 0.75rem;
     --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-in: cubic-bezier(0.42, 0, 1, 1);
+    --ease-in-out: cubic-bezier(0.42, 0, 0.58, 1);
+    --duration-xs: 120ms;
+    --duration-sm: 160ms;
+    --duration-md: 220ms;
 
     /* 凹槽分段滑块 & 图表辅助语义 */
     --control-radius: 8px;
@@ -568,8 +622,8 @@
 
   html {
     color-scheme: dark;
-    /* Always reserve scrollbar gutter so open menus never change viewport width. */
-    scrollbar-gutter: stable both-edges;
+    /* Reserve scrollbar gutter on the scrollbar edge so menus/modals never shift viewport width. */
+    scrollbar-gutter: stable;
     line-break: strict;
   }
 
@@ -896,6 +950,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .tp-dropdown,
+  .tp-popover-panel,
+  .tp-tooltip-enter,
+  .tp-hovercard-enter,
+  .tp-modal-backdrop,
+  .tp-modal-panel,
   .tp-filter-progress::after,
   .tp-hero-settle,
   .tp-plot-crossfade {
@@ -912,16 +971,70 @@
   animation: page-in 180ms var(--ease-out) both;
 }
 
-/* Popper entrance (Select / Tooltip / combobox panel): opacity + 4px lift.
-   Transform is safe here because Radix positions the wrapper, not this element. */
+/* Popper entrance (Select / Tooltip / combobox panel): origin-aware directional lift. */
 @keyframes pop-in {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.98);
+    transform: translateY(-4px) scale(0.97);
   }
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+@keyframes pop-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes tooltip-in-down {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes tooltip-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes modal-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes modal-panel-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
   }
 }
 

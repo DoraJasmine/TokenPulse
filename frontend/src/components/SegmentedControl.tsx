@@ -59,11 +59,20 @@ export function SegmentedTabs<T extends string>({
             type="button"
             aria-pressed={active}
             onClick={() => onChange(opt.value)}
-            className={`relative inline-flex h-6 max-w-full touch-manipulation items-center gap-1.5 whitespace-nowrap px-2.5 text-xs motion-safe:transition-[color,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 motion-safe:active:scale-[0.98] ${
+            className={`relative inline-grid h-6 max-w-full touch-manipulation place-items-center whitespace-nowrap px-2.5 text-xs motion-safe:transition-[color,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 motion-safe:active:scale-[0.98] ${
               active ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            {opt.label}
+            {/* Reserve medium-weight width in both states so selecting a tab never shifts neighbors. */}
+            <span
+              aria-hidden="true"
+              className="pointer-events-none invisible col-start-1 row-start-1 inline-flex select-none items-center gap-1.5 font-medium"
+            >
+              {opt.label}
+            </span>
+            <span className="col-start-1 row-start-1 inline-flex items-center gap-1.5">
+              {opt.label}
+            </span>
           </button>
         );
       })}

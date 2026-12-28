@@ -24,6 +24,7 @@ import {
 } from "../lib/desktop";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
+import { MiddleTruncate } from "../components/MiddleTruncate";
 import { SegmentedTabs } from "../components/SegmentedControl";
 import { SingleSelect } from "../components/FilterDropdown";
 import { ProviderMark } from "../components/ProviderMark";
@@ -937,7 +938,7 @@ export function SettingsPage({
                     当前全部使用内置参考价。可点击「新增一行」，或从下方目录导入参考价。
                   </p>
                 ) : (
-                  <div className="overflow-x-auto has-[[aria-expanded=true]]:pb-20">
+                  <div className="overflow-x-auto">
                     <table className="w-full border-collapse text-xs">
                       <thead className={tableHeadCls}>
                         <tr>
@@ -1615,9 +1616,12 @@ function AliasRow({
     <li className="flex items-center justify-between gap-3 py-2 text-xs">
       <div className="flex min-w-0 items-baseline gap-2">
         <span className="shrink-0 font-medium text-foreground">{primary}</span>
-        <span className="truncate font-mono text-[11px] text-muted-foreground" title={secondary} translate="no">
-          {secondary}
-        </span>
+        <MiddleTruncate
+          text={secondary}
+          maxChars={52}
+          className="font-mono text-[11px] text-muted-foreground"
+          translate="no"
+        />
       </div>
       {onRemove ? (
         <button

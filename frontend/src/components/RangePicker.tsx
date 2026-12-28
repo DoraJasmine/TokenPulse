@@ -1,4 +1,5 @@
 ﻿import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { Button, FilterTrigger } from "./Button";
 import { useDropdownMenu } from "./useDropdownMenu";
 import type { RangePreset } from "../types";
@@ -196,27 +197,30 @@ export function RangePicker({
         <span className="num min-w-0 truncate">{label}</span>
       </FilterTrigger>
 
-      {open ? (
-        <div
-          role="dialog"
-          aria-label="自定义时间范围"
-          ref={menuRef}
-          tabIndex={-1}
-          className="tp-well absolute z-50 max-h-[min(78vh,var(--menu-height,78vh))] w-[564px] max-w-[var(--menu-available)] overflow-auto overscroll-contain p-4 shadow-panel focus:outline-none"
-        >
-          <RangeForm
-            range={range}
-            customFrom={customFrom}
-            customTo={customTo}
-            savedLive={liveEnd}
-            onApply={(bounds) => {
-              onApplyCustom(bounds);
-              close();
-            }}
-            onCancel={close}
-          />
-        </div>
-      ) : null}
+      {open && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              role="dialog"
+              aria-label="自定义时间范围"
+              ref={menuRef}
+              tabIndex={-1}
+              className="tp-well tp-popover-panel fixed z-[80] max-h-[min(78vh,var(--menu-height,78vh))] w-[564px] max-w-[var(--menu-available)] overflow-auto overscroll-contain p-4 shadow-panel focus:outline-none"
+            >
+              <RangeForm
+                range={range}
+                customFrom={customFrom}
+                customTo={customTo}
+                savedLive={liveEnd}
+                onApply={(bounds) => {
+                  onApplyCustom(bounds);
+                  close();
+                }}
+                onCancel={close}
+              />
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }
@@ -365,7 +369,7 @@ function RangeForm({
   )?.ms ?? midnightOf(cal.y, cal.m, 1);
 
   useLayoutEffect(() => {
-    if (pickerMode === "date" && cal.focusDay != null) dayRef.current?.focus();
+    if (pickerMode === "date" && cal.focusDay != null) dayRef.current?.focus({ preventScroll: true });
   }, [cal, pickerMode]);
 
   const moveDay = (event: KeyboardEvent<HTMLButtonElement>, ms: number) => {

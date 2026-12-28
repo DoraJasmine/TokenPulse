@@ -220,7 +220,7 @@ TokenPulse 是本地优先的桌面观测工作台。界面承载的是长时间
 sticky top-14 [.shell-sidebar_&]:top-0
 ```
 
-当前使用点：`UsageFilterBar`（筛选栏）、`SessionDetailView`（详情工具条）、`QuotaResetTimeline`（额度页右侧时间线）、`SettingsPage`（保存反馈条，桌面壳下为 `top-2`）。与之配套的锚点偏移：`main [id] { scroll-margin-top: 72px }`，`.shell-sidebar main [id]` 为 `16px`；设置页侧导航 `.tp-settings-nav { top: 72px }`，桌面壳下 `16px`。
+当前使用点：`UsageFilterBar`（筛选栏）、`SessionDetailView`（详情工具条）、`SettingsPage`（保存反馈条，桌面壳下为 `top-2`）。额度页右侧「即将重置」时间线 `QuotaResetTimeline` 保持静态布局（`self-start`），不吸顶随滚动移动。与之配套的锚点偏移：`main [id] { scroll-margin-top: 72px }`，`.shell-sidebar main [id]` 为 `16px`；设置页侧导航 `.tp-settings-nav { top: 72px }`，桌面壳下 `16px`。
 
 吸顶元素的背景必须是不透明实色：筛选栏 `bg-background`，表格 `thead` `bg-[hsl(var(--table-head))]`，会话工具条 `bg-[hsl(var(--table-head))]`，设置反馈条 `bg-popover`。全站 `backdrop-blur` 仅出现在 `GlobalTooltip`、`Modal` 遮罩与趋势图浮动提示三处浮层。
 
@@ -286,7 +286,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
 | `accounts` | `600px <= width < 1180px` | `.tp-accounts-grid` | 4 单位 |
 | `accounts` | `1180px <= width < 1760px` | `.tp-accounts-grid` | 6 单位 |
 | `accounts` | `>= 1760px` | `.tp-accounts-grid` | 8 单位 |
-| `quota` | `>= 920px` | 账号区 + 时间线包装 | `minmax(0,1fr) clamp(300px, 28%, 340px)`；时间线 `sticky` |
+| `quota` | `>= 920px` | 账号区 + 时间线包装 | `minmax(0,1fr) clamp(300px, 28%, 340px)`；时间线 `self-start` 静态驻留 |
 | `acard` | `max-width: 360px` | `.t-quota-value`、`.tp-quota-window` | 数值 14px/18px，窗口左右内边距 10px |
 | `acard` | `max-width: 260px` | `.tp-quota-windows` | 两窗口上下堆叠，用顶部细线分隔 |
 | `acard` | `max-width: 360px` | `PlanTierBadge` | 完整套餐名切换为短标签 |
@@ -342,7 +342,7 @@ sticky top-14 [.shell-sidebar_&]:top-0
 1. **页头与状态条**：`<h1>官方额度</h1>`、`fetchedAt`、刷新按钮；错误 / 采样错误 / 未就绪提示为 `role="alert"` 横幅。
 2. **全设备直呈的主区**（`quota` 容器）：顶部不设设备筛选条，直接呈现全部可见设备。同账号跨设备自动合并：按 `provider::accountKey` 分组，代表卡按「实时优先 → `fetchedAt` 较新 → 本机」选取，其余设备折叠为 `DeviceChipList`，重复卡片折叠为「已自动折叠 N 张同账号设备卡片」。
    - 左：账号区（`accounts` 容器 + `.tp-accounts-grid`，`items-start`，2 / 4 / 6 / 8 单位等高网格）。
-   - 右：`QuotaResetTimeline`「即将重置」时间线（`quota >= 920px` 时 `clamp(300px,28%,340px)` 固定列并吸顶；只统计活跃账号，默认显示前 6 项，其余折叠；与账号卡双向点击联动）。
+   - 右：`QuotaResetTimeline`「即将重置」时间线（`quota >= 920px` 时 `clamp(300px,28%,340px)` 固定列静态驻留、不随滚动吸顶；只统计活跃账号，默认显示前 6 项，其余折叠；与账号卡双向点击联动）。
 3. **账号卡**（`.tp-quota-card`，`acard` 容器）：`30×30px` `.tp-quota-icon-tile` 内居中 `20px` `ProviderMark` + `13px` 标题 + 左上角 `.tp-quota-card-glow` 微光 + 右上角 `24×24px` 展开触发器（`tp-quota-card-trigger`，`after:absolute after:inset-0` 使整卡可点）；第二行 `DeviceChipList` 与状态胶囊。窗口按家族分组：`partitionProviderWindows` 保留主窗口（`session` / `5h`、`weekly` / `7d` 或 `usedPercent > 0.05` 的窗口），其余折叠为 `+N 窗`；Antigravity 在同时存在 Gemini 与 Claude 两个家族且窗口数 `>= 3` 时以 `groupProviderWindows` 切换为 4 列分组矩阵。数据源未返回的窗口渲染 `MissingQuotaSlot`（标题 + `.tp-quota-track-dashed` 2px 虚线轨 + 「暂未上报」+ `aria-label` 说明「不代表 0%」）。
 4. **历史切换账号卡**：保留在主网格中，`.tp-quota-card-historical`（无微光，图标底座为 `foreground/5%`），徽章「已切换」，提供「隐藏 / 移除」。
 5. **未就绪的额度来源**：单一 `.tp-well` 透明行列表，按 `unavailableUrgencyRank`（0–3）排序，低紧迫项超出 3 行折叠；提供「重试」或跳转 `#quota-config` 的「去配置」。
@@ -419,8 +419,8 @@ sticky top-14 [.shell-sidebar_&]:top-0
 
 - `FilterDropdown`（多选）：`options`、`value: string[]`、`onChange`、`allLabel`、`searchable?`、`triggerIcon?`；列表 `role="listbox"` + `aria-multiselectable="true"`，选项 `role="option"` + `aria-selected`。`searchable && options.length > 8` 时显示搜索框（`h-7`）。
 - `SingleSelect`（单选）：`value`、`onChange`、`options: { value; label; meta?; icon?; badge? }[]`、`placeholder?`、`align?: "left" | "right"`、`disabled?`、`searchable?`。
-- 面板 `.tp-dropdown`（`absolute z-50`，`bg-popover`，`shadow-panel`，`min-width: var(--menu-min-width)`，`max-width: min(280px, var(--menu-available))`，`pop-in 140ms`），选项 `.tp-option` 高 `30px`，选中项 `bg-accent text-accent-foreground`。计数右对齐、不拼接括号。
-- 键盘：`Escape` 关闭并把焦点还给触发器；`ArrowDown / ArrowUp` 在 `[role=option]` 间循环（菜单关闭时先打开）；输入法组合中（`isComposing` 或 `keyCode 229`）忽略；外部 `pointerdown` / `focusin` 关闭；`ResizeObserver` + `scroll / resize` 在下方空间不足时向上翻转并做水平夹取。
+- 面板 `.tp-dropdown` 通过 `createPortal(..., document.body)` 渲染（`fixed z-[80]`，`bg-popover`，`shadow-panel`，`min-width: var(--menu-min-width)`，`max-width: min(280px, var(--menu-available))`，`pop-in` / `pop-in-up` 160ms，并由 `dropdownTransformOrigin` 按最终翻转与对齐边动态设置 `transform-origin`），选项 `.tp-option` 高 `32px`，选中项 `bg-accent text-accent-foreground`。计数右对齐、不拼接括号。
+- 键盘：`Escape` 捕获关闭并把焦点还给触发器；`ArrowDown / ArrowUp` 在 `[role=option]` 间循环且使用 `focus({ preventScroll: true })` 避免外层滚动；输入法组合中（`isComposing` 或 `keyCode 229`）忽略；外部 `pointerdown` / `focusin` 或外层滚动关闭；`ResizeObserver` + `resize` 在下方空间不足时向上翻转并做水平夹取。
 - 禁止用原生 `<select>` 或手写下拉替代。
 
 #### `RangePicker`（`components/RangePicker.tsx`）
@@ -429,14 +429,14 @@ sticky top-14 [.shell-sidebar_&]:top-0
 
 #### `HoverCard`（`components/HoverCard.tsx`）
 
-- Props：`trigger`、`content`、`widthClassName?`（默认 `w-[360px] max-w-[92vw]`）、`openDelayMs? = 180`、`closeDelayMs? = 140`、`className?`、`disabled?`。
-- Portal 到 `document.body`，`.tp-well shadow-panel z-[70]`，`role="tooltip"`，触发元素 `aria-describedby`。滚动期间（`isScrollHoverSuppressed()`）不响应指针打开，滚动开始即关闭（`subscribeScrollStart`）；视口防裁切；`Escape`、外部滚动、`resize` 关闭。
+- Props：`trigger`、`content`、`widthClassName?`（默认 `w-[360px] max-w-[92vw]`）、`openDelayMs? = 360`、`closeDelayMs? = 260`、`className?`、`disabled?`。
+- Portal 到 `document.body`，外层 `.tp-hovercard-bridge`（`z-[70]`，提供覆盖 6px 间隙的透明桥接区，全局互斥单例，按方向设置 `transform-origin` 与 `tp-hovercard-enter`），内层 `.tp-well shadow-panel`；`role="tooltip"`，触发元素 `aria-describedby`。滚动期间（`isScrollHoverSuppressed()`）不响应指针打开，滚动开始即关闭（`subscribeScrollStart`）；视口防裁切；`Escape`、外部滚动、`resize` 关闭。
 - 用途：完整账号、采样明细、完整套餐名、到期分布、缓存命中明细、设备列表等富信息。**禁止**把需要交互的表单放进 `HoverCard`（用 `Modal`）。
 
 #### `Modal`（`components/Modal.tsx`）
 
 - Props：`open? = true`、`onClose`、`closeDisabled?`、`labelledBy? / describedby? / ariaLabel?`、`widthClassName? = "max-w-lg"`、`align?: "center" | "top"`、`initialFocusRef?`、`panelClassName?`。
-- `createPortal` 到 `document.body`，`role="dialog" aria-modal="true"`，遮罩 `bg-[var(--overlay-scrim)] backdrop-blur-[2px]`，面板 `max-h-[90dvh] overflow-y-auto overscroll-contain`，入场 `dialog-fade-in`（仅透明度）。
+- `createPortal` 到 `document.body`，`role="dialog" aria-modal="true"`，遮罩 `.tp-modal-backdrop`（`bg-[var(--overlay-scrim)]`，入场 `dialog-fade-in 160ms` / 退场 `dialog-fade-out 110ms`），面板 `.tp-modal-panel`（`max-h-[90dvh] overflow-y-auto overscroll-contain`，入场 `modal-panel-in 180ms` / 退场 `modal-panel-out 110ms`，`prefers-reduced-motion` 下关闭位移动效）。
 - 模块级栈：新弹窗把上一面板或 `#root` 设为 `inert`；焦点移入（`initialFocusRef` 或首个可聚焦元素），关闭后还给开启者；仅栈顶响应 `Escape`；`Tab / Shift+Tab` 在弹窗内闭环；`mousedown` 与 `mouseup` 均在遮罩上才关闭（防拖选误关）。全局快捷键通过 `hasOpenModal()` 让位。
 - 所有确认、编辑、详情弹窗与命令面板必须基于 `Modal`；禁止 `window.confirm` 或无 `role="dialog"` 的手写浮层。
 
@@ -529,11 +529,13 @@ sticky top-14 [.shell-sidebar_&]:top-0
 
 ### 7.1 缓动与时长对照表
 
-统一缓动曲线为 `cubic-bezier(0.2, 0, 0, 1)`（标准减速），例外列于表中。
+统一语义动效令牌：`--ease-out: cubic-bezier(0.22, 1, 0.36, 1)`（入场）、`--ease-in: cubic-bezier(0.42, 0, 1, 1)`（退场）、`--ease-in-out: cubic-bezier(0.42, 0, 0.58, 1)`（在屏位移/侧栏缩放），时长令牌 `--duration-xs: 120ms`、`--duration-sm: 160ms`、`--duration-md: 220ms`。
 
 | 类 / 元素 | 属性 | 时长 | 缓动 | 说明 |
 | --- | --- | --- | --- | --- |
-| `.tp-dropdown` | `opacity` + `translateY(-4px) scale(0.98)`（`pop-in`） | 140ms | `(0.2, 0, 0, 1)` | 下拉、`HoverCard` 以外的弹出层 |
+| `.tp-dropdown` / `.tp-popover-panel` / `.tp-hovercard-enter` | `opacity` + `translateY(±4px) scale(0.97)`（`pop-in` / `pop-in-up`） | 160ms | `--ease-out` | Portal 浮层按最终方向从触发点展开 |
+| `.tp-tooltip-enter` | `opacity` + `translateY(±4px)`（`tooltip-in-up/down`） | 120ms | `--ease-out` | `GlobalTooltip`（450ms 延时，400ms 同组预热） |
+| `.tp-modal-backdrop` / `.tp-modal-panel` | 遮罩 `opacity`；面板 `opacity` + `translateY(6px) scale(0.97)` | 入 160/180ms · 出 110ms | `--ease-out` / `--ease-in` | 弹窗与命令面板入退场 |
 | `.tp-segmented-indicator` | `transform`、`width` | 200ms | `(0.2, 0, 0, 1)` | 分段滑块物理滑动 |
 | `.tp-segmented-indicator` | `opacity` | 140ms | `(0.2, 0, 0, 1)` | 滑块显隐 |
 | `.tp-bar-scale` | `transform`（`scaleX`） | 200ms | `(0.2, 0, 0, 1)` | 占比条 |

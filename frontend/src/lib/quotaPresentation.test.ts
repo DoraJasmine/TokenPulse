@@ -277,6 +277,8 @@ test("quotaPrimaryLayout decouples reset sidebar and eliminates col-span stretch
     assert.ok(withResets.layoutClass.includes("items-start"));
     assert.ok(withResets.layoutClass.includes("clamp(300px,28%,340px)"));
     assert.ok(!withResets.timelineClass.includes("col-span"));
+    assert.ok(!withResets.timelineClass.includes("sticky"));
+    assert.equal(withResets.timelineClass, "self-start");
     assert.ok(!withResets.cardsClass.includes("items-stretch"));
   }
   assert.ok(quotaCardGridClass(1).includes("max-w-[760px]"));

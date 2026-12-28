@@ -8,10 +8,13 @@ import {
   IconChevronRight,
   IconClock,
   IconCoins,
+  IconMonitor,
   IconRefresh,
   IconClose,
 } from "../components/Icons";
+import { EmptyState } from "../components/EmptyState";
 import { HoverCard } from "../components/HoverCard";
+import { useDelayedFlag } from "../hooks/useDelayedFlag";
 import { Input } from "../components/Input";
 import { PlanTierBadge } from "../components/PlanTierBadge";
 import { ProviderMark } from "../components/ProviderMark";
@@ -1380,6 +1383,8 @@ export function QuotaPage({ readOnly }: QuotaProps) {
     setExpandedSecondaryCards((prev) => ({ ...prev, [cardId]: !prev[cardId] }));
   }, []);
 
+  const showInitialQuotaSkeleton = useDelayedFlag(quota.loading && !data, 200, 400);
+
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -1442,13 +1447,65 @@ export function QuotaPage({ readOnly }: QuotaProps) {
         </div>
       )}
 
-      {quota.loading && !data && (
-        <p className="t-caption" role="status">
-          正在加载额度…
-        </p>
+      {showInitialQuotaSkeleton && !data && (
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label="正在加载额度"
+          className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
+        >
+          {Array.from({ length: 3 }).map((_, idx) => (
+            <div key={idx} className="tp-well space-y-3.5 p-4">
+              <div className="flex items-center gap-2.5">
+                <div className="skeleton h-8 w-8 rounded-lg" />
+                <div className="flex-1 space-y-1.5">
+                  <div className="skeleton h-3.5 w-28" />
+                  <div className="skeleton h-2.5 w-40" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div className="space-y-1.5">
+                  <div className="skeleton h-2.5 w-14" />
+                  <div className="skeleton h-4 w-16" />
+                  <div className="skeleton h-1.5 w-full rounded-full" />
+                </div>
+                <div className="space-y-1.5">
+                  <div className="skeleton h-2.5 w-14" />
+                  <div className="skeleton h-4 w-16" />
+                  <div className="skeleton h-1.5 w-full rounded-full" />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
       )}
       {data && displayEntries.length === 0 && unconfiguredProviders.length === 0 && (
-        <p className="t-caption">当前没有可显示的额度账号。</p>
+        <EmptyState
+          size="page"
+          icon={<IconMonitor size={20} />}
+          title="当前没有可显示的额度账号"
+          description="可在下方「额度配置」中启用本地检测、填写 API 密钥，或手动刷新重新探测。"
+          action={
+            !isReadOnly ? (
+              <Button variant="primary" size="md" disabled={quota.loading} onClick={() => quota.refresh()}>
+                <IconRefresh size={13} className={quota.loading ? "icon-spin" : ""} />
+                <span>立即探测</span>
+              </Button>
+            ) : undefined
+          }
+          secondaryAction={
+            <Button
+              variant="surface"
+              size="md"
+              onClick={() => {
+                const config = document.getElementById("quota-config");
+                config?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
+            >
+              前往额度配置
+            </Button>
+          }
+        />
       )}
 
       {data && displayEntries.length > 0 && (() => {
@@ -2072,7 +2129,7 @@ className={`flex min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 transition-colors
             window.requestAnimationFrame(() => {
               document
                 .querySelector<HTMLButtonElement>(`[data-quota-detail-trigger="${CSS.escape(closingCardId)}"]`)
-                ?.focus();
+                ?.focus({ preventScroll: true });
             });
           }}
         />
@@ -2178,12 +2235,22 @@ function QuotaConfiguration({
   const [defaultKey, setDefaultKey] = useState("");
   const [kimiRemoval, setKimiRemoval] = useState<"default" | NamedAccount | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  const [stableMinHeight, setStableMinHeight] = useState<number | null>(null);
+  const remoteConfigCacheRef = useRef<Map<string, RemoteQuotaConfig>>(new Map());
+  const lastDisplayedConfigRef = useRef<RemoteQuotaConfig | null>(null);
+  const configBodyRef = useRef<HTMLDivElement>(null);
 
   const isRemote = targetDevice !== "local";
   const activeDeviceLabel =
     targetDevice === "local"
       ? "本机"
       : (remoteDevices.find((d) => d.id === targetDevice)?.label ?? targetDevice);
+
+  useEffect(() => {
+    const onResize = () => setStableMinHeight(null);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     if (!remoteSaving && targetDevice !== "local" && !remoteDevices.some((d) => d.id === targetDevice)) {
@@ -2201,12 +2268,17 @@ function QuotaConfiguration({
       setRemoteLoading(false);
       return;
     }
+    const cached = remoteConfigCacheRef.current.get(targetDevice) ?? null;
+    if (cached) {
+      setRemoteConfig(cached);
+    }
     const controller = new AbortController();
     setRemoteLoading(true);
     setRemoteError(null);
     fetchRemoteQuotaConfig(targetDevice, controller.signal)
       .then((cfg) => {
         if (!controller.signal.aborted) {
+          remoteConfigCacheRef.current.set(targetDevice, cfg);
           setRemoteConfig(cfg);
           setRemoteLoading(false);
         }
@@ -2219,21 +2291,31 @@ function QuotaConfiguration({
         } else {
           setRemoteError(quotaError(err, "无法读取远端设备的额度配置。"));
         }
-        setRemoteConfig(null);
+        setRemoteConfig(cached);
         setRemoteLoading(false);
       });
     return () => controller.abort();
   }, [targetDevice]);
 
   const activeConfig: RemoteQuotaConfig | null = isRemote ? remoteConfig : app;
+  if (activeConfig) {
+    lastDisplayedConfigRef.current = activeConfig;
+  }
+  const renderedConfig: RemoteQuotaConfig | null =
+    activeConfig ?? (isRemote && remoteLoading ? (lastDisplayedConfigRef.current ?? app) : null);
+  const isTransitioningDevice = isRemote && remoteLoading && !remoteConfig;
   const effectiveDisabled = disabled || remoteLoading || remoteSaving || !activeConfig;
-  const named = activeConfig?.kimiQuotaAccounts.find((account) => account.accountKey === editing);
+  const named = renderedConfig?.kimiQuotaAccounts.find((account) => account.accountKey === editing);
   const supportsRemoteDisplay =
-    !isRemote || Array.isArray(remoteConfig?.hiddenQuotaTools);
-  const displayTools = isRemote ? (remoteConfig?.quotaTools ?? []) : quotaTools;
-  const displayOmpAccounts = isRemote ? (remoteConfig?.ompAccounts ?? []) : ompAccounts;
-  const hiddenTools = (isRemote ? remoteConfig?.hiddenQuotaTools : app.hiddenQuotaTools) ?? [];
-  const hiddenCards = (isRemote ? remoteConfig?.hiddenQuotaCards : app.hiddenQuotaCards) ?? [];
+    !isRemote || !remoteConfig || Array.isArray(remoteConfig.hiddenQuotaTools);
+  const displayTools = isRemote
+    ? (remoteConfig?.quotaTools ?? (isTransitioningDevice ? (renderedConfig?.quotaTools ?? quotaTools) : []))
+    : quotaTools;
+  const displayOmpAccounts = isRemote
+    ? (remoteConfig?.ompAccounts ?? (isTransitioningDevice ? (renderedConfig?.ompAccounts ?? ompAccounts) : []))
+    : ompAccounts;
+  const hiddenTools = (isRemote ? renderedConfig?.hiddenQuotaTools : app.hiddenQuotaTools) ?? [];
+  const hiddenCards = (isRemote ? renderedConfig?.hiddenQuotaCards : app.hiddenQuotaCards) ?? [];
 
   const saveForTarget: SaveSettings = useCallback(
     async (patch, refresh = true) => {
@@ -2244,6 +2326,7 @@ function QuotaConfiguration({
       setRemoteError(null);
       try {
         const updated = await saveRemoteQuotaConfig(targetDevice, patch as Record<string, unknown>);
+        remoteConfigCacheRef.current.set(targetDevice, updated);
         setRemoteConfig(updated);
         if (refresh) onRemoteUpdated();
         return true;
@@ -2296,8 +2379,12 @@ function QuotaConfiguration({
               value={targetDevice}
               onChange={(next) => {
                 if (remoteSaving || next === targetDevice) return;
+                const currentHeight = configBodyRef.current?.offsetHeight ?? 0;
+                if (currentHeight > 0) {
+                  setStableMinHeight((prev) => Math.max(prev ?? 0, currentHeight));
+                }
                 setDefaultKey("");
-                setRemoteConfig(null);
+                setRemoteConfig(next === "local" ? null : (remoteConfigCacheRef.current.get(next) ?? null));
                 setTargetDevice(next);
               }}
               options={[
@@ -2309,171 +2396,187 @@ function QuotaConfiguration({
         )}
       </header>
 
-      {isRemote && (
-        <p className="text-[11px] text-muted-foreground">
-          当前正在配置远端设备 <strong className="text-foreground">{activeDeviceLabel}</strong> 的额度采集选项
-        </p>
-      )}
-      {isRemote && remoteLoading && <p className="t-caption py-1">正在读取 {activeDeviceLabel} 的额度配置…</p>}
-      {remoteError && (
-        <p role="alert" className="rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning">
-          {remoteError}
-        </p>
-      )}
+      <div
+        ref={configBodyRef}
+        aria-busy={isRemote && remoteLoading}
+        style={stableMinHeight ? { minHeight: `${stableMinHeight}px` } : undefined}
+        className="space-y-4"
+      >
+        {isRemote && (
+          <p className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            <span>
+              当前正在配置远端设备 <strong className="text-foreground">{activeDeviceLabel}</strong> 的额度采集选项
+            </span>
+            {remoteLoading && (
+              <span role="status" className="t-caption text-primary">
+                正在读取配置…
+              </span>
+            )}
+          </p>
+        )}
+        {remoteError && (
+          <p role="alert" className="rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning">
+            {remoteError}
+          </p>
+        )}
 
-      {activeConfig && (
-        <div className="tp-qconfig-container">
-          <div className="tp-qconfig-grid">
-            <div className="min-w-0 space-y-1">
-              <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
-                官方额度采集
-              </h3>
-              <div className="divide-y divide-border/50">
-                <SettingRow
-                  title="允许使用 Codex OAuth 查询官方额度"
-                  description={`未开启时仅从 ${activeDeviceLabel} 本地 Codex 会话记录读取。`}
-                  control={
-                    <Switch
-                      aria-label="允许使用 Codex OAuth 查询官方额度"
-                      checked={activeConfig.codexQuotaOauth}
-                      disabled={effectiveDisabled}
-                      onCheckedChange={(checked) => void saveForTarget({ codexQuotaOauth: checked })}
-                    />
-                  }
-                />
-                <SettingRow
-                  title={
-                    <span className="inline-flex flex-wrap items-center gap-1.5">
-                      <span>允许通过 agy CLI 兜底查询 Antigravity 额度（实验性）</span>
-                      <HoverCard
-                        widthClassName="w-[300px] max-w-[90vw]"
-                        trigger={
-                          <span
-                            tabIndex={0}
-                            className="cursor-default rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
-                          >
-                            机制说明
-                          </span>
-                        }
-                        content={
-                          <p className="text-[11px] leading-relaxed text-muted-foreground">
-                            WSL 中由宿主 IDE 启动的远程语言服务不代表 WSL 登录；开启后在无本地 IDE/CLI 额度时以 agy CLI 兜底，单次约 10 秒并已内置 15 分钟冷却与串行互斥，默认关闭以降低风控风险。
-                          </p>
-                        }
+        {renderedConfig && (
+          <div
+            className={`tp-qconfig-container transition-opacity duration-150 ${
+              isRemote && remoteLoading ? "opacity-60" : ""
+            }`}
+          >
+            <div className="tp-qconfig-grid">
+              <div className="min-w-0 space-y-1">
+                <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
+                  官方额度采集
+                </h3>
+                <div className="divide-y divide-border/50">
+                  <SettingRow
+                    title="允许使用 Codex OAuth 查询官方额度"
+                    description={`未开启时仅从 ${activeDeviceLabel} 本地 Codex 会话记录读取。`}
+                    control={
+                      <Switch
+                        aria-label="允许使用 Codex OAuth 查询官方额度"
+                        checked={renderedConfig.codexQuotaOauth}
+                        disabled={effectiveDisabled}
+                        onCheckedChange={(checked) => void saveForTarget({ codexQuotaOauth: checked })}
                       />
-                    </span>
-                  }
-                  description={`仅在 ${activeDeviceLabel} 无可用本地 IDE 或 CLI 额度时兜底查询（15 分钟冷却，默认关闭）。`}
-                  control={
-                    <Switch
-                      aria-label="允许通过 agy CLI 兜底查询 Antigravity 额度"
-                      checked={Boolean(activeConfig.enableAgyCliQuota)}
+                    }
+                  />
+                  <SettingRow
+                    title={
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <span>允许通过 agy CLI 兜底查询 Antigravity 额度（实验性）</span>
+                        <HoverCard
+                          widthClassName="w-[300px] max-w-[90vw]"
+                          trigger={
+                            <span
+                              tabIndex={0}
+                              className="cursor-default rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
+                            >
+                              机制说明
+                            </span>
+                          }
+                          content={
+                            <p className="text-[11px] leading-relaxed text-muted-foreground">
+                              WSL 中由宿主 IDE 启动的远程语言服务不代表 WSL 登录；开启后在无本地 IDE/CLI 额度时以 agy CLI 兜底，单次约 10 秒并已内置 15 分钟冷却与串行互斥，默认关闭以降低风控风险。
+                            </p>
+                          }
+                        />
+                      </span>
+                    }
+                    description={`仅在 ${activeDeviceLabel} 无可用本地 IDE 或 CLI 额度时兜底查询（15 分钟冷却，默认关闭）。`}
+                    control={
+                      <Switch
+                        aria-label="允许通过 agy CLI 兜底查询 Antigravity 额度"
+                        checked={Boolean(renderedConfig.enableAgyCliQuota)}
+                        disabled={effectiveDisabled}
+                        onCheckedChange={(checked) => void saveForTarget({ enableAgyCliQuota: checked })}
+                      />
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="tp-qconfig-col-right space-y-3">
+                <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
+                  Kimi Code 账号与密钥（{activeDeviceLabel}）
+                </h3>
+                <form className="space-y-2 border-b border-border/50 pb-3.5" onSubmit={saveDefault}>
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-medium text-foreground">默认账号</div>
+                    <p className="t-caption">
+                      {renderedConfig.hasKimiApiKey
+                        ? "已设置 API 密钥（自动通过 /me 识别同账号并显示会员等级）。"
+                        : "未设置 API 密钥，将尝试使用本地 OAuth。"}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <Input
+                      inputSize="lg"
+                      aria-label="Kimi 默认账号 API 密钥"
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="输入新的 API 密钥"
+                      value={defaultKey}
+                      onChange={(event) => setDefaultKey(event.target.value)}
+                      className="min-w-[200px] flex-1"
                       disabled={effectiveDisabled}
-                      onCheckedChange={(checked) => void saveForTarget({ enableAgyCliQuota: checked })}
                     />
-                  }
-                />
+                    <Button
+                      variant="primary"
+                      size="lg"
+                      type="submit"
+                      disabled={effectiveDisabled || !defaultKey.trim()}
+                    >
+                      保存密钥
+                    </Button>
+                    {renderedConfig.hasKimiApiKey && (
+                      <Button
+                        variant="surface"
+                        size="lg"
+                        type="button"
+                        disabled={effectiveDisabled}
+                        onClick={() => setKimiRemoval("default")}
+                      >
+                        清除密钥
+                      </Button>
+                    )}
+                  </div>
+                </form>
+                <section className="space-y-2.5" aria-label="Kimi 命名账号">
+                  <div>
+                    <div className="text-xs font-medium text-foreground">命名账号</div>
+                    <p className="t-caption">为其他 Kimi API 密钥配置独立的额度卡片和采样历史。</p>
+                  </div>
+                  {renderedConfig.kimiQuotaAccounts.length > 0 && (
+                    <ul className="divide-y divide-border/50 border-t border-border/50">
+                      {renderedConfig.kimiQuotaAccounts.map((account) => (
+                        <li
+                          key={account.accountKey}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
+                        >
+                          <span className="break-all">
+                            <strong>{account.label}</strong>{" "}
+                            <span className="font-mono text-muted-foreground">
+                              {account.accountKey} · {account.hasApiKey ? "已设置密钥" : "未设置密钥"}
+                            </span>
+                          </span>
+                          <span className="flex gap-2">
+                            <Button
+                              variant="surface"
+                              size="sm"
+                              disabled={effectiveDisabled}
+                              onClick={() => setEditing(account.accountKey)}
+                            >
+                              编辑
+                            </Button>
+                            <Button
+                              variant="surface"
+                              size="sm"
+                              disabled={effectiveDisabled}
+                              onClick={() => setKimiRemoval(account)}
+                            >
+                              移除
+                            </Button>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <NamedAccountForm
+                    key={`${targetDevice}:${named ? `edit:${named.accountKey}` : "create"}`}
+                    account={named}
+                    existing={renderedConfig.kimiQuotaAccounts}
+                    disabled={effectiveDisabled}
+                    save={saveForTarget}
+                    onCancel={() => setEditing(null)}
+                  />
+                </section>
               </div>
             </div>
-
-            <div className="tp-qconfig-col-right space-y-3">
-              <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
-                Kimi Code 账号与密钥（{activeDeviceLabel}）
-              </h3>
-              <form className="space-y-2 border-b border-border/50 pb-3.5" onSubmit={saveDefault}>
-                <div className="space-y-0.5">
-                  <div className="text-xs font-medium text-foreground">默认账号</div>
-                  <p className="t-caption">
-                    {activeConfig.hasKimiApiKey
-                      ? "已设置 API 密钥（自动通过 /me 识别同账号并显示会员等级）。"
-                      : "未设置 API 密钥，将尝试使用本地 OAuth。"}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <Input
-                    inputSize="lg"
-                    aria-label="Kimi 默认账号 API 密钥"
-                    type="password"
-                    autoComplete="off"
-spellCheck={false}
-                    placeholder="输入新的 API 密钥"
-                    value={defaultKey}
-                    onChange={(event) => setDefaultKey(event.target.value)}
-                    className="min-w-[200px] flex-1"
-                    disabled={effectiveDisabled}
-                  />
-                  <Button
-                    variant="primary"
-                    size="lg"
-                    type="submit"
-                    disabled={effectiveDisabled || !defaultKey.trim()}
-                  >
-                    保存密钥
-                  </Button>
-                  {activeConfig.hasKimiApiKey && (
-                    <Button
-                      variant="surface"
-                      size="lg"
-                      type="button"
-                      disabled={effectiveDisabled}
-                      onClick={() => setKimiRemoval("default")}
-                    >
-                      清除密钥
-                    </Button>
-                  )}
-                </div>
-              </form>
-              <section className="space-y-2.5" aria-label="Kimi 命名账号">
-                <div>
-                  <div className="text-xs font-medium text-foreground">命名账号</div>
-                  <p className="t-caption">为其他 Kimi API 密钥配置独立的额度卡片和采样历史。</p>
-                </div>
-                {activeConfig.kimiQuotaAccounts.length > 0 && (
-                  <ul className="divide-y divide-border/50 border-t border-border/50">
-                    {activeConfig.kimiQuotaAccounts.map((account) => (
-                      <li
-                        key={account.accountKey}
-                        className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
-                      >
-                        <span className="break-all">
-                          <strong>{account.label}</strong>{" "}
-                          <span className="font-mono text-muted-foreground">
-                            {account.accountKey} · {account.hasApiKey ? "已设置密钥" : "未设置密钥"}
-                          </span>
-                        </span>
-                        <span className="flex gap-2">
-                          <Button
-                            variant="surface"
-                            size="sm"
-                            disabled={effectiveDisabled}
-                            onClick={() => setEditing(account.accountKey)}
-                          >
-                            编辑
-                          </Button>
-                          <Button
-                            variant="surface"
-                            size="sm"
-                            disabled={effectiveDisabled}
-                            onClick={() => setKimiRemoval(account)}
-                          >
-                            移除
-                          </Button>
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <NamedAccountForm
-                  key={`${targetDevice}:${named ? `edit:${named.accountKey}` : "create"}`}
-                  account={named}
-                  existing={activeConfig.kimiQuotaAccounts}
-                  disabled={effectiveDisabled}
-                  save={saveForTarget}
-                  onCancel={() => setEditing(null)}
-                />
-              </section>
-            </div>
-          </div>
           {isRemote && remoteConfig && !supportsRemoteDisplay && (
             <section className="space-y-1 border-t border-border/50 pt-3.5" aria-label="额度显示">
               <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
@@ -2607,6 +2710,7 @@ spellCheck={false}
           )}
         </div>
       )}
+      </div>
       {kimiRemoval && (
         <Modal
           labelledBy="kimi-removal-title"

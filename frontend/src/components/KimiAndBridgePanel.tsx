@@ -4,6 +4,7 @@ import { fmtFullTime, fmtInt } from "../lib/format";
 import { Button } from "./Button";
 import { SingleSelect } from "./FilterDropdown";
 import { Input } from "./Input";
+import { MiddleTruncate } from "./MiddleTruncate";
 import { Modal } from "./Modal";
 import { SettingRow } from "./SettingRow";
 import { Switch } from "./Switch";
@@ -320,9 +321,12 @@ export function KimiAndBridgePanel({ readOnly }: { readOnly: boolean }) {
                 </span>
               ) : null}
             </div>
-            <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground" title={bridge?.dbPath}>
-              {bridge?.dbPath ?? "~/.cc-switch/cc-switch.db"}
-            </p>
+            <MiddleTruncate
+              as="p"
+              text={bridge?.dbPath ?? "~/.cc-switch/cc-switch.db"}
+              maxChars={60}
+              className="mt-1 font-mono text-[11px] text-muted-foreground"
+            />
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <Button

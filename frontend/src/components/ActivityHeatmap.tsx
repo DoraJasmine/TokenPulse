@@ -215,7 +215,7 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
     const targetDate = grid.daysList[targetIdx]?.date;
     if (!targetDate) return;
     const btn = buttonRefs.current.get(targetDate);
-    btn?.focus();
+    btn?.focus({ preventScroll: true });
   };
 
   const subtitle = highlight.subtitle;

@@ -1,8 +1,10 @@
-﻿import { useEffect, useRef, useState, type ReactNode } from "react";
+﻿import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { AppTab, Currency, EventConnectionState, ThemeMode, UsageMeta } from "../types";
 import type { SettingsSection } from "../lib/routing";
 import { fmtRelativeIso } from "../lib/format";
 import { useI18n } from "../lib/i18n";
+import { useDropdownMenu } from "./useDropdownMenu";
 import {
   desktopClose,
   desktopIsMaximized,
@@ -124,7 +126,12 @@ export function DesktopShell({
   const [maximized, setMaximized] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
   const [settingsExpanded, setSettingsExpanded] = useState(activeTab === "settings");
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const {
+    containerRef: statusContainerRef,
+    triggerRef: statusTriggerRef,
+    menuRef: statusMenuRef,
+    onKeyDown: onStatusKeyDown,
+  } = useDropdownMenu(statusOpen, setStatusOpen, "dialog");
 
   // Auto-expand settings sub-items when navigating into Settings, auto-collapse when leaving
   useEffect(() => {
@@ -148,24 +155,6 @@ export function DesktopShell({
       window.removeEventListener("resize", syncMax);
     };
   }, [showWinControls]);
-
-  useEffect(() => {
-    if (!statusOpen) return undefined;
-    const onPointerDown = (event: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
-        setStatusOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setStatusOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [statusOpen]);
 
   const navGroups: NavGroup[] = [
     {
@@ -249,9 +238,10 @@ export function DesktopShell({
           <button
             type="button"
             onClick={onToggleSidebar}
+            aria-expanded={!sidebarCollapsed}
             aria-label={sidebarLabel}
             title={`${sidebarLabel} (Ctrl+B)`}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <rect
@@ -422,42 +412,58 @@ export function DesktopShell({
 
       {/* Middle Area: Zone 2 (Left Sidebar) + Zone 3 (Main Viewport) */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Zone 2: Collapsible Grouped Sidebar */}
+        {/* Zone 2: Collapsible Grouped Sidebar — icons keep fixed X/Y coordinates across fold/expand */}
         <aside
-          className={`flex shrink-0 flex-col border-r border-border/55 bg-sidebar ${
+          className={`flex shrink-0 flex-col overflow-hidden border-r border-border/55 bg-sidebar transition-[width] duration-200 [transition-timing-function:var(--ease-in-out)] motion-reduce:transition-none ${
             sidebarCollapsed ? "w-[56px]" : "w-[200px]"
           }`}
         >
-          <div className="flex items-center gap-2.5 px-3.5 pt-3 pb-2">
-            <BrandMark size={22} />
-            {!sidebarCollapsed ? (
-              <div className="min-w-0">
-                <div className="truncate text-xs font-semibold text-foreground">
-                  TokenPulse
-                </div>
-                <div className="num truncate text-[10px] text-muted-foreground">
-                  {deviceCount > 1
-                    ? lang === "en"
-                      ? `${deviceCount} devices synced`
-                      : `${deviceCount} 台设备已汇总`
-                    : lang === "en"
-                      ? "Local workspace"
-                      : "本机观测工作台"}
-                </div>
+          <div className="flex h-[46px] shrink-0 items-center gap-2.5 overflow-hidden px-[17px] pt-2 pb-1">
+            <span className="shrink-0">
+              <BrandMark size={22} />
+            </span>
+            <div
+              aria-hidden={sidebarCollapsed}
+              className={`min-w-0 overflow-hidden transition-opacity duration-150 motion-reduce:transition-none ${
+                sidebarCollapsed ? "pointer-events-none opacity-0" : "opacity-100"
+              }`}
+            >
+              <div className="truncate whitespace-nowrap text-xs font-semibold text-foreground">
+                TokenPulse
               </div>
-            ) : null}
+              <div className="num truncate whitespace-nowrap text-[10px] text-muted-foreground">
+                {deviceCount > 1
+                  ? lang === "en"
+                    ? `${deviceCount} devices synced`
+                    : `${deviceCount} 台设备已汇总`
+                  : lang === "en"
+                    ? "Local workspace"
+                    : "本机观测工作台"}
+              </div>
+            </div>
           </div>
 
-          <nav aria-label="Main navigation" className="flex-1 space-y-4 overflow-y-auto px-2 py-2">
-            {navGroups.map((group) => (
+          <nav aria-label="Main navigation" className="flex-1 space-y-2.5 overflow-x-hidden overflow-y-auto px-2 py-2">
+            {navGroups.map((group, groupIdx) => (
               <div key={group.label} className="space-y-0.5">
-                {!sidebarCollapsed ? (
-                  <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground/80">
+                <div className="relative flex h-6 items-center px-[12.5px]">
+                  <span
+                    aria-hidden={sidebarCollapsed}
+                    className={`whitespace-nowrap text-[11px] font-medium text-muted-foreground/80 transition-opacity duration-150 motion-reduce:transition-none ${
+                      sidebarCollapsed ? "pointer-events-none opacity-0" : "opacity-100"
+                    }`}
+                  >
                     {group.label}
-                  </div>
-                ) : (
-                  <div className="mx-2 my-1 border-t border-border/50" />
-                )}
+                  </span>
+                  {groupIdx > 0 ? (
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute inset-x-2 top-1/2 border-t border-border/50 transition-opacity duration-150 motion-reduce:transition-none ${
+                        sidebarCollapsed ? "opacity-100" : "opacity-0"
+                      }`}
+                    />
+                  ) : null}
+                </div>
                 {group.items.map((item) => {
                   const { key, id, label, shortcut, icon: Icon } = item;
                   const active = isNavActive(item);
@@ -483,30 +489,29 @@ export function DesktopShell({
                           onTabChange(id);
                         }}
                         title={sidebarCollapsed ? `${label} (Ctrl+${shortcut})` : undefined}
-                        className={`group relative flex w-full items-center rounded-md text-xs transition-colors ${
-                          sidebarCollapsed
-                            ? "justify-center px-0 py-2"
-                            : "justify-between px-2.5 py-1.5"
-                        } ${
+                        className={`group relative flex h-8 w-full items-center overflow-hidden rounded-md pl-[12.5px] pr-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
                           active
-                            ? "bg-primary/[0.12] font-semibold text-foreground"
+                            ? "bg-primary/[0.12] font-medium text-foreground"
                             : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
                         }`}
                       >
                         {active ? (
                           <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-primary" />
                         ) : null}
-                        <span className="flex min-w-0 items-center gap-2.5">
-                          <Icon
-                            size={15}
-                            className={
-                              active ? "text-primary" : "text-muted-foreground group-hover:text-foreground"
-                            }
-                          />
-                          {!sidebarCollapsed ? <span className="whitespace-nowrap">{label}</span> : null}
-                        </span>
-                        {!sidebarCollapsed ? (
-                          isSettingsItem ? (
+                        <Icon
+                          size={15}
+                          className={`shrink-0 ${
+                            active ? "text-primary" : "text-muted-foreground group-hover:text-foreground"
+                          }`}
+                        />
+                        <span
+                          aria-hidden={sidebarCollapsed}
+                          className={`ml-2.5 flex min-w-0 flex-1 items-center justify-between transition-opacity duration-150 motion-reduce:transition-none ${
+                            sidebarCollapsed ? "pointer-events-none opacity-0" : "opacity-100"
+                          }`}
+                        >
+                          <span className="truncate whitespace-nowrap">{label}</span>
+                          {isSettingsItem ? (
                             <span className="num flex shrink-0 items-center gap-1.5">
                               {outdatedRemoteCount > 0 && !showSettingsChildren ? (
                                 <span
@@ -523,11 +528,14 @@ export function DesktopShell({
                               )}
                             </span>
                           ) : (
-                            <span aria-hidden="true" className="num absolute right-2.5 font-mono text-[10px] text-muted-foreground/60 opacity-0 transition-opacity group-hover:opacity-100">
+                            <span
+                              aria-hidden="true"
+                              className="num ml-2 shrink-0 font-mono text-[10px] text-muted-foreground/60 opacity-0 transition-opacity group-hover:opacity-100"
+                            >
                               ^{shortcut}
                             </span>
-                          )
-                        ) : null}
+                          )}
+                        </span>
                       </button>
 
                       {showSettingsChildren ? (
@@ -545,9 +553,9 @@ export function DesktopShell({
                                   onTabChange("settings", { settingsSection: sub.id })
                                 }
                                 aria-current={subActive ? "page" : undefined}
-                                className={`flex w-full items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left text-[11.5px] transition-colors ${
+                                className={`flex w-full items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
                                   subActive
-                                    ? "bg-primary text-primary-foreground font-medium shadow-xs"
+                                    ? "bg-accent font-medium text-accent-foreground"
                                     : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
                                 }`}
                               >
@@ -560,11 +568,7 @@ export function DesktopShell({
                                 {showCount ? (
                                   <span
                                     title={outdatedRemoteTitle}
-                                    className={`num shrink-0 rounded-full px-1 py-0.5 text-[10px] font-medium ${
-                                      subActive
-                                        ? "bg-primary-foreground/20 text-primary-foreground"
-                                        : "bg-warning/15 text-warning"
-                                    }`}
+                                    className="num shrink-0 rounded-full bg-warning/15 px-1 py-0.5 text-[10px] font-medium text-warning"
                                   >
                                     {outdatedRemoteCount}
                                   </span>
@@ -588,27 +592,28 @@ export function DesktopShell({
               onClick={() => onTabChange("settings")}
               aria-label={sidebarCollapsed ? syncLabel : undefined}
               title={sidebarCollapsed ? syncLabel : undefined}
-              className={`flex w-full items-center gap-2 rounded-md bg-secondary/45 px-2 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground ${
-                sidebarCollapsed ? "justify-center" : ""
-              }`}
+              className="flex h-11 w-full items-center gap-2.5 overflow-hidden rounded-md bg-secondary/45 pl-[16px] pr-2 text-left text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
             >
               <span className={`h-2 w-2 shrink-0 rounded-full ${liveDotClass}`} />
-              {!sidebarCollapsed ? (
-                <div className="min-w-0 flex-1">
-                  <div className="num truncate font-medium text-foreground/90">
-                    {errorTools.length > 0
-                      ? lang === "en"
-                        ? `${errorTools.length} source error(s)`
-                        : `${errorTools.length} 个数据源异常`
-                      : lang === "en"
-                        ? `${(meta?.tools ?? []).filter((x) => x.status === "ready").length} tools ready`
-                        : `${(meta?.tools ?? []).filter((x) => x.status === "ready").length} 个工具就绪`}
-                  </div>
-                  <div className="num truncate text-[10px] text-muted-foreground">
-                    {fmtRelativeIso(meta?.scannedAt)}
-                  </div>
+              <div
+                aria-hidden={sidebarCollapsed}
+                className={`min-w-0 flex-1 overflow-hidden transition-opacity duration-150 motion-reduce:transition-none ${
+                  sidebarCollapsed ? "pointer-events-none opacity-0" : "opacity-100"
+                }`}
+              >
+                <div className="num truncate whitespace-nowrap font-medium text-foreground/90">
+                  {errorTools.length > 0
+                    ? lang === "en"
+                      ? `${errorTools.length} source error(s)`
+                      : `${errorTools.length} 个数据源异常`
+                    : lang === "en"
+                      ? `${(meta?.tools ?? []).filter((x) => x.status === "ready").length} tools ready`
+                      : `${(meta?.tools ?? []).filter((x) => x.status === "ready").length} 个工具就绪`}
                 </div>
-              ) : null}
+                <div className="num truncate whitespace-nowrap text-[10px] text-muted-foreground">
+                  {fmtRelativeIso(meta?.scannedAt)}
+                </div>
+              </div>
             </button>
           </div>
         </aside>
@@ -633,12 +638,14 @@ export function DesktopShell({
       <footer className="flex h-7 shrink-0 items-center justify-between border-t border-border/55 bg-sidebar/80 px-3 text-[11px] text-muted-foreground">
         <div className="flex min-w-0 items-center gap-3">
           {/* Upward Service & Device Diagnostics Popover */}
-          <div ref={popoverRef} className="relative">
+          <div ref={statusContainerRef} onKeyDown={onStatusKeyDown} className="relative">
             <button
+              ref={statusTriggerRef}
               type="button"
               aria-expanded={statusOpen}
+              aria-haspopup="dialog"
               onClick={() => setStatusOpen((prev) => !prev)}
-              className="inline-flex h-[22px] items-center gap-1.5 rounded px-1.5 transition-colors hover:bg-secondary hover:text-foreground"
+              className="inline-flex h-[22px] items-center gap-1.5 rounded px-1.5 transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
               <span className={`h-1.5 w-1.5 rounded-full ${liveDotClass}`} />
               <span aria-live="polite" className="num truncate">
@@ -652,70 +659,78 @@ export function DesktopShell({
               </span>
             </button>
 
-            {statusOpen ? (
-              <div className="tp-well absolute bottom-7 left-0 z-50 max-h-[75dvh] w-[22rem] max-w-[92vw] overflow-y-auto overscroll-contain p-3.5 text-xs shadow-panel select-text">
-                <div className="mb-2.5 flex items-center justify-between gap-2">
-                  <span className="font-semibold text-foreground">{t("service_status")}</span>
-                  <div className="flex items-center gap-2">
-                    <span className="num text-[11px] text-muted-foreground">
-                      {health.status === "ready" ? `PID ${health.pid}` : health.status}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={refreshing || Boolean(meta?.readOnly)}
-                      onClick={onRefresh}
-                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
-                    >
-                      <IconRefresh size={11} className={refreshing ? "icon-spin text-primary" : ""} />
-                      <span>{refreshing ? t("rescanning") : t("rescan_now")}</span>
-                    </button>
-                  </div>
-                </div>
-
-                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 border-t border-border/60 py-2.5 text-[11px]">
-                  <dt className="text-muted-foreground">{t("service_url")}</dt>
-                  <dd className="num truncate text-right font-mono text-foreground">
-                    {window.location.origin}
-                  </dd>
-                  <dt className="text-muted-foreground">{t("live_channel")}</dt>
-                  <dd className="text-right text-foreground">
-                    {eventState === "connected"
-                      ? t("sse_connected")
-                      : eventState === "reconnecting"
-                        ? t("reconnecting")
-                        : t("connecting")}
-                  </dd>
-                  <dt className="text-muted-foreground">{t("last_scan")}</dt>
-                  <dd className="num text-right text-foreground">{fmtRelativeIso(meta?.scannedAt)}</dd>
-                </dl>
-
-                {(meta?.tools?.length ?? 0) > 0 ? (
-                  <div className="divide-y divide-border/60 border-t border-border/60">
-                    {(meta?.tools ?? []).map((tool) => {
-                      const badge = statusBadge[tool.status] ?? {
-                        label: tool.status,
-                        dot: "bg-muted-foreground/40",
-                      };
-                      return (
-                        <div
-                          key={tool.id}
-                          className="flex items-center justify-between gap-2 py-1.5 text-[11px]"
+            {statusOpen && typeof document !== "undefined"
+              ? createPortal(
+                  <div
+                    ref={statusMenuRef}
+                    role="dialog"
+                    aria-label={t("service_status")}
+                    className="tp-well tp-popover-panel fixed z-[80] max-h-[min(75dvh,var(--menu-height,75dvh))] w-[22rem] max-w-[min(92vw,var(--menu-available))] overflow-y-auto overscroll-contain p-3.5 text-xs shadow-panel select-text"
+                  >
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <span className="font-semibold text-foreground">{t("service_status")}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="num text-[11px] text-muted-foreground">
+                          {health.status === "ready" ? `PID ${health.pid}` : health.status}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={refreshing || Boolean(meta?.readOnly)}
+                          onClick={onRefresh}
+                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-secondary disabled:opacity-45"
                         >
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <ProviderMark tool={tool.id} label={tool.label} size={13} />
-                            <span className="truncate text-foreground">{tool.label}</span>
-                          </div>
-                          <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
-                            <span className={`h-1.5 w-1.5 rounded-full ${badge.dot}`} />
-                            {badge.label}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
+                          <IconRefresh size={11} className={refreshing ? "icon-spin text-primary" : ""} />
+                          <span>{refreshing ? t("rescanning") : t("rescan_now")}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 border-t border-border/60 py-2.5 text-[11px]">
+                      <dt className="text-muted-foreground">{t("service_url")}</dt>
+                      <dd className="num truncate text-right font-mono text-foreground">
+                        {window.location.origin}
+                      </dd>
+                      <dt className="text-muted-foreground">{t("live_channel")}</dt>
+                      <dd className="text-right text-foreground">
+                        {eventState === "connected"
+                          ? t("sse_connected")
+                          : eventState === "reconnecting"
+                            ? t("reconnecting")
+                            : t("connecting")}
+                      </dd>
+                      <dt className="text-muted-foreground">{t("last_scan")}</dt>
+                      <dd className="num text-right text-foreground">{fmtRelativeIso(meta?.scannedAt)}</dd>
+                    </dl>
+
+                    {(meta?.tools?.length ?? 0) > 0 ? (
+                      <div className="divide-y divide-border/60 border-t border-border/60">
+                        {(meta?.tools ?? []).map((tool) => {
+                          const badge = statusBadge[tool.status] ?? {
+                            label: tool.status,
+                            dot: "bg-muted-foreground/40",
+                          };
+                          return (
+                            <div
+                              key={tool.id}
+                              className="flex items-center justify-between gap-2 py-1.5 text-[11px]"
+                            >
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <ProviderMark tool={tool.id} label={tool.label} size={13} />
+                                <span className="truncate text-foreground">{tool.label}</span>
+                              </div>
+                              <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
+                                <span className={`h-1.5 w-1.5 rounded-full ${badge.dot}`} />
+                                {badge.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>,
+                  document.body,
+                )
+              : null}
           </div>
 
           <span className="hidden text-muted-foreground/70 sm:inline num">
