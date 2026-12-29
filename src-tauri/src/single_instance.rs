@@ -383,6 +383,10 @@ mod imp {
     pub(crate) struct ActivationWatcher;
 
     impl ActivationWatcher {
+        #[expect(
+            clippy::unused_self,
+            reason = "Matches Windows ActivationWatcher method signature"
+        )]
         pub(crate) fn start(self, _on_activate: impl Fn() + Send + 'static) {}
     }
 
