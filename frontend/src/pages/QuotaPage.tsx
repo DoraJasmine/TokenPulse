@@ -384,7 +384,7 @@ function QuotaWindowCore({
           }
         />
         {!historicalExpired ? (
-          <span className="num shrink-0 whitespace-nowrap text-[11px] leading-4 text-muted-foreground/80 [@container_qwin_(max-width:135px)]:hidden">
+          <span className="num shrink-0 whitespace-nowrap text-[11px] leading-4 text-muted-foreground/70 transition-colors duration-150 group-hover/qcard:text-muted-foreground [@container_qwin_(max-width:135px)]:hidden">
             已用 {quotaPercent(used)}
           </span>
         ) : null}
@@ -649,7 +649,7 @@ function MissingQuotaSlot({
         <span className="tp-qg-short-label">{labelText}</span>
       </div>
       <div className="mb-1.5 mt-0.5 flex h-5 items-center">
-        <span className="text-[11px] font-medium leading-5 text-muted-foreground">暂未上报</span>
+        <span className="text-[11px] font-medium leading-5 text-muted-foreground/75">暂未上报</span>
       </div>
       <div className="flex h-1 w-full items-center">
         <div
@@ -657,7 +657,7 @@ function MissingQuotaSlot({
           className="tp-quota-track-dashed h-[2px] w-full rounded-full"
         />
       </div>
-      <div className="mt-1.5 truncate text-[11px] leading-4 text-muted-foreground">
+      <div className="mt-1.5 truncate text-[11px] leading-4 text-muted-foreground/70">
         数据源未返回该窗口
       </div>
     </div>
@@ -855,12 +855,15 @@ function ResetCreditsChip({ provider }: { provider: ProviderQuota }) {
   const trigger = (
     <span
       tabIndex={0}
-      className="tp-device-chip num cursor-default outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      className="num inline-flex cursor-default items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-[11px] text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.045] focus-visible:ring-2 focus-visible:ring-primary/40"
     >
       <span>重置卡</span>
-      <strong className="font-semibold text-foreground">×{rc.availableCount}</strong>
+      <strong className="font-semibold text-foreground/90">×{rc.availableCount}</strong>
       {expiring > 0 ? (
-        <span className="text-warning">· {expiring} 临期</span>
+        <span className="inline-flex items-center gap-1 font-medium text-warning">
+          <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-warning" />
+          <span>{expiring} 临期</span>
+        </span>
       ) : null}
     </span>
   );
@@ -943,17 +946,11 @@ function ProviderHeading({
   const cardStatusSurface =
     variant !== "card"
       ? ""
-      : historical
-        ? "h-[18px] rounded-full bg-foreground/[0.06] px-2"
-        : freshness.kind === "expired"
-          ? "h-[18px] rounded-full bg-destructive/12 px-2"
-          : freshness.kind === "cached" || freshness.kind === "unavailable"
-            ? "h-[18px] rounded-full bg-warning/12 px-2"
-            : "h-[18px] rounded-full px-1";
+      : "h-[18px] rounded-md px-1.5 transition-colors hover:bg-foreground/[0.045]";
   const statusTrigger = (
     <span
       tabIndex={0}
-      className={`inline-flex cursor-default items-center gap-1 whitespace-nowrap rounded text-[10px] font-medium leading-4 outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${cardStatusSurface} ${badgeTone}`}
+      className={`inline-flex cursor-default items-center gap-1 whitespace-nowrap rounded text-[11px] font-medium leading-4 outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${cardStatusSurface} ${badgeTone}`}
     >
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${badgeDot}`} />
       <span>{badgeText}</span>
@@ -1616,7 +1613,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                 </button>
               ) : null}
               {historical ? (
-                <>
+                <span className="inline-flex items-center gap-1 transition-opacity duration-150 [@media(hover:hover)_and_(pointer:fine)]:opacity-60 [@media(hover:hover)_and_(pointer:fine)]:group-hover/qcard:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/qcard:opacity-100">
                   <button
                     type="button"
                     disabled={locked}
@@ -1639,7 +1636,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                   >
                     移除
                   </button>
-                </>
+                </span>
               ) : null}
             </>
           );

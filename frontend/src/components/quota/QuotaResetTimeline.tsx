@@ -94,7 +94,7 @@ export function QuotaResetTimeline({
         ? "font-semibold text-destructive"
         : item.level === "warn"
           ? "font-semibold text-warning"
-          : "text-muted-foreground";
+          : "font-medium text-muted-foreground/75";
 
     const trigger = (
       <button
@@ -108,7 +108,7 @@ export function QuotaResetTimeline({
         <span className="min-w-0">
           <time
             dateTime={item.resetsAtIso}
-            className="num block whitespace-nowrap text-[12.5px] font-semibold leading-4 text-foreground"
+            className="num block whitespace-nowrap text-xs font-semibold leading-4 text-foreground"
           >
             {formatCompactCountdown(item.resetAtMs, now)}后
           </time>
@@ -124,7 +124,7 @@ export function QuotaResetTimeline({
             ) : null}
           </span>
         </span>
-        <span className={`num shrink-0 whitespace-nowrap text-[11px] font-semibold ${pctTone}`}>
+        <span className={`num shrink-0 whitespace-nowrap text-[11px] ${pctTone}`}>
           已用 {quotaPercent(used)}
         </span>
       </button>
@@ -186,14 +186,14 @@ export function QuotaResetTimeline({
       <div
         className={
           showBucketHeaders
-            ? "flex flex-col gap-3 [@container_tl_(min-width:620px)]:grid [@container_tl_(min-width:620px)]:grid-cols-2 [@container_tl_(min-width:620px)]:gap-x-7"
+            ? "flex flex-col gap-4 [@container_tl_(min-width:620px)]:grid [@container_tl_(min-width:620px)]:grid-cols-2 [@container_tl_(min-width:620px)]:gap-x-7"
             : "flex flex-col gap-2"
         }
       >
         {primaryGroups.map((group) => (
           <div key={group.key}>
             {showBucketHeaders ? (
-              <div className="mb-1.5 text-[10.5px] font-semibold text-muted-foreground">
+              <div className="t-micro mb-2 font-semibold tracking-[0.02em] text-muted-foreground/80">
                 {group.label}
               </div>
             ) : null}
@@ -207,7 +207,7 @@ export function QuotaResetTimeline({
           <div
             className={`pt-1 ${
               showBucketHeaders
-                ? "flex flex-col gap-3 [@container_tl_(min-width:620px)]:grid [@container_tl_(min-width:620px)]:grid-cols-2 [@container_tl_(min-width:620px)]:gap-x-7"
+                ? "flex flex-col gap-4 [@container_tl_(min-width:620px)]:grid [@container_tl_(min-width:620px)]:grid-cols-2 [@container_tl_(min-width:620px)]:gap-x-7"
                 : "flex flex-col gap-2"
             }`}
           >
@@ -216,7 +216,7 @@ export function QuotaResetTimeline({
               return (
                 <div key={`extra:${group.key}`}>
                   {showBucketHeaders && !suppressDuplicateHeader ? (
-                    <div className="mb-1.5 text-[10.5px] font-semibold text-muted-foreground">
+                    <div className="t-micro mb-2 font-semibold tracking-[0.02em] text-muted-foreground/80">
                       {group.label}
                     </div>
                   ) : null}
