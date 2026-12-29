@@ -1790,7 +1790,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="t-label">未就绪的额度来源</span>
-                        <span className="num rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                        <span className="num rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
                           {fillerRanked.length} 项
                         </span>
                       </div>
@@ -1798,7 +1798,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <ProviderMark tool={topUnready.provider.tool} size={15} />
-                            <strong className="text-[12.5px] font-semibold text-foreground">
+                            <strong className="text-xs font-semibold text-foreground">
                               {topUnready.provider.label}
                             </strong>
                             <span className="text-[11px] text-muted-foreground">
@@ -1886,7 +1886,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                 </span>
               </button>
               <AnimatedCollapse open={showDuplicateAccounts}>
-                <div className="grid gap-3 border-t border-border/60 p-3 sm:grid-cols-2 xl:grid-cols-3">
+                <div className="grid gap-3 border-t border-border/45 p-3 sm:grid-cols-2 xl:grid-cols-3">
                   {duplicateConfigured.map((provider) => {
                     const cardId = providerCardId(provider);
                     const active = activeProvider ? providerCardId(activeProvider) === cardId : false;
@@ -1998,7 +1998,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
               <div className="pointer-events-none relative min-w-0">
                 <div className="flex min-w-0 flex-wrap items-center gap-[7px]">
                   <ProviderMark tool={provider.tool} size={15} />
-                  <span className="truncate text-[12.5px] font-medium text-foreground">
+                  <span className="truncate text-xs font-medium text-foreground">
                     {provider.label}
                   </span>
                   {devices.length > 1 ? <DeviceBadge provider={provider} /> : null}
@@ -2008,7 +2008,7 @@ export function QuotaPage({ readOnly }: QuotaProps) {
                       trigger={
                         <span
                           tabIndex={0}
-                          className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${badgeTone}`}
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${badgeTone}`}
                         >
                           {status.label}
                         </span>

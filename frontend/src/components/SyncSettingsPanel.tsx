@@ -1,4 +1,4 @@
-﻿import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { fmtFullTime } from "../lib/format";
 import type { ComponentPropsWithoutRef } from "react";
 import { fetchJson, WAKE_EVENT } from "../lib/api";
@@ -615,7 +615,7 @@ export function SyncSettingsPanel({
             )}
             {draft.backend === "ssh" && (
               <div className="space-y-3">
-                <div className="border-t border-border/60 pt-3 text-[11px] leading-relaxed text-muted-foreground">
+                <div className="border-t border-border/45 pt-3 text-[11px] leading-relaxed text-muted-foreground">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-foreground">
                       后台定时同步使用免密密钥（支持通过密码自动配置）
@@ -656,7 +656,7 @@ export function SyncSettingsPanel({
                 </div>
 
                 <AnimatedCollapse open={sshKeyPanelOpen}>
-                  <div className="space-y-2.5 border-t border-border/60 pt-3">
+                  <div className="space-y-2.5 border-t border-border/45 pt-3">
                     <div className="text-xs font-medium text-foreground">
                       通过 SSH 密码自动配置免密密钥
                     </div>
@@ -717,7 +717,7 @@ export function SyncSettingsPanel({
                 </AnimatedCollapse>
               </div>
             )}
-            <div className="space-y-3 border-t border-border/60 pt-3">
+            <div className="space-y-3 border-t border-border/45 pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="t-label">同步隐私</h3>
                 <div className={locked ? "pointer-events-none opacity-50" : undefined}>
@@ -804,7 +804,7 @@ export function SyncSettingsPanel({
       )}
 
       {status && (
-        <div className="space-y-2 border-t border-border/60 pt-3">
+        <div className="space-y-2 border-t border-border/45 pt-3">
           <h3 className="t-label">同步状态</h3>
           <div className="flex flex-wrap items-center gap-2">
             <Button

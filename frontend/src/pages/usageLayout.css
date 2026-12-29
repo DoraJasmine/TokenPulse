@@ -154,7 +154,7 @@
 .tp-contrib-cache {
   white-space: nowrap;
   text-align: right;
-  font-size: 11.5px;
+  font-size: 11px;
   color: hsl(var(--muted-foreground));
 }
 

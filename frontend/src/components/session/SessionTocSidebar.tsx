@@ -60,10 +60,10 @@ export function SessionTocSidebar({
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-[hsl(var(--well))]">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/45 px-3 py-2">
         <div className="min-w-0">
-          <div className="truncate text-[12.5px] font-semibold text-foreground">提问目录</div>
-          <div className="num truncate text-[10.5px] text-muted-foreground">{countLabel}</div>
+          <div className="truncate text-xs font-semibold text-foreground">提问目录</div>
+          <div className="num truncate text-[10px] text-muted-foreground">{countLabel}</div>
         </div>
         <button
           ref={closeButtonRef}

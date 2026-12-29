@@ -1,4 +1,4 @@
-﻿import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Currency,
   SessionListItem,
@@ -51,16 +51,15 @@ import { FilterDropdown, SingleSelect, type FilterOption } from "../components/F
 import { Input } from "../components/Input";
 import { MiddleTruncate } from "../components/MiddleTruncate";
 import { Modal } from "../components/Modal";
+import { CopyMorphIcon } from "../components/MorphIcon";
 import { ProviderMark } from "../components/ProviderMark";
 import { SegmentedTabs } from "../components/SegmentedControl";
 import type { SessionDetailTarget } from "../components/SessionDetailView";
 import { toast } from "../components/Toast";
 import {
-  IconCheck,
   IconChevronLeft,
   IconChevronRight,
   IconClose,
-  IconCopy,
   IconFolder,
   IconGitBranch,
   IconMonitor,
@@ -1112,7 +1111,7 @@ export function SessionsPage({
       <p id="kimi-confirm-description" className="mt-2 leading-relaxed text-muted-foreground">
         {kimiActions[pendingKimi.action].description}
       </p>
-      <div className="mt-3 divide-y divide-border/60 border-y border-border/60 text-[11px] text-muted-foreground">
+      <div className="mt-3 divide-y divide-border/45 border-y border-border/45 text-[11px] text-muted-foreground">
         {pendingKimi.action === "cleanup" ? (
           <div className="break-all py-2 font-mono">工作区：{pendingKimi.workspaceId}</div>
         ) : (
@@ -1149,7 +1148,7 @@ export function SessionsPage({
         role={kimiNotice.kind === "error" ? "alert" : "status"}
         className={`flex shrink-0 items-center justify-between gap-2 px-4 py-2 text-xs ${
           enrichedDetail
-            ? "border-b border-border/60 bg-[hsl(var(--well))]"
+            ? "border-b border-border/45 bg-[hsl(var(--well))]"
             : "tp-well"
         } ${kimiNotice.kind === "error" ? "text-destructive" : "text-success"}`}
       >
@@ -1246,7 +1245,7 @@ export function SessionsPage({
                 <span className="truncate text-[13px] font-medium text-foreground">
                   {row.title || row.threadSource || row.sessionId}
                 </span>
-                <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground/75">
+                <span className="shrink-0 font-mono text-[10px] text-muted-foreground/75">
                   {shortSessionId(row.sessionId)}
                 </span>
                 {row.archived ? (
@@ -1294,7 +1293,7 @@ export function SessionsPage({
                           });
                         }
                       }}
-                      className="pointer-events-auto relative z-[1] inline-flex max-w-[260px] items-center gap-1 rounded px-1.5 py-[1px] text-[10.5px] font-medium text-primary/90 transition-colors hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                      className="pointer-events-auto relative z-[1] inline-flex max-w-[260px] items-center gap-1 rounded px-1.5 py-[1px] text-[10px] font-medium text-primary/90 transition-colors hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
                     >
                       <span className="shrink-0 opacity-75">↳ 所属</span>
                       <span className="truncate">{parentName}</span>
@@ -1309,7 +1308,7 @@ export function SessionsPage({
                     type="button"
                     aria-expanded={expanded}
                     onClick={() => toggleParent(row, rowKey, expanded)}
-                    className="pointer-events-auto relative z-[1] ml-0.5 inline-flex items-center gap-1 rounded-full bg-primary/12 px-2 py-[1px] text-[10.5px] font-medium text-accent-foreground transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                    className="pointer-events-auto relative z-[1] ml-0.5 inline-flex items-center gap-1 rounded-full bg-primary/12 px-2 py-[1px] text-[10px] font-medium text-accent-foreground transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
                   >
                     {mergedChildren.length > 0 &&
                     mergedChildren.every((c) => sessionOriginMeta(c)?.tone === "swarm") ? (
@@ -1342,7 +1341,7 @@ export function SessionsPage({
           </div>
 
           {/* Col 3: Total Tokens */}
-          <div className="pointer-events-none relative num text-right text-[12.5px] font-semibold text-foreground">
+          <div className="pointer-events-none relative num text-right text-xs font-semibold text-foreground">
             {row.hostOnly ? "—" : fmtTokensCompact(row.totalTokens)}
           </div>
 
@@ -1438,7 +1437,7 @@ export function SessionsPage({
                                 {shortSessionId(child.sessionId)}
                               </span>
                             </div>
-                            <div className="num flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] text-muted-foreground">
+                            <div className="num flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-muted-foreground">
                               <span className="truncate">{child.primaryModel || child.toolLabel}</span>
                               {!child.hostOnly ? <span>· {fmtInt(child.requests)} 请求</span> : null}
                               {cHasSubs ? (
@@ -1482,7 +1481,7 @@ export function SessionsPage({
                         </div>
 
                         <div
-                          className="pointer-events-none relative num hidden text-right text-[10.5px] text-muted-foreground sm:block"
+                          className="pointer-events-none relative num hidden text-right text-[10px] text-muted-foreground sm:block"
                           title={cStamp ? fmtFullTime(cStamp) : undefined}
                         >
                           {formatRelativeTime(cStamp)}
@@ -1533,7 +1532,7 @@ export function SessionsPage({
                                             {shortSessionId(grand.sessionId)}
                                           </span>
                                         </div>
-                                        <div className="num truncate text-[10.5px] text-muted-foreground">
+                                        <div className="num truncate text-[10px] text-muted-foreground">
                                           {grand.primaryModel || grand.toolLabel}
                                           {!grand.hostOnly ? ` · ${fmtInt(grand.requests)} 请求` : ""}
                                         </div>
@@ -1552,7 +1551,7 @@ export function SessionsPage({
                                       {grand.hostOnly ? "—" : fmtTokensCompact(grand.totalTokens)}
                                     </div>
                                     <div
-                                      className="num hidden text-right text-[10.5px] text-muted-foreground sm:block"
+                                      className="num hidden text-right text-[10px] text-muted-foreground sm:block"
                                       title={gStamp ? fmtFullTime(gStamp) : undefined}
                                     >
                                       {formatRelativeTime(gStamp)}
@@ -1885,7 +1884,7 @@ export function SessionsPage({
                           <span className="tp-tag tp-tag-soft">{group.devices.join(" / ")}</span>
                         ) : null}
                       </div>
-                      <span className="num flex shrink-0 items-center gap-1.5 text-[11.5px] text-muted-foreground">
+                      <span className="num flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
                         <strong className="font-semibold text-foreground">
                           {fmtTokensCompact(group.totalTokens)}
                         </strong>
@@ -1918,14 +1917,14 @@ export function SessionsPage({
                               key={`orphan:${display.key}`}
                               className="border-b border-border/45 last:border-b-0"
                             >
-                              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-[11.5px] text-muted-foreground">
+                              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-[11px] text-muted-foreground">
                                 <span className="flex min-w-0 items-center gap-2">
                                   <IconGitBranch size={12} className="shrink-0 text-muted-foreground/80" />
                                   <span className="truncate font-medium text-foreground/85">
                                     所属主会话：{parentName}
                                   </span>
                                   {parentName !== parentShort ? (
-                                    <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
                                       {parentShort}
                                     </span>
                                   ) : null}
@@ -1973,7 +1972,7 @@ export function SessionsPage({
                                   [group.key]: visibleLimit + 25,
                                 }))
                               }
-                              className="num rounded text-[11.5px] font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                              className="num rounded text-[11px] font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                             >
                               展开更多（剩余 {fmtInt(remainingEntries)}{" "}
                               {hierarchyFilter === "sub-only"
@@ -2016,14 +2015,14 @@ export function SessionsPage({
                         key={`orphan:${display.key}`}
                         className="border-b border-border/45 last:border-b-0"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-[11.5px] text-muted-foreground">
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-[11px] text-muted-foreground">
                           <span className="flex min-w-0 items-center gap-2">
                             <IconGitBranch size={12} className="shrink-0 text-muted-foreground/80" />
                             <span className="truncate font-medium text-foreground/85">
                               所属主会话：{parentName}
                             </span>
                             {parentName !== parentShort ? (
-                              <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                              <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
                                 {parentShort}
                               </span>
                             ) : null}
@@ -2137,11 +2136,7 @@ export function SessionsPage({
                     className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   >
                     <span>{shortSessionId(selectedSession.sessionId)}</span>
-                    {copiedKey === "id" ? (
-                      <IconCheck size={10} className="text-success" />
-                    ) : (
-                      <IconCopy size={10} className="opacity-65" />
-                    )}
+                    <CopyMorphIcon copied={copiedKey === "id"} size={10} className={copiedKey === "id" ? "" : "opacity-65"} />
                   </button>
                   <span className="text-[11px] text-muted-foreground/75">
                     ·{" "}
@@ -2219,13 +2214,13 @@ export function SessionsPage({
               {/* 2-Column Stat Summary */}
               <div className="num grid shrink-0 grid-cols-2 gap-2.5 border-y border-border/45 py-2.5">
                 <div>
-                  <div className="text-[10.5px] text-muted-foreground">总 Token</div>
+                  <div className="text-[10px] text-muted-foreground">总 Token</div>
                   <strong className="mt-0.5 block text-[16px] font-semibold text-foreground">
                     {selectedSession.hostOnly ? "—" : fmtTokensCompact(selectedSession.totalTokens)}
                   </strong>
                 </div>
                 <div>
-                  <div className="text-[10.5px] text-muted-foreground">估算费用</div>
+                  <div className="text-[10px] text-muted-foreground">估算费用</div>
                   <strong className="mt-0.5 block text-[16px] font-semibold text-foreground">
                     {selectedSession.hostOnly
                       ? "—"
@@ -2244,7 +2239,7 @@ export function SessionsPage({
               {/* Token Composition Bar */}
               {selectedComposition ? (
                 <div className="shrink-0 space-y-1">
-                  <div className="num flex items-center justify-between text-[10.5px] text-muted-foreground">
+                  <div className="num flex items-center justify-between text-[10px] text-muted-foreground">
                     <span>
                       {fmtInt(selectedSession.requests)} 请求 · 缓存命中{" "}
                       <strong className="font-semibold text-success">
@@ -2274,37 +2269,28 @@ export function SessionsPage({
 
               {/* Primary Actions (always visible above the fold, no scrolling needed) */}
               <div className="shrink-0 space-y-2 border-t border-border/45 pt-2.5">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
-                    variant="primary"
-                    size="lg"
-                    className="flex-1 justify-center"
+                    variant="surface"
+                    size="md"
+                    active
+                    className="px-3"
                     onClick={() => openFullDetail(selectedSession)}
                   >
-                    打开完整对话
+                    <span>打开完整对话</span>
+                    <IconChevronRight size={12} className="opacity-75" />
                   </Button>
                   {previewData?.resumeCommand ? (
                     <Button
                       variant="surface"
-                      size="lg"
+                      size="md"
                       title={previewData.resumeCommand}
                       onClick={() => handleCopyText(previewData.resumeCommand!, "已复制续聊命令", "resume")}
                     >
-                      {copiedKey === "resume" ? (
-                        <>
-                          <IconCheck size={12} className="text-success" />
-                          <span>已复制</span>
-                        </>
-                      ) : (
-                        <>
-                          <IconCopy size={12} />
-                          <span>续聊</span>
-                        </>
-                      )}
+                      <CopyMorphIcon copied={copiedKey === "resume"} size={12} />
+                      <span>{copiedKey === "resume" ? "已复制" : "续聊"}</span>
                     </Button>
                   ) : null}
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
                     onClick={() =>
@@ -2318,38 +2304,38 @@ export function SessionsPage({
                         sessionScope: selectedSession.sessionScope,
                       })
                     }
-                    className="rounded text-[11px] font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    className="ml-auto whitespace-nowrap rounded px-1 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   >
-                    查看精确请求日志 →
+                    精确请求日志 →
                   </button>
-                  {selectedIsKimiWritable ? (
-                    <div className="flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={kimiBusy}
-                        onClick={() =>
-                          requestKimiAction({
-                            action: selectedSession.archived ? "unarchive" : "archive",
-                            item: selectedSession,
-                          })
-                        }
-                      >
-                        {selectedSession.archived ? "恢复" : "归档"}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={kimiBusy}
-                        aria-label="删除 Kimi 会话"
-                        onClick={() => requestKimiAction({ action: "delete", item: selectedSession })}
-                        className="text-destructive hover:bg-destructive/12 hover:text-destructive"
-                      >
-                        <IconTrash size={12} />
-                      </Button>
-                    </div>
-                  ) : null}
                 </div>
+                {selectedIsKimiWritable ? (
+                  <div className="flex items-center justify-end gap-1">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={kimiBusy}
+                      onClick={() =>
+                        requestKimiAction({
+                          action: selectedSession.archived ? "unarchive" : "archive",
+                          item: selectedSession,
+                        })
+                      }
+                    >
+                      {selectedSession.archived ? "恢复" : "归档"}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={kimiBusy}
+                      aria-label="删除 Kimi 会话"
+                      onClick={() => requestKimiAction({ action: "delete", item: selectedSession })}
+                      className="text-destructive hover:bg-destructive/12 hover:text-destructive"
+                    >
+                      <IconTrash size={12} />
+                    </Button>
+                  </div>
+                ) : null}
               </div>
 
               {/* Scrollable Body: Sub-Sessions (Sub-Agents) + Recent Message Excerpts */}
@@ -2380,7 +2366,7 @@ export function SessionsPage({
                           </span>
                         </span>
                         {selectedChildren.length > 0 ? (
-                          <span className="num text-[10.5px] text-muted-foreground">
+                          <span className="num text-[10px] text-muted-foreground">
                             +{fmtTokensCompact(selectedChildren.reduce((s, c) => s + c.totalTokens, 0))} Token
                           </span>
                         ) : null}
@@ -2419,7 +2405,7 @@ export function SessionsPage({
                                 type="button"
                                 onClick={() => handleSelectRow(child)}
                                 onDoubleClick={() => openFullDetail(child)}
-                                className="flex w-full items-center justify-between gap-2 rounded-lg bg-foreground/[0.03] px-2.5 py-1.5 text-left text-[11.5px] transition-colors hover:bg-foreground/[0.065] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                className="flex w-full items-center justify-between gap-2 rounded-lg bg-foreground/[0.03] px-2.5 py-1.5 text-left text-[11px] transition-colors hover:bg-foreground/[0.065] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                               >
                                 <div className="flex min-w-0 items-center gap-1.5">
                                   <span className={`tp-tag ${originTagClass(cOrigin.tone)}`}>
@@ -2470,7 +2456,7 @@ export function SessionsPage({
                       <div className="skeleton h-14 w-full rounded-lg" />
                     </div>
                   ) : previewError ? (
-                    <div role="alert" className="space-y-2 rounded-lg border border-border/60 p-3 text-[11px] text-muted-foreground">
+                    <div role="alert" className="space-y-2 rounded-lg border border-border/45 p-3 text-[11px] text-muted-foreground">
                       <div>加载对话摘录失败：{previewError}</div>
                       <Button variant="surface" size="sm" onClick={() => setPreviewRetrySeq((n) => n + 1)}>
                         重试

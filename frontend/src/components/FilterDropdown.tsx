@@ -1,4 +1,4 @@
-﻿import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { fmtTokensCompact } from "../lib/format";
 import { activeOption, coversOptions, toggleOption } from "./dropdown";
@@ -53,7 +53,7 @@ function SearchBox({ query, onChange, placeholder = "搜索…" }: {
   placeholder?: string;
 }) {
   return (
-    <div className="relative shrink-0 border-b border-border/60 p-1.5">
+    <div className="relative shrink-0 border-b border-border/45 p-1.5">
       <IconSearch
         size={13}
         className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
@@ -133,7 +133,7 @@ export function FilterDropdown({
         className={`w-full ${triggerButtonClassName}`}
         suffix={
           !allSelected ? (
-            <span className="num rounded-full bg-primary/14 px-1.5 text-[10.5px] font-semibold text-accent-foreground">
+            <span className="num rounded-full bg-primary/14 px-1.5 text-[10px] font-semibold text-accent-foreground">
               {count}
             </span>
           ) : allRightText ? (
@@ -164,7 +164,7 @@ export function FilterDropdown({
                   tabIndex={-1}
                   aria-selected={allSelected}
                   onClick={() => onChange([])}
-                  className="tp-option shrink-0 border-b border-border/60"
+                  className="tp-option shrink-0 border-b border-border/45"
                 >
                   <CheckMark checked={allSelected} />
                   <span className="flex-1 truncate">{allLabel}</span>

@@ -533,7 +533,7 @@ export function InsightTables({
           <div
             ref={containerRef}
             aria-busy={logsLoading && !mainFailed}
-            className={`border-y border-border/60 ${
+            className={`border-y border-border/45 ${
               (records?.limit ?? limit) === 20 ? "overflow-x-auto" : "max-h-[min(65vh,640px)] overflow-auto"
             }`}
           >
@@ -736,7 +736,7 @@ export function InsightTables({
           </div>
         </>
       ) : tab === "tools" ? (
-        <div className="max-h-[480px] overflow-auto border-t border-border/60">
+        <div className="max-h-[480px] overflow-auto border-t border-border/45">
           <table className="w-full border-collapse text-xs">
             <thead className="sticky top-0 z-10 border-b border-border/45 bg-[hsl(var(--table-head))]">
               <tr className="text-left text-[11px] text-muted-foreground">
@@ -808,7 +808,7 @@ export function InsightTables({
           </table>
         </div>
       ) : tab === "models" ? (
-        <div className="max-h-[480px] overflow-auto border-t border-border/60">
+        <div className="max-h-[480px] overflow-auto border-t border-border/45">
           <table className="w-full border-collapse text-xs">
             <thead className="sticky top-0 z-10 border-b border-border/45 bg-[hsl(var(--table-head))]">
               <tr className="text-left text-[11px] text-muted-foreground">
@@ -904,7 +904,7 @@ export function InsightTables({
           </table>
         </div>
       ) : (
-        <div className="max-h-[480px] overflow-auto border-t border-border/60">
+        <div className="max-h-[480px] overflow-auto border-t border-border/45">
           <table className="w-full border-collapse whitespace-nowrap text-xs">
             <thead className="sticky top-0 z-10 border-b border-border/45 bg-[hsl(var(--table-head))]">
               <tr className="text-left text-[11px] text-muted-foreground">

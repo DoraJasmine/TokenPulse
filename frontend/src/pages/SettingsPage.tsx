@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   CatalogEntry,
   CustomPrice,
@@ -748,7 +748,7 @@ export function SettingsPage({
   );
 
   const tableHeadCls =
-    "border-b border-border/60 bg-[hsl(var(--table-head))] text-left text-[11px] text-muted-foreground";
+    "border-b border-border/45 bg-[hsl(var(--table-head))] text-left text-[11px] text-muted-foreground";
 
   return (
     <div className="tp-settings pb-10">
@@ -1623,7 +1623,7 @@ export function SettingsPage({
                                         />
                                         <span className="truncate">{d.name}</span>
                                         {covered ? (
-                                          <span className="text-[10.5px] text-muted-foreground">· 远端接管</span>
+                                          <span className="text-[10px] text-muted-foreground">· 远端接管</span>
                                         ) : null}
                                       </Button>
                                     );

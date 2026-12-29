@@ -84,7 +84,7 @@ function ModelDetail({
 
   return (
     <>
-        <div className="flex items-start justify-between gap-3 border-b border-border/70 pb-3">
+        <div className="flex items-start justify-between gap-3 border-b border-border/45 pb-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <ModelMark model={model.model} label={model.modelDisplay} size={18} />
@@ -158,11 +158,11 @@ function ModelDetail({
           </div>
         ) : null}
 
-        <div className="mt-4 border-t border-border/60 pt-4">
+        <div className="mt-4 border-t border-border/45 pt-4">
           <TokenShareBar totals={totals} />
         </div>
 
-        <div className="mt-4 border-t border-border/60 pt-4">
+        <div className="mt-4 border-t border-border/45 pt-4">
           {error !== null ? (
             <div className="flex items-center justify-between gap-3">
               <p role="alert" className="num break-words text-xs text-destructive">
@@ -185,7 +185,7 @@ function ModelDetail({
           )}
         </div>
 
-        <div className="mt-4 flex items-center justify-end gap-2 border-t border-border/60 pt-3">
+        <div className="mt-4 flex items-center justify-end gap-2 border-t border-border/45 pt-3">
           <Button size="lg" onClick={onClose}>关闭</Button>
           <Button
             size="lg"

@@ -1,4 +1,4 @@
-﻿import {
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -318,7 +318,7 @@ function MessageContentBlock({
                 </span>
               ) : null}
             </span>
-            <span className="shrink-0 text-[10.5px] opacity-80">
+            <span className="shrink-0 text-[10px] opacity-80">
               {showContext ? "收起" : "展开"}
             </span>
           </button>
@@ -421,7 +421,7 @@ function UserMessageCard({
           type="button"
           onClick={() => setExpanded(true)}
           title="展开此提问"
-          className="flex w-full items-center gap-2 rounded-[10px] border border-border/55 bg-[hsl(var(--well-sub)/0.55)] px-3.5 py-2 text-left text-[12.5px] text-foreground/85 transition-colors hover:bg-[hsl(var(--well-sub))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          className="flex w-full items-center gap-2 rounded-[10px] border border-border/55 bg-[hsl(var(--well-sub)/0.55)] px-3.5 py-2 text-left text-xs text-foreground/85 transition-colors hover:bg-[hsl(var(--well-sub))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
         >
           {promptOrdinal != null ? (
             <span
@@ -434,7 +434,7 @@ function UserMessageCard({
           <IconChevronRight size={12} className="shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate">{previewLine}</span>
           {msg.time > 0 ? (
-            <span className="num shrink-0 text-[10.5px] text-muted-foreground">
+            <span className="num shrink-0 text-[10px] text-muted-foreground">
               {fmtShortTime(msg.time)}
             </span>
           ) : null}
@@ -451,7 +451,7 @@ function UserMessageCard({
                 {promptOrdinal}
               </span>
             ) : null}
-            <span className="text-[11.5px] font-semibold text-foreground/90">你</span>
+            <span className="text-[11px] font-semibold text-foreground/90">你</span>
             {msg.time > 0 ? (
               <span className="num text-[11px] text-muted-foreground">
                 {fmtFullTime(msg.time)}
@@ -466,7 +466,7 @@ function UserMessageCard({
                     window.setTimeout(() => setCopied(false), 1500);
                   })
                 }
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-border/60 bg-[hsl(var(--well)/0.75)] px-2 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-border/45 bg-[hsl(var(--well)/0.75)] px-2 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                 title="复制提问内容"
               >
                 <CopyMorphIcon copied={copied} size={11} />
@@ -475,7 +475,7 @@ function UserMessageCard({
               <button
                 type="button"
                 onClick={() => setExpanded(false)}
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-border/60 bg-[hsl(var(--well)/0.75)] px-2 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-border/45 bg-[hsl(var(--well)/0.75)] px-2 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                 title="折叠此提问"
               >
                 <IconChevronDown size={11} />
@@ -556,7 +556,7 @@ function AssistantMessageRow({
           >
             {showExpanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
           </button>
-          <span className="text-[12.5px] font-semibold text-foreground">{toolLabel}</span>
+          <span className="text-xs font-semibold text-foreground">{toolLabel}</span>
           {msg.time > 0 ? (
             <span className="num text-[11px] text-muted-foreground">
               {fmtFullTime(msg.time)}
@@ -646,7 +646,7 @@ function AuxiliaryGroup({
               </span>
             ) : null}
           </span>
-          <span className="text-[10.5px] opacity-80">{expanded ? "收起" : "展开"}</span>
+          <span className="text-[10px] opacity-80">{expanded ? "收起" : "展开"}</span>
         </button>
         <AnimatedCollapse open={expanded}>
           <div className="divide-y divide-border/35 pb-2">
@@ -1350,7 +1350,7 @@ export function SessionDetailView({
       style={workbenchStyle}
     >
       {/* Slim single-row workbench header (~44px) */}
-      <header className="flex min-h-[44px] shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-[hsl(var(--well))] px-3 py-1">
+      <header className="flex min-h-[44px] shrink-0 items-center justify-between gap-2 border-b border-border/45 bg-[hsl(var(--well))] px-3 py-1">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {!embedded && !focusMode ? (
             <button
@@ -1376,7 +1376,7 @@ export function SessionDetailView({
                   <MiddleTruncate
                     text={item.workspaceName}
                     maxChars={24}
-                    className="hidden max-w-[160px] shrink-0 font-mono text-[11.5px] text-muted-foreground lg:inline"
+                    className="hidden max-w-[160px] shrink-0 font-mono text-[11px] text-muted-foreground lg:inline"
                   />
                   <span className="hidden shrink-0 text-xs text-muted-foreground/45 lg:inline">
                     /
@@ -1407,7 +1407,7 @@ export function SessionDetailView({
               {loadingAll ? <span className="text-primary">中止</span> : null}
             </button>
           ) : hasTranscript ? (
-            <span className="num hidden shrink-0 rounded-md bg-[hsl(var(--well-sub))] px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground md:inline">
+            <span className="num hidden shrink-0 rounded-md bg-[hsl(var(--well-sub))] px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground md:inline">
               {fmtInt(totalCount)}
             </span>
           ) : null}
@@ -1684,7 +1684,7 @@ export function SessionDetailView({
                             window.setTimeout(() => setCopiedId(false), 1600);
                           })
                         }
-                        className="num inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                        className="num inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                       >
                         <span>{shortId}</span>
                         {copiedId ? (
@@ -1751,7 +1751,7 @@ export function SessionDetailView({
                             item: knownParent ?? undefined,
                           });
                         }}
-                        className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11.5px] font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                        className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                       >
                         <IconGitBranch size={12} className="shrink-0" />
                         <span className="truncate">所属父会话「{parentTitle}」</span>
@@ -1947,7 +1947,7 @@ export function SessionDetailView({
 
       {/* Expandable inline search strip (Ctrl/Cmd+F) */}
       <AnimatedCollapse open={findOpen && hasTranscript && activeView === "messages"} className="shrink-0">
-        <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-[hsl(var(--table-head))] px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border/45 bg-[hsl(var(--table-head))] px-3 py-1.5">
           <div className="relative min-w-[200px] max-w-md flex-1">
             <Input
               ref={findInputRef}
@@ -2024,7 +2024,7 @@ export function SessionDetailView({
         {hasTranscript && activeView === "messages" && tocOpenWide && outlinePrompts.length > 0 ? (
           <aside
             aria-label="提问目录"
-            className="tp-sdetail-toc-inline h-full w-[256px] shrink-0 flex-col border-r border-border/60"
+            className="tp-sdetail-toc-inline h-full w-[256px] shrink-0 flex-col border-r border-border/45"
           >
             <SessionTocSidebar
               items={outlinePrompts}
@@ -2167,7 +2167,7 @@ export function SessionDetailView({
                           : "未找到对应的本地原始日志文件。"}
                   </p>
                   {preview?.sourcePath ? (
-                    <div className="max-w-full px-4 font-mono text-[10.5px] opacity-80">
+                    <div className="max-w-full px-4 font-mono text-[10px] opacity-80">
                       <MiddleTruncate text={preview.sourcePath} maxChars={60} as="p" />
                     </div>
                   ) : null}

@@ -1,4 +1,4 @@
-﻿import { useState, type MouseEvent } from "react";
+import { useState, type MouseEvent } from "react";
 import { desktopOpenExternal, getDesktopVersion, isDesktopRuntime } from "../lib/desktop";
 import { Button } from "./Button";
 import { BrandMark, IconExternalLink } from "./Icons";
@@ -163,7 +163,7 @@ export function AboutPanel({
 
         {/* Right Card: Local Environment & Clean Links */}
         <section className="tp-well flex min-w-0 flex-col gap-3 p-5" aria-label="本地环境与开源信息">
-          <h2 className="text-[13.5px] font-semibold text-foreground">本地环境</h2>
+          <h2 className="text-[13px] font-semibold text-foreground">本地环境</h2>
 
           <div className="flex items-center justify-between gap-3 border-t border-border/45 pt-3">
             <div className="min-w-0">

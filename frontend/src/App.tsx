@@ -1,4 +1,4 @@
-﻿import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { AppTab, Currency, UsageFilterParams, UsageMeta } from "./types";
 import {
   fetchJson,
@@ -635,7 +635,7 @@ export function App() {
           role="alert"
           className={
             isFullHeightSession
-              ? "shrink-0 border-b border-border/60 bg-[hsl(var(--well))] px-4 py-2 text-xs text-destructive"
+              ? "shrink-0 border-b border-border/45 bg-[hsl(var(--well))] px-4 py-2 text-xs text-destructive"
               : "tp-well mb-4 px-4 py-3 text-xs text-destructive"
           }
         >
@@ -648,7 +648,7 @@ export function App() {
           role="alert"
           className={
             isFullHeightSession
-              ? "num shrink-0 border-b border-border/60 bg-[hsl(var(--well))] px-4 py-2 text-xs text-warning"
+              ? "num shrink-0 border-b border-border/45 bg-[hsl(var(--well))] px-4 py-2 text-xs text-warning"
               : "tp-well num mb-4 px-4 py-3 text-xs text-warning"
           }
         >
@@ -850,7 +850,7 @@ export function App() {
           <div
             className={
               isFullHeightSession
-                ? "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-[hsl(var(--well))] px-4 py-1.5 text-xs"
+                ? "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/45 bg-[hsl(var(--well))] px-4 py-1.5 text-xs"
                 : "tp-well mb-4 flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs"
             }
           >

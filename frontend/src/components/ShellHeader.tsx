@@ -1,4 +1,4 @@
-﻿import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AppTab, Currency, EventConnectionState, ThemeMode, UsageMeta } from "../types";
 import { fmtRelativeIso } from "../lib/format";
@@ -255,7 +255,7 @@ export function ShellHeader({
                   </div>
                 </div>
 
-                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 border-t border-border/60 py-2.5 text-[11px]">
+                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 border-t border-border/45 py-2.5 text-[11px]">
                   <dt className="text-muted-foreground">{t("service_url")}</dt>
                   <dd className="num truncate text-right font-mono text-foreground">
                     {window.location.origin}
@@ -278,11 +278,11 @@ export function ShellHeader({
 
                 {/* Per-device status */}
                 {(meta?.devices?.length ?? 0) > 0 ? (
-                  <div className="border-t border-border/60 pt-2.5">
+                  <div className="border-t border-border/45 pt-2.5">
                     <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">
                       {t("devices_and_sources")}
                     </div>
-                    <div className="divide-y divide-border/60">
+                    <div className="divide-y divide-border/45">
                       {(meta?.devices ?? []).map((dev) => {
                         const kindLabel =
                           dev.kind === "wsl"
@@ -323,7 +323,7 @@ export function ShellHeader({
                   </div>
                 ) : null}
 
-                <div className="divide-y divide-border/60 border-t border-border/60">
+                <div className="divide-y divide-border/45 border-t border-border/45">
                   {(meta?.tools ?? []).map((source) => {
                     const badge = statusBadge[source.status] ?? statusBadge.pending!;
                     return (
@@ -349,7 +349,7 @@ export function ShellHeader({
                 </div>
 
                 {/* Explicit update channel notice */}
-                <div className="mt-2 border-t border-border/60 pt-2 text-[10px] leading-relaxed text-muted-foreground">
+                <div className="mt-2 border-t border-border/45 pt-2 text-[10px] leading-relaxed text-muted-foreground">
                   <div className="font-medium text-foreground">{t("update_channel_title")}</div>
                   <p className="mt-0.5">{t("update_channel_summary")}</p>
                 </div>

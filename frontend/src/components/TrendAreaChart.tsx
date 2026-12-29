@@ -1,4 +1,4 @@
-﻿import { SegmentedTabs } from "./SegmentedControl";
+import { SegmentedTabs } from "./SegmentedControl";
 import { SingleSelect } from "./FilterDropdown";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Currency, SeriesItem, TrendMetricMode } from "../types";
@@ -835,7 +835,7 @@ export function TrendAreaChart({
                       : undefined,
                 }}
               >
-                <div className="mb-1.5 flex items-center justify-between gap-4 border-b border-border/60 pb-1">
+                <div className="mb-1.5 flex items-center justify-between gap-4 border-b border-border/45 pb-1">
                   <span className="font-medium text-foreground num">{hoverDetails.label}</span>
                   {hoverDetails.isFutureHour ? (
                     <span className="font-semibold text-foreground num">未到该时段</span>

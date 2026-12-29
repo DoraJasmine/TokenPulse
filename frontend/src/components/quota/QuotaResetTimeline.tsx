@@ -139,7 +139,7 @@ export function QuotaResetTimeline({
           trigger={trigger}
           content={
             <div className="num space-y-1.5 text-[11px]">
-              <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-1">
+              <div className="flex items-center justify-between gap-2 border-b border-border/45 pb-1">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
                   <ProviderMark tool={item.tool} label={item.toolLabel} size={13} />
                   <span>

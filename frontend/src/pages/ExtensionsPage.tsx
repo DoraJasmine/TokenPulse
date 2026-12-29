@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ExtensionDeviceOption,
   ExtensionsInventory,
@@ -297,7 +297,7 @@ function ToolChipStrip({
         </span>
       ))}
       {overflow > 0 ? (
-        <span className="num inline-flex h-[22px] shrink-0 items-center rounded-md bg-secondary/70 px-1.5 text-[10.5px] font-medium text-muted-foreground">
+        <span className="num inline-flex h-[22px] shrink-0 items-center rounded-md bg-secondary/70 px-1.5 text-[10px] font-medium text-muted-foreground">
           +{overflow}
         </span>
       ) : null}
@@ -1016,7 +1016,7 @@ export function ExtensionsPage({
     if (rows.length === 0) {
       const searchTrimmed = search.trim();
       return (
-        <div role="status" aria-live="polite" className="border-t border-border/60">
+        <div role="status" aria-live="polite" className="border-t border-border/45">
           <EmptyState
             size="row"
             title={searchTrimmed ? `没有匹配「${searchTrimmed}」的 MCP 配置` : emptyText}
@@ -1061,7 +1061,7 @@ export function ExtensionsPage({
                 </div>
                 <DevicePill isLocal={row.isLocal} label={row.deviceLabel} />
               </div>
-              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/45 pt-2 text-[11px]">
                 <dt className="text-muted-foreground">作用域</dt>
                 <dd className="text-foreground">
                   {row.scope === "project" ? "项目级" : "全局"}（只读）
@@ -1159,7 +1159,7 @@ export function ExtensionsPage({
     if (rows.length === 0) {
       const searchTrimmed = search.trim();
       return (
-        <div role="status" aria-live="polite" className="border-t border-border/60">
+        <div role="status" aria-live="polite" className="border-t border-border/45">
           <EmptyState
             size="row"
             title={
@@ -1205,7 +1205,7 @@ export function ExtensionsPage({
                   {row.description}
                 </p>
               ) : null}
-              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-[11px]">
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/45 pt-2 text-[11px]">
                 <dt className="text-muted-foreground">目录名</dt>
                 <dd className="break-all font-mono text-[10px] text-foreground">{row.dirName}</dd>
                 <dt className="text-muted-foreground">已发现工具</dt>
@@ -1273,7 +1273,7 @@ export function ExtensionsPage({
   return (
     <div className="flex flex-col gap-4 pb-6">
       <section className="tp-well overflow-hidden">
-        <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex flex-col gap-3 border-b border-border/45 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="tp-page-h1">拓展</h1>
@@ -1300,7 +1300,7 @@ export function ExtensionsPage({
 
           <div className="flex flex-wrap items-center gap-2">
             {syncingPeers > 0 ? (
-              <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-secondary/50 px-2 py-0.5 text-[11px] text-muted-foreground">
+              <span className="inline-flex items-center gap-1 rounded-md border border-border/45 bg-secondary/50 px-2 py-0.5 text-[11px] text-muted-foreground">
                 <IconRefresh size={11} className="icon-spin text-primary" />
                 <span>同步远端中…</span>
               </span>
@@ -1399,7 +1399,7 @@ export function ExtensionsPage({
           </div>
 
           {deviceWarnings.length > 0 ? (
-            <div className="border-t border-border/60 py-2 text-xs text-warning">
+            <div className="border-t border-border/45 py-2 text-xs text-warning">
               部分设备扩展暂不可达（已显示其余设备）：{deviceWarnings.join("、")}
             </div>
           ) : null}
@@ -1407,7 +1407,7 @@ export function ExtensionsPage({
           {error ? (
             <div
               role="alert"
-              className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 py-2.5 text-xs text-destructive"
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-border/45 py-2.5 text-xs text-destructive"
             >
               <span>{error}</span>
               <Button variant="surface" size="sm" onClick={() => load(true)}>
@@ -1458,7 +1458,7 @@ export function ExtensionsPage({
                 </div>
 
                 {projectMcpGroups.length === 0 ? (
-                  <div role="status" aria-live="polite" className="border-t border-border/60">
+                  <div role="status" aria-live="polite" className="border-t border-border/45">
                     <EmptyState
                       size="row"
                       title={
@@ -1476,7 +1476,7 @@ export function ExtensionsPage({
                     />
                   </div>
                 ) : (
-                  <div className="divide-y divide-border/60 border-t border-border/60">
+                  <div className="divide-y divide-border/45 border-t border-border/45">
                     {projectMcpGroups.map((group) => {
                       const isOpen = mcpProjects.isOpen(group.key);
                       return (
@@ -1551,7 +1551,7 @@ export function ExtensionsPage({
                 </div>
 
                 {projectSkillGroups.length === 0 ? (
-                  <div role="status" aria-live="polite" className="border-t border-border/60">
+                  <div role="status" aria-live="polite" className="border-t border-border/45">
                     <EmptyState
                       size="row"
                       title={
@@ -1569,7 +1569,7 @@ export function ExtensionsPage({
                     />
                   </div>
                 ) : (
-                  <div className="divide-y divide-border/60 border-t border-border/60">
+                  <div className="divide-y divide-border/45 border-t border-border/45">
                     {projectSkillGroups.map((group) => {
                       const isOpen = skillProjects.isOpen(group.key);
                       return (
@@ -1632,7 +1632,7 @@ export function ExtensionsPage({
                   </span>
                 </div>
                 {pluginSkillGroups.length === 0 ? (
-                  <div role="status" aria-live="polite" className="border-t border-border/60">
+                  <div role="status" aria-live="polite" className="border-t border-border/45">
                     <EmptyState
                       size="row"
                       title={
@@ -1650,7 +1650,7 @@ export function ExtensionsPage({
                     />
                   </div>
                 ) : (
-                  <div className="divide-y divide-border/60 border-t border-border/60">
+                  <div className="divide-y divide-border/45 border-t border-border/45">
                     {pluginSkillGroups.map((grp) => {
                       const isOpen = skillBundles.isOpen(grp.key);
                       const kindBadge =
@@ -1689,7 +1689,7 @@ export function ExtensionsPage({
                           </button>
 
                           <AnimatedCollapse open={isOpen}>
-                            <div className="divide-y divide-border/60 border-t border-border/60">
+                            <div className="divide-y divide-border/45 border-t border-border/45">
                               {grp.items.map((sk) => (
                                 <button
                                   key={`${sk.device ?? "local"}:${sk.tool}:${sk.dirName ?? sk.name}:${sk.path}`}
@@ -1743,7 +1743,7 @@ export function ExtensionsPage({
             </div>
             <span className="t-caption num">{peerManifests?.manifests.length ?? 0} 台对端</span>
           </div>
-          <div className="divide-y divide-border/60 border-t border-border/60">
+          <div className="divide-y divide-border/45 border-t border-border/45">
             {peerManifests?.manifests.map((peer) => (
               <div key={peer.device} className="py-3 text-xs">
                 <div className="mb-2 flex items-center justify-between">
@@ -1753,7 +1753,7 @@ export function ExtensionsPage({
                   </span>
                 </div>
                 {peer.mcpServers.length > 0 ? (
-                  <div className="divide-y divide-border/60">
+                  <div className="divide-y divide-border/45">
                     {peer.mcpServers.map((srv) => (
                       <div
                         key={`${peer.device}-${srv.tool}-${srv.name}`}
@@ -1828,7 +1828,7 @@ export function ExtensionsPage({
               </Button>
             </div>
 
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 border-y border-border/60 py-3 text-xs">
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 border-y border-border/45 py-3 text-xs">
               <dt className="text-muted-foreground">作用域</dt>
               <dd className="text-foreground">
                 {mcpDetail.scope === "project" ? "项目级" : "全局"}
@@ -1931,7 +1931,7 @@ export function ExtensionsPage({
                   </span>
                 </div>
                 {skillViewer.path ? (
-                  <p className="mt-1 break-all font-mono text-[10.5px] text-muted-foreground">
+                  <p className="mt-1 break-all font-mono text-[10px] text-muted-foreground">
                     {skillViewer.path}
                   </p>
                 ) : null}
@@ -1971,7 +1971,7 @@ export function ExtensionsPage({
             {skillViewer.loading ? (
               <div className="skeleton h-64 w-full" />
             ) : (
-              <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/70 bg-background p-3.5 font-mono text-[11.5px] leading-relaxed text-foreground">
+              <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/45 bg-background p-3.5 font-mono text-[11px] leading-relaxed text-foreground">
                 {skillViewer.content || "（文件为空）"}
               </pre>
             )}

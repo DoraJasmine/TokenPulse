@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { Modal } from "./Modal";
 import type { Currency, PricedRequestRecord } from "../types";
 import {
@@ -16,7 +17,8 @@ import {
 } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
 import { ModelMark } from "./ModelMark";
-import { IconClose, IconCopy } from "./Icons";
+import { IconClose } from "./Icons";
+import { CopyMorphIcon } from "./MorphIcon";
 import { toast } from "./Toast";
 
 const STANDARD_RECORD_KEYS = new Set([
@@ -71,6 +73,31 @@ export function RequestDetailModal({
   fxRate: number;
   onClose: () => void;
 }) {
+  const [copiedField, setCopiedField] = useState<"session" | "nativeId" | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    setCopiedField(null);
+    return () => {
+      if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, [record]);
+  const handleCopy = (field: "session" | "nativeId", value: string, message: string) => {
+    if (!navigator.clipboard) {
+      toast.error("当前环境不支持自动复制", { id: "copy-req-meta", durationMs: 1800 });
+      return;
+    }
+    void navigator.clipboard
+      .writeText(value)
+      .then(() => {
+        setCopiedField(field);
+        toast.success(message, { id: "copy-req-meta", durationMs: 1800 });
+        if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopiedField(null), 1800);
+      })
+      .catch(() => {
+        toast.error("复制失败，请手动选中复制", { id: "copy-req-meta", durationMs: 1800 });
+      });
+  };
   const extraEntries = Object.entries(record).filter(
     ([key, val]) => !STANDARD_RECORD_KEYS.has(key) && val !== null && val !== undefined,
   );
@@ -83,7 +110,7 @@ export function RequestDetailModal({
 
   return (
     <Modal ariaLabel="请求详情" onClose={onClose} widthClassName="max-w-xl" panelClassName="p-5">
-      <div className="divide-y divide-border/60">
+      <div className="divide-y divide-border/45">
         <div className="flex items-start justify-between gap-3 pb-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -299,17 +326,12 @@ export function RequestDetailModal({
                 <span className="break-all">{record.session}</span>
                 <button
                   type="button"
-                  onClick={() => {
-                    void navigator.clipboard
-                      ?.writeText(record.session!)
-                      .then(() => toast.success("已复制会话 ID", { id: "copy-req-meta", durationMs: 1800 }))
-                      .catch(() => {});
-                  }}
-                  aria-label="复制会话 ID"
-                  title="复制会话 ID"
+                  onClick={() => handleCopy("session", record.session!, "已复制会话 ID")}
+                  aria-label={copiedField === "session" ? "已复制会话 ID" : "复制会话 ID"}
+                  title={copiedField === "session" ? "已复制会话 ID" : "复制会话 ID"}
                   className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                 >
-                  <IconCopy size={11} />
+                  <CopyMorphIcon copied={copiedField === "session"} size={11} />
                 </button>
               </dd>
             </>
@@ -322,17 +344,12 @@ export function RequestDetailModal({
                 <span className="break-all">{record.nativeId}</span>
                 <button
                   type="button"
-                  onClick={() => {
-                    void navigator.clipboard
-                      ?.writeText(record.nativeId!)
-                      .then(() => toast.success("已复制原生记录 ID", { id: "copy-req-meta", durationMs: 1800 }))
-                      .catch(() => {});
-                  }}
-                  aria-label="复制原生记录 ID"
-                  title="复制原生记录 ID"
+                  onClick={() => handleCopy("nativeId", record.nativeId!, "已复制原生记录 ID")}
+                  aria-label={copiedField === "nativeId" ? "已复制原生记录 ID" : "复制原生记录 ID"}
+                  title={copiedField === "nativeId" ? "已复制原生记录 ID" : "复制原生记录 ID"}
                   className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                 >
-                  <IconCopy size={11} />
+                  <CopyMorphIcon copied={copiedField === "nativeId"} size={11} />
                 </button>
               </dd>
             </>

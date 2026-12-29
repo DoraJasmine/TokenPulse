@@ -750,7 +750,7 @@ export function PerformanceTrendChart({
                       : undefined,
                 }}
               >
-                <div className="mb-1.5 flex items-center justify-between gap-4 border-b border-border/60 pb-1">
+                <div className="mb-1.5 flex items-center justify-between gap-4 border-b border-border/45 pb-1">
                   <span className="num font-medium text-foreground">{hoverInfo.label}</span>
                   <span className="text-[10px] text-muted-foreground">
                     {metric === "cache"
@@ -841,7 +841,7 @@ export function PerformanceTrendChart({
               ) : null}
             </div>
             {emptyLabels.length > 0 ? (
-              <span className="text-[10.5px] text-muted-foreground/85">
+              <span className="text-[10px] text-muted-foreground/85">
                 已隐藏无{metric === "cache" ? "输入" : "耗时"}数据：{emptyLabels.join("、")}
               </span>
             ) : null}

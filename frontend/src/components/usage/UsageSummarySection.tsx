@@ -418,7 +418,7 @@ export function UsageSummarySection({
                     <dd className="text-right font-medium text-success">
                       {fmtMoney(cacheSavedCny, currency, fxRate)}
                     </dd>
-                    <dt className="col-span-2 mt-1 border-t border-border/60 pt-1.5 text-muted-foreground">
+                    <dt className="col-span-2 mt-1 border-t border-border/45 pt-1.5 text-muted-foreground">
                       Token 构成
                     </dt>
                     <TokenPart label="缓存读取" value={totals?.inputCacheRead ?? 0} total={totalTokens} />
@@ -687,7 +687,7 @@ function ToolContribRow({
         >
           <span className="tp-contrib-name">
             <ProviderMark tool={row.tool} label={row.label} size={14} />
-            <span className="truncate text-[12.5px] font-medium text-foreground">{row.label}</span>
+            <span className="truncate text-xs font-medium text-foreground">{row.label}</span>
             {sessions > 0 ? (
               <span className="t-micro shrink-0 font-normal">
                 {fmtInt(sessions)}
@@ -788,7 +788,7 @@ function ModelContribRow({
         >
           <span className="tp-contrib-name">
             <ModelMark model={row.model} label={display} size={14} />
-            <span className="truncate text-[12.5px] font-medium text-foreground">{compactDisplay}</span>
+            <span className="truncate text-xs font-medium text-foreground">{compactDisplay}</span>
           </span>
           <span className="tp-contrib-bar tp-well-sub" aria-hidden="true">
             <span

@@ -1,4 +1,4 @@
-﻿import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { AppTab, Currency, EventConnectionState, ThemeMode, UsageMeta } from "../types";
 import type { SettingsSection } from "../lib/routing";
@@ -448,7 +448,7 @@ export function DesktopShell({
                 <div className="relative flex h-6 items-center px-[12.5px]">
                   <span
                     aria-hidden={sidebarCollapsed}
-                    className={`whitespace-nowrap text-[10.5px] font-medium tracking-[0.02em] text-muted-foreground/70 transition-opacity motion-reduce:transition-none ${
+                    className={`whitespace-nowrap text-[10px] font-medium tracking-[0.02em] text-muted-foreground/70 transition-opacity motion-reduce:transition-none ${
                       sidebarCollapsed
                         ? "pointer-events-none opacity-0 duration-100"
                         : "opacity-100 duration-150 delay-75"
@@ -569,7 +569,7 @@ export function DesktopShell({
                                     onTabChange("settings", { settingsSection: sub.id })
                                   }
                                   aria-current={subActive ? "page" : undefined}
-                                  className={`flex w-full items-center justify-between gap-1.5 rounded-[7px] px-2 py-1.5 text-left text-[11.5px] transition-[background-color,box-shadow,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
+                                  className={`flex w-full items-center justify-between gap-1.5 rounded-[7px] px-2 py-1.5 text-left text-[11px] transition-[background-color,box-shadow,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
                                     subActive
                                       ? "tp-nav-active font-medium text-foreground"
                                       : "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
@@ -704,7 +704,7 @@ export function DesktopShell({
                       </div>
                     </div>
 
-                    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 border-t border-border/60 py-2.5 text-[11px]">
+                    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 border-t border-border/45 py-2.5 text-[11px]">
                       <dt className="text-muted-foreground">{t("service_url")}</dt>
                       <dd className="num truncate text-right font-mono text-foreground">
                         {window.location.origin}
@@ -722,7 +722,7 @@ export function DesktopShell({
                     </dl>
 
                     {(meta?.tools?.length ?? 0) > 0 ? (
-                      <div className="divide-y divide-border/60 border-t border-border/60">
+                      <div className="divide-y divide-border/45 border-t border-border/45">
                         {(meta?.tools ?? []).map((tool) => {
                           const badge = statusBadge[tool.status] ?? {
                             label: tool.status,

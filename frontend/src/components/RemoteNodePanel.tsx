@@ -3008,7 +3008,7 @@ export function RemoteNodePanel({
           <div className="min-w-0 max-w-[52ch]">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="t-set-group">本机只读服务</h2>
-              <span className="num inline-flex items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground">
+              <span className="num inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
                 <span
                   aria-hidden="true"
                   className={`tp-dot ${status?.running ? "tp-dot-success" : "tp-dot-muted"}`}
@@ -3069,7 +3069,7 @@ export function RemoteNodePanel({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-[128px_minmax(0,1fr)]">
               {listenMode === "custom" ? (
                 <label className="flex flex-col gap-1 sm:col-span-2">
-                  <span className="text-[11.5px] font-medium text-muted-foreground">监听地址</span>
+                  <span className="text-[11px] font-medium text-muted-foreground">监听地址</span>
                   <Input
                     inputSize="lg"
                     mono
@@ -3084,7 +3084,7 @@ export function RemoteNodePanel({
                 </label>
               ) : null}
               <label className="flex flex-col gap-1">
-                <span className="text-[11.5px] font-medium text-muted-foreground">监听端口</span>
+                <span className="text-[11px] font-medium text-muted-foreground">监听端口</span>
                 <Input
                   inputSize="lg"
                   mono
@@ -3100,7 +3100,7 @@ export function RemoteNodePanel({
                 />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-[11.5px] font-medium text-muted-foreground">
+                <span className="text-[11px] font-medium text-muted-foreground">
                   外部访问地址（可选，写入配对码）
                 </span>
                 <Input
@@ -3178,7 +3178,7 @@ export function RemoteNodePanel({
                 </Button>
               </div>
             ) : status?.hasToken ? (
-              <p className="text-[11.5px] text-muted-foreground">
+              <p className="text-[11px] text-muted-foreground">
                 已配置访问令牌（出于安全不回显明文）；配对新设备时点击「轮换配对令牌」生成新的配对码。
               </p>
             ) : null}

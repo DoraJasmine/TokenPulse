@@ -1,9 +1,10 @@
-﻿import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "../Button";
 import { SingleSelect } from "../FilterDropdown";
 import { HoverCard } from "../HoverCard";
-import { IconCheck, IconClose, IconCopy } from "../Icons";
+import { IconClose } from "../Icons";
 import { MiddleTruncate } from "../MiddleTruncate";
+import { CopyMorphIcon } from "../MorphIcon";
 import { PlanTierBadge } from "../PlanTierBadge";
 import { ProviderMark } from "../ProviderMark";
 import { SegmentedTabs } from "../SegmentedControl";
@@ -144,7 +145,7 @@ export function QuotaDetails({
           </h2>
           <PlanTierBadge tool={provider.tool} planType={provider.planType} />
           {isHistorical ? (
-            <span className="rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+            <span className="rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
               {provider.accountState === "switched" ? "已切换 · 只读历史" : "历史缓存"}
             </span>
           ) : null}
@@ -157,14 +158,10 @@ export function QuotaDetails({
                 type="button"
                 onClick={handleCopyAccountKey}
                 aria-label={copiedKey ? "已复制账号标识" : `复制账号标识 ${provider.accountKey}`}
-                className="inline-flex max-w-[180px] items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
+                className="inline-flex max-w-[180px] items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
               >
                 <MiddleTruncate text={provider.accountKey} maxChars={18} className="min-w-0" />
-                {copiedKey ? (
-                  <IconCheck size={10} className="shrink-0 text-success" />
-                ) : (
-                  <IconCopy size={10} className="shrink-0 opacity-65" />
-                )}
+                <CopyMorphIcon copied={copiedKey} size={10} className={copiedKey ? "" : "opacity-65"} />
               </button>
             }
             content={

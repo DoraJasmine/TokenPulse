@@ -164,7 +164,7 @@ export function QuotaChangeRecordsDisclosure({
         <div className="mt-2 overflow-x-auto">
           {logMode === "changes" ? (
             <table className="num w-full text-xs">
-              <thead className="border-b border-border/60 text-muted-foreground">
+              <thead className="border-b border-border/45 text-muted-foreground">
                 <tr>
                   <th scope="col" className={`${DETAIL_CELL} pl-0 font-medium`}>时间</th>
                   <th scope="col" className={`${DETAIL_CELL} text-right font-medium`}>已用变化</th>
@@ -207,7 +207,7 @@ export function QuotaChangeRecordsDisclosure({
             </table>
           ) : (
             <table className="num w-full text-xs">
-              <thead className="border-b border-border/60 text-muted-foreground">
+              <thead className="border-b border-border/45 text-muted-foreground">
                 <tr>
                   <th scope="col" className={`${DETAIL_CELL} pl-0 font-medium`}>采样时间</th>
                   <th scope="col" className={`${DETAIL_CELL} text-right font-medium`}>已用比例</th>

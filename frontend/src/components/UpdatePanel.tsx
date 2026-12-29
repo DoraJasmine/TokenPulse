@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useState, type MouseEvent } from "react";
 import {
   fetchUpdateStatus,
   fetchVersionCheck,
@@ -288,11 +288,11 @@ export function UpdatePanel({
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/45 pb-3">
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-2">
-            <span className="num font-mono text-[11.5px] font-medium text-foreground">
+            <span className="num font-mono text-[11px] font-medium text-foreground">
               当前版本 v{currentVer}
             </span>
           </div>
-          <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
             自动检测 GitHub Releases，SHA-256 校验保护，支持软件内直接更新
           </p>
         </div>
@@ -363,7 +363,7 @@ export function UpdatePanel({
                   <div className="num max-h-56 select-text overflow-auto overscroll-contain pr-1">
                     <SafeMarkdown
                       text={info.releaseNotes}
-                      className="space-y-1.5 text-[11.5px] leading-relaxed text-muted-foreground"
+                      className="space-y-1.5 text-[11px] leading-relaxed text-muted-foreground"
                     />
                   </div>
                 ) : null}

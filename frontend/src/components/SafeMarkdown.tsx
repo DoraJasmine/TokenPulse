@@ -345,7 +345,7 @@ export function SafeMarkdown({
               />
             );
           case "hr":
-            return <hr key={idx} className="my-2 border-border/60" />;
+            return <hr key={idx} className="my-2 border-border/45" />;
           case "heading": {
             const Heading = headingTags[block.level - 1];
             const cls =
@@ -373,12 +373,12 @@ export function SafeMarkdown({
             );
           case "table":
             return (
-              <div key={idx} className="max-w-full overflow-x-auto rounded-md border border-border/60">
+              <div key={idx} className="max-w-full overflow-x-auto rounded-md border border-border/45">
                 <table className="w-full border-collapse text-left text-[11px]">
                   <thead className="bg-[hsl(var(--well-sub))] text-muted-foreground">
                     <tr>
                       {block.headers.map((header, hIdx) => (
-                        <th key={hIdx} className="border-b border-border/60 px-2.5 py-1.5 font-medium">
+                        <th key={hIdx} className="border-b border-border/45 px-2.5 py-1.5 font-medium">
                           {renderInline(header, highlight)}
                         </th>
                       ))}
