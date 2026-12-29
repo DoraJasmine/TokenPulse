@@ -1687,21 +1687,23 @@ export function SessionsPage({
           />
 
           <SingleSelect
+            variant="filter"
             ariaLabel="层级筛选"
             value={hierarchyFilter}
             onChange={(val) => setHierarchyFilter(val as HierarchyFilter)}
             options={HIERARCHY_OPTIONS}
           />
 
-          <div className="inline-flex items-center gap-1">
+          <div className="inline-flex items-center gap-0.5">
             <SingleSelect
+              variant="filter"
               ariaLabel="排序方式"
               value={sortBy}
               onChange={(val) => setSortBy(val as SortField)}
               options={SORT_OPTIONS}
             />
             <Button
-              variant="surface"
+              variant="filter"
               size="md"
               aria-label={order === "desc" ? "当前降序，点击切换升序" : "当前升序，点击切换降序"}
               title={order === "desc" ? "降序" : "升序"}
@@ -1990,7 +1992,7 @@ export function SessionsPage({
               })
             ) : (
               <section className="tp-well">
-                <div className="hidden grid-cols-[minmax(0,1fr)_76px_84px_86px] items-center gap-3 rounded-t-[var(--radius)] border-b border-border/55 bg-[hsl(var(--table-head))] px-[18px] py-2 text-[11px] font-medium text-muted-foreground sm:grid">
+                <div className="hidden grid-cols-[minmax(0,1fr)_76px_84px_86px] items-center gap-3 rounded-t-[var(--radius)] border-b border-border/45 bg-[hsl(var(--table-head))] px-[18px] py-2 text-[11px] font-medium text-muted-foreground sm:grid">
                   <span>会话标题 · 短 ID · 模型 / 子代理</span>
                   <span className="text-right">估算费用</span>
                   <span className="text-right">Token</span>

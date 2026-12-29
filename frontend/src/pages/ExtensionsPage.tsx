@@ -286,7 +286,7 @@ function ToolChipStrip({
       {shown.map((item) => (
         <span
           key={item.tool}
-          className={`inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md border border-border/70 bg-secondary/45 px-1.5 text-[11px] font-medium leading-none ${
+          className={`inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md border border-border/55 bg-foreground/[0.03] px-1.5 text-[11px] font-medium leading-none ${
             item.disabled ? "text-muted-foreground opacity-65" : "text-foreground/85"
           }`}
         >
@@ -1034,7 +1034,7 @@ export function ExtensionsPage({
     }
 
     return (
-      <div role="list" className="divide-y divide-border/55 border-t border-border/60">
+      <div role="list" className="divide-y divide-border/45 border-t border-border/45">
         {rows.map((row) => {
           const toolEntries = sortToolEntries(Object.values(row.byTool));
           const enabledAny = toolEntries.some((srv) => !srv.disabled);
@@ -1103,7 +1103,7 @@ export function ExtensionsPage({
                   <button
                     type="button"
                     onClick={() => setMcpDetail(row)}
-                    className="grid w-full grid-cols-1 gap-2 px-4 py-3 text-left transition-colors hover:bg-secondary/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 sm:grid-cols-[minmax(0,1fr)_auto_18px] sm:items-center sm:gap-4"
+                    className="grid w-full grid-cols-1 gap-2 px-4 py-3 text-left transition-colors hover:bg-foreground/[0.028] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 sm:grid-cols-[minmax(0,1fr)_auto_18px] sm:items-center sm:gap-4"
                   >
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -1114,12 +1114,12 @@ export function ExtensionsPage({
                         {showDeviceBadge ? (
                           <DevicePill isLocal={row.isLocal} label={row.deviceLabel} />
                         ) : null}
-                        <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                          {row.sample.transport}
+                        <span className="font-mono text-[10px] text-muted-foreground/80">
+                          · {row.sample.transport}
                         </span>
                         {!enabledAny ? (
-                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                            已停用
+                          <span className="text-[10px] text-muted-foreground">
+                            · 已停用
                           </span>
                         ) : null}
                       </div>
@@ -1181,7 +1181,7 @@ export function ExtensionsPage({
     }
 
     return (
-      <div role="list" className="divide-y divide-border/55 border-t border-border/60">
+      <div role="list" className="divide-y divide-border/45 border-t border-border/45">
         {rows.map((row) => {
           const toolEntries = sortToolEntries(Object.values(row.byTool));
           const hasShared = Boolean(row.byTool["shared"]);
@@ -1227,7 +1227,7 @@ export function ExtensionsPage({
                   <button
                     type="button"
                     onClick={() => openSkillViewer(toolEntries)}
-                    className="grid w-full grid-cols-1 gap-2 px-4 py-3 text-left transition-colors hover:bg-secondary/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 sm:grid-cols-[minmax(0,1fr)_auto_18px] sm:items-center sm:gap-4"
+                    className="grid w-full grid-cols-1 gap-2 px-4 py-3 text-left transition-colors hover:bg-foreground/[0.028] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 sm:grid-cols-[minmax(0,1fr)_auto_18px] sm:items-center sm:gap-4"
                   >
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -1238,8 +1238,8 @@ export function ExtensionsPage({
                           <DevicePill isLocal={row.isLocal} label={row.deviceLabel} />
                         ) : null}
                         {hasShared ? (
-                          <span className="rounded border border-border/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                            .agents 共享
+                          <span className="font-mono text-[10px] text-muted-foreground/80">
+                            · .agents 共享
                           </span>
                         ) : null}
                       </div>

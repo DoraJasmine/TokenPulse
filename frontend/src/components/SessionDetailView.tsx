@@ -1539,7 +1539,7 @@ export function SessionDetailView({
                 Aa
               </button>
               {aaOpen ? (
-                <div className="tp-popover-panel origin-top-right absolute right-0 top-full z-[60] mt-2 w-[272px] max-w-[calc(100vw-2rem)] rounded-[var(--radius)] border border-border bg-popover p-3.5 text-xs text-popover-foreground shadow-[var(--shadow-panel)]">
+                <div className="tp-popover-panel origin-top-right absolute right-0 top-full z-[60] mt-2 w-[272px] max-w-[calc(100vw-2rem)] rounded-[var(--radius)] border border-border bg-popover p-3.5 text-xs text-popover-foreground shadow-panel">
                   <div className="mb-2.5 flex items-center justify-between border-b border-border/50 pb-2">
                     <span className="font-semibold text-foreground">阅读设置</span>
                     <button
@@ -1680,7 +1680,7 @@ export function SessionDetailView({
                 <IconMoreHorizontal size={15} />
               </button>
               {moreOpen ? (
-                <div className="tp-popover-panel origin-top-right thin-scroll absolute right-0 top-full z-[60] mt-2 max-h-[75dvh] w-[320px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-[var(--radius)] border border-border bg-popover p-3 text-xs text-popover-foreground shadow-[var(--shadow-panel)]">
+                <div className="tp-popover-panel origin-top-right thin-scroll absolute right-0 top-full z-[60] mt-2 max-h-[75dvh] w-[320px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-[var(--radius)] border border-border bg-popover p-3 text-xs text-popover-foreground shadow-panel">
                   <div className="space-y-2 border-b border-border/50 pb-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-foreground">会话信息</span>
@@ -2054,7 +2054,7 @@ export function SessionDetailView({
             aria-label="提问目录"
             className="absolute inset-0 z-40 flex"
           >
-            <div className="relative z-10 flex h-full w-[min(300px,86vw)] flex-col border-r border-border shadow-[var(--shadow-panel)]">
+            <div className="relative z-10 flex h-full w-[min(300px,86vw)] flex-col border-r border-border shadow-panel">
               <SessionTocSidebar
                 items={outlinePrompts}
                 activeKey={activePrompt?.key ?? null}
@@ -2355,7 +2355,7 @@ export function SessionDetailView({
                   aria-label="跳转到顶部"
                   title="跳转到顶部"
                   onClick={() => viewportRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-panel)] transition-colors hover:bg-primary/90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-panel transition-colors hover:bg-primary/90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                 >
                   <IconArrowUp size={14} />
                 </button>
@@ -2369,7 +2369,7 @@ export function SessionDetailView({
                     const vp = viewportRef.current;
                     if (vp) vp.scrollTo({ top: vp.scrollHeight, behavior: "smooth" });
                   }}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-panel)] transition-colors hover:bg-primary/90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-panel transition-colors hover:bg-primary/90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                 >
                   <IconArrowDown size={14} />
                 </button>

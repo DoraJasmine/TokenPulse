@@ -271,7 +271,7 @@ export function QuotaConsumptionGrid({
             </dl>
             {group.contributingTools.length > 0 ? (
               <div className="space-y-1 border-t border-border/50 pt-2">
-                <div className="text-[10.5px] font-medium text-muted-foreground">
+                <div className="t-micro font-medium">
                   本区间用量来源
                 </div>
                 <div className="space-y-1">
@@ -295,7 +295,7 @@ export function QuotaConsumptionGrid({
                   ))}
                 </div>
                 {filteredByTools ? (
-                  <p className="pt-0.5 text-[10.5px] text-muted-foreground">
+                  <p className="t-micro pt-0.5">
                     官方额度百分比为账号总消耗，按工具拆分展示本区间用量占比。
                   </p>
                 ) : null}
@@ -351,7 +351,7 @@ export function QuotaConsumptionGrid({
                       >
                         <span
                           title={fullLabel}
-                          className="whitespace-nowrap text-[11.5px] text-muted-foreground"
+                          className="whitespace-nowrap text-[11px] text-muted-foreground"
                         >
                           {shortLabel}
                         </span>

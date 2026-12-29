@@ -70,6 +70,8 @@
 | `--control-surface-ring` | `0 0 0 1px hsl(var(--border) / 0.8), 0 1px 2px rgb(0 0 0 / 0.25)` | `0 0 0 1px hsl(var(--border) / 0.9), 0 1px 2px rgb(15 23 42 / 0.04)` |
 | `--segment-track` | `220 20% 6% / 0.72` | `220 16% 93.5%` |
 | `--segment-thumb` | `222 14% 18%` | `0 0% 100%` |
+| `--segment-thumb-shadow` | `inset 0 1px 0 hsl(220 100% 98% / 0.10), inset 0 -1px 0 rgb(0 0 0 / 0.24), 0 1px 2px rgb(0 0 0 / 0.32)` | `inset 0 1px 0 rgb(255 255 255 / 0.95), 0 0 0 0.5px rgb(15 23 42 / 0.065), 0 1px 2px rgb(15 23 42 / 0.07), 0 2px 6px -2px rgb(15 23 42 / 0.06)` |
+| `--btn-surface-shadow` | `inset 0 1px 0 rgb(255 255 255 / 0.065), 0 0 0 1px rgb(255 255 255 / 0.085), 0 1px 2px rgb(0 0 0 / 0.24)` | `0 0 0 1px rgb(15 23 42 / 0.08), 0 1px 2px rgb(15 23 42 / 0.035)` |
 | `--nav-active` | `220 14% 16.5%` | `220 16% 91.8%` |
 | `--nav-active-ring` | `inset 0 1px 0 rgb(255 255 255 / 0.05), 0 0 0 1px rgb(255 255 255 / 0.055)` | `inset 0 1px 0 rgb(255 255 255 / 0.45), 0 0 0 1px rgb(15 23 42 / 0.035)` |
 | `--search-trigger-shadow` | `inset 0 1px 0 rgb(255 255 255 / 0.04), 0 0 0 1px hsl(var(--border) / 0.72), 0 1px 2px rgb(0 0 0 / 0.18)` | `0 0 0 1px rgb(15 23 42 / 0.08), 0 1px 2px rgb(15 23 42 / 0.035)` |

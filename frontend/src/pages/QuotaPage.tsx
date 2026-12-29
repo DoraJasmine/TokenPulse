@@ -950,7 +950,7 @@ function ProviderHeading({
   const statusTrigger = (
     <span
       tabIndex={0}
-      className={`inline-flex cursor-default items-center gap-1 whitespace-nowrap rounded text-[11px] font-medium leading-4 outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${cardStatusSurface} ${badgeTone}`}
+      className={`inline-flex cursor-default items-center gap-1 whitespace-nowrap text-[11px] font-medium leading-4 outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${cardStatusSurface} ${badgeTone}`}
     >
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${badgeDot}`} />
       <span>{badgeText}</span>

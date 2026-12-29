@@ -267,8 +267,8 @@ sticky top-14 [.shell-sidebar_&]:top-0
 | 容器 | 条件 | 作用对象 | 结果 |
 | --- | --- | --- | --- |
 | `usage` | `< 520px`（基础） | 消耗卡网格 | 1 列 |
-| `usage` | `520px <= width < 900px` | 消耗卡网格 | 2 列 |
-| `usage` | `>= 900px` | 消耗卡网格 | 4 列 |
+| `usage` | `520px <= width < 1000px` | 消耗卡网格 | 2 列 |
+| `usage` | `>= 1000px` | 消耗卡网格 | 4 列 |
 | `usage` | `760px <= width < 1280px` | `.tp-usage-summary` | `minmax(0,1fr) 336px`，间距 24px |
 | `usage` | `>= 760px` | `.tp-usage-heatmap` | 去掉顶部边线，改为左侧边线 + 24px 左内边距 |
 | `usage` | `>= 1280px` | `.tp-usage-summary` | `minmax(0,1fr) 368px`，间距 28px |
@@ -332,12 +332,12 @@ sticky top-14 [.shell-sidebar_&]:top-0
 3. **用量概况 + 90 天活动**（`UsageSummarySection`，单一 `.tp-well p-4`，内部 `.tp-usage-summary` 网格）：
    - 左栏 `.tp-summary-left`：标题与范围说明（单日钻取时显示 `单日 YYYY-MM-DD`）→ `.tp-summary-head`（32px Hero 主数值 + 环比胶囊 + 每小时 / 日均值；`sum >= 760px` 时右侧并排 4 等分 `.tp-summary-stats`：估算费用 / 请求 / 缓存命中 / 单次均值，各带 `HoverCard`，`align-items: end` 底线对齐）→ 紧贴下方的双栏贡献区 `.tp-contrib-section`（`sum >= 680px` 时 `.tp-contrib-grid` 左右并排「各工具贡献」与「各模型贡献」，各默认前 5 行，其余折叠；每行呈现图标、名称、紧凑 `48px` 比例条、占比、缓存命中与 Token，悬停 `HoverCard` 查看费用 / 请求 / 模型 ID 等次级明细；点击行分别单选筛选工具或模型）。
    - 右栏 `#usage-heatmap`（`max-width: 440px`，`usage >= 760px` 时为 `336px` / `368px` 固定列）：`ActivityHeatmap`（固定近 90 天，周一优先）+ 图例 + 底部 3 项统计（活跃天数 / 当前连续 / 日均）。点击任意日期格子后将 `selectedDay` 注入主查询范围，同步联动概况、额度消耗、24 小时趋势图、明细表与工作区，同时热力图本身保持 90 天视图并高亮当前选中格。
-4. **本区间官方额度消耗**（`QuotaConsumptionSection`）：标题行（活跃 / 无消耗账号数、「显示其余 N 个无消耗账号」、`查看完整额度 →`）+ 消耗卡网格（1 / 2 / 4 列）+ 尾行 `QuotaIdleTile`。
+4. **本区间官方额度消耗**（`QuotaConsumptionSection`）：标题行（活跃 / 无消耗账号数、「显示其余 N 个无消耗账号」、`查看完整额度 →`）+ 消耗卡网格（`<520px` 1 列 / `520px..999px` 2 列 / `>=1000px` 4 列）+ 尾行 `QuotaIdleTile`。消耗卡采用**两行头部**（第一行：`ProviderMark` + 完整账号标题 + `PlanTierBadge`；第二行：独立 `DeviceChipList` 行，`h-4` 齐平），确保 `1280px` 视口下账号名完整可读且同行进度条基准线对齐。
 5. **趋势图**（`UsageTrendAndRanking`，单一 `.tp-well p-4` 全宽呈现）：`TrendAreaChart`（`height={216}`），标题行右侧聚合 `Token / 费用`（`metric`）、`按工具 / 按模型`（`trendDim`）与 `柱状 / 曲线`（`chartType`）三组 `SegmentedTabs`；工具排行已并入「用量概况」台账，趋势区不再并列重复排行栏。
 6. **四联明细表 `InsightTables`**（`#usage-details`）：`请求日志 | 模型 | 工具 | 按天` 四个标签，表头含可移除下钻标签、行距密度（舒适 / 紧凑）切换与按当前标签导出 CSV。
    - 请求日志：默认 `limit = 20`，随页面自然滚动（仅 `overflow-x-auto`）；选择 50 或 100 条后改为 `max-h-[min(65vh,640px)] overflow-auto` 限高滚动。
    - 模型 / 工具 / 按天：全部行渲染在 `max-h-[480px] overflow-auto` 内。
-   - 四个 `thead` 均为 `sticky top-0 z-10 border-b border-border/70 bg-[hsl(var(--table-head))]`。
+   - 四个 `thead` 均为 `sticky top-0 z-10 border-b border-border/45 bg-[hsl(var(--table-head))]`（内部 `tr` 不重复写 `border-b`）；行悬停统一使用 `hover:bg-foreground/[0.028]`。
 7. **工作区切片与高频工具调用**（`UsageSecondaryPanels`）：`.tp-usage-secondary` 基础单列，`usage >= 920px` 时并排。工作区默认显示前 6 个（始终保留已选中项），`auto-fill` 网格，支持行内编辑别名与多选筛选；工具调用分布显示前 12 项，`sm:grid-cols-2`。
 
 #### 额度页（`/quota`）
@@ -397,10 +397,12 @@ sticky top-14 [.shell-sidebar_&]:top-0
 
 #### `Button` / `FilterTrigger`（`components/Button.tsx`）
 
-- Props：`variant?: "ghost" | "surface" | "primary"`（默认 `ghost`）、`size?: "sm" | "md" | "lg"`（默认 `md`）、`active?: boolean`，其余透传 `<button>`；默认 `type="button"`。
-- 基础类 `.tp-tool-btn`：`border-radius: var(--control-radius)`（`8px`），`font-medium`（500）+ `-0.008em` 字距，过渡 `transform / box-shadow / background-color / color`。`ghost` 悬停 `foreground/6%`；`surface` 采用纯色洁净表面 + 极细透明描边（亮色 `rgb(15 23 42 / 0.085)`，暗色 `rgb(255 255 255 / 0.09)` + 顶部微高光）与轻接触影，`aria-expanded="true"` 或 `data-active="true"` 时切为柔和品牌蓝染色胶囊（`primary/8%` 亮色 / `primary/16%` 暗色 + 细品牌描边）；`primary` 采用 `--primary` 底色 + 轻顶光与品牌色环境影。
+- Props：`variant?: "ghost" | "surface" | "filter" | "primary" | "amber" | "danger"`（默认 `ghost`）、`size?: "sm" | "md" | "lg"`（默认 `md`）、`active?: boolean`，其余透传 `<button>`；默认 `type="button"`。
+- 基础类 `.tp-tool-btn`：`border-radius: var(--control-radius)`（`8px`），`font-medium`（500）+ `-0.008em` 字距，过渡 `transform / box-shadow / background-color / color`。`ghost` 悬停 `foreground/6%`；`filter` 用于画布级筛选条（未选中透明无边框贴合画布，悬停浮现 `foreground/5.5%` 柔和底与 `border/45` 微描边，激活或展开时切为品牌蓝染色胶囊）；`surface` 用于表单、弹层与主动作旁的功能按钮，采用纯色洁净表面 + 极细透明描边与轻接触影，`aria-expanded="true"` 或 `data-active="true"` 时切为柔和品牌蓝染色胶囊（`primary/8%` 亮色 / `primary/16%` 暗色 + 细品牌描边）；`primary` 采用 `--primary` 底色 + 轻顶光与品牌色环境影。
 - 状态：`focus-visible:ring-2 ring-primary/40`；`active:translateY(0.5px)`；`disabled:opacity-50`；`touch-manipulation`。
-- `FilterTrigger`：强制 `variant="surface"`，默认内容贴合 + 水平居中（`justify-center`），`aria-haspopup="listbox"`、`aria-expanded={open}`、`aria-controls`，右侧 `IconChevronDown`（`12px`，常态 `opacity-50`，展开旋转 180° 并提亮至 `opacity-85`）。用于 `FilterDropdown` 与 `SingleSelect` 的触发器；不得用它代替普通按钮。
+- `FilterTrigger`：默认 `variant="surface"`（`FilterDropdown` 默认 `"filter"`，弹层/表单内的 `SingleSelect` 与弹层内 `FilterDropdown` 须显式用 `"surface"`；同一条画布筛选栏内严禁混排 `filter` 与 `surface`）。默认内容贴合 + 水平居中（`justify-center`），`aria-haspopup="listbox"`、`aria-expanded={open}`、`aria-controls`，右侧 `IconChevronDown`（`12px`，常态 `opacity-50`，展开旋转 180° 并提亮至 `opacity-85`）。
+- **Tailwind v3 阴影类禁忌**：自定义多段 `box-shadow` 变量**严禁**写成 `shadow-[var(--...)]`（Tailwind v3 会将其编译为 `--tw-shadow-color` 而非 `box-shadow`，导致阴影静默丢失）。必须使用已登记的语义类（如 `shadow-panel`、`shadow-card`）或在 `styles.css` 中编写显式组件类（如 `.tp-nav-active`、`.tp-search-trigger`）。
+- **侧栏导航选中态**：桌面壳侧栏与设置子导航统一使用 `.tp-nav-active` 中性淡灰胶囊 + 主色图标（不使用硬蓝色左竖条）；设置展开子导航时，父项不再套胶囊，避免相邻双胶囊堆叠。居中命令面板触发器统一使用 `.tp-search-trigger`。
 
 #### `Input`（`components/Input.tsx`）
 
@@ -473,7 +475,8 @@ sticky top-14 [.shell-sidebar_&]:top-0
 #### `DeviceChip` / `DeviceChipList`（`components/quota/quotaShared.tsx`）
 
 - `.tp-device-chip`：`16px` 高、`4px` 圆角矩形，`10px / 16px / 500`，内联 `10px` 线性图标（本机 `IconMonitor`、WSL / 发行版 `IconTerminal`、其他 `IconServer`），颜色取 `--chip-device` / `--chip-device-fg`，内描边 `--chip-device-ring`；`data-local="true"` 使用前景色 86%，`data-offline="true"` 不透明度 0.72。
-- `DeviceChipList`：去重后最多显示 2 枚，其余以 `+N` 微标表示（`acard <= 320px` 时第 2 枚折叠为 `+1`）；整体是可键盘聚焦的 `HoverCard` 触发器，内容列出全部设备、来源与上次采集时间。
+- `DeviceChipList`：无论单设备还是多设备共享池，**统一**渲染 `.tp-device-chip`（严禁因设备数量为 1 而去掉边框盒，导致同行相邻卡片视觉不一致）；去重后最多显示 2 枚，其余以 `+N` 微标表示（`acard <= 320px` 时第 2 枚折叠为 `+1`）；整体是可键盘聚焦的 `HoverCard` 触发器，内容列出全部设备、来源与上次采集时间。
+- 额度卡状态指示（`实时` / `缓存` / `历史缓存`）与重置卡（`重置卡 ×N`）不套灰盒或实底胶囊，使用「6px 圆点 + 纯文字」呈现，避免与 `.tp-device-chip` 和 `PlanTierBadge` 抢视觉层级。
 - 用于额度卡第二行与同账号多设备说明；不得用全圆角彩色胶囊或文字前缀「同账号 ·」替代。
 
 ---
@@ -510,7 +513,8 @@ sticky top-14 [.shell-sidebar_&]:top-0
 
 - 粒度由后端 `trend.granularity` 给定：`1h | 2h | 3h | 1d`，随时间区间自动适配；`bucketMs / labels / bucketStarts` 保证柱与标签按同一时间桶对齐，前端不得自行重分桶。
 - `1d` 粒度时绘制周末底纹（`computeWeekendSpans`，`--chart-weekend`）与日均参考线；`1h` 且 24 桶时显示整天 24 个槽位（含尚未开始的 `begunHours`）。
-- 序列颜色：按工具 `toolColor()`，按模型 `seriesColor()` 轮转 `CHART_FALLBACK_COLORS`；悬停列底纹 `--chart-hover`，基线 / 占位 `--chart-ghost`。
+- 序列颜色：按工具 `toolColor()`，按模型 `seriesColor()` 轮转 `CHART_FALLBACK_COLORS`；悬停列底纹 `--chart-hover`，基线 / 占位 `--chart-ghost`；非基线水平辅助网格线 `strokeOpacity={0.26}`（基线 `0.78`）。
+- 柱状图聚焦与刻度防撞：悬停某列时非焦点列降透明至 `0.42`（`140ms`）；悬停/聚焦图例项时高亮对应系列（其余段降至 `0.25`）。X 轴刻度按粒度动态估算标签最小宽度（`1d` 为 `64px`，含日期+小时长标签为 `96px`），末刻度距前一点过近时替换前一个非首刻度以杜绝文字重叠。
 - 柱状图使用 SVG，同一 `intent`（粒度 + 维度不变）下柱高以 190ms `requestAnimationFrame` 插值；跨粒度或维度切换时旧图层加 `.tp-plot-crossfade` 淡出、新图层淡入（150ms）。`document.hidden` 或 `prefers-reduced-motion` 时直接跳到终态。
 - 悬停提示为 `position: absolute` 叠层（`bg-popover/95 shadow-panel backdrop-blur-sm`），按桶百分比定位。
 

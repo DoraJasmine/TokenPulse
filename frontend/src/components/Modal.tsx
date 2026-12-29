@@ -149,7 +149,7 @@ export function Modal({
         aria-describedby={describedBy}
         aria-label={ariaLabel}
         tabIndex={-1}
-        className={`tp-well tp-modal-panel max-h-[90dvh] w-full overflow-y-auto overscroll-contain shadow-[var(--shadow-panel)] ${widthClassName} ${panelClassName}`}
+        className={`tp-well tp-modal-panel max-h-[90dvh] w-full overflow-y-auto overscroll-contain shadow-panel ${widthClassName} ${panelClassName}`}
       >
         {children}
       </div>
