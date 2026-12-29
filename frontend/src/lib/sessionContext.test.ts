@@ -85,3 +85,18 @@ test("derives semantic title instead of raw UUID", () => {
     "",
   );
 });
+
+test("unwraps USER_REQUEST wrapper tags while keeping prompt text and fenced examples intact", () => {
+  const wrapped = [
+    "<ADDITIONAL_METADATA>time: 15:15</ADDITIONAL_METADATA>",
+    "<USER_REQUEST>",
+    "帮我调研一下鸿蒙渲染方案",
+    "</USER_REQUEST>",
+  ].join("\n");
+  const res = partitionSessionContext(wrapped);
+  assert.equal(res.contextBlocks.length, 1);
+  assert.equal(res.visibleText, "帮我调研一下鸿蒙渲染方案");
+
+  const fenced = "```xml\n<USER_REQUEST>\nkeep literal\n</USER_REQUEST>\n```";
+  assert.equal(partitionSessionContext(fenced).visibleText, fenced);
+});

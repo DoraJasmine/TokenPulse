@@ -54,6 +54,7 @@ import { Input } from "./Input";
 import { MiddleTruncate } from "./MiddleTruncate";
 import { ProviderMark } from "./ProviderMark";
 import { SegmentedTabs } from "./SegmentedControl";
+import "katex/dist/katex.min.css";
 import { SafeMarkdown } from "./SafeMarkdown";
 import { Switch } from "./Switch";
 import { toast } from "./Toast";

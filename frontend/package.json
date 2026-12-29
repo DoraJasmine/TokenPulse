@@ -12,10 +12,12 @@
     "test": "node --experimental-strip-types --test src/components/MiddleTruncate.test.ts src/components/SafeMarkdown.test.ts src/components/dropdown.test.ts src/components/usage/AnimatedNumber.test.ts src/lib/format.test.ts src/lib/heatmapStats.test.ts src/lib/modelIdentity.test.ts src/lib/quotaIdentity.test.ts src/lib/quotaPresentation.test.ts src/lib/quotaTrend.test.ts src/lib/readingPrefs.test.ts src/lib/requestActivity.test.ts src/lib/routing.test.ts src/lib/sessionContext.test.ts src/lib/sessionsTree.test.ts src/lib/subsessionLoader.test.ts src/lib/tableSort.test.ts src/lib/tokenComposition.test.ts src/lib/visualStats.test.ts"
   },
   "dependencies": {
+    "katex": "^0.19.4",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"
   },
   "devDependencies": {
+    "@types/katex": "^0.16.8",
     "@types/node": "^22.20.7",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",

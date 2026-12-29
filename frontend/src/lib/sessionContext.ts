@@ -115,9 +115,51 @@ export function partitionSessionContext(rawText: string): PartitionedSessionText
   }
 
   return {
-    visibleText: visibleLines.join("\n").replace(/^\s*\n(?=\s*\n)/g, "").trim(),
+    visibleText: unwrapUserRequestTags(
+      visibleLines.join("\n").replace(/^\s*\n(?=\s*\n)/g, "").trim(),
+    ),
     contextBlocks,
   };
+}
+
+/**
+ * Unwraps `<USER_REQUEST>...</USER_REQUEST>` wrapper tags while keeping the inner prompt visible
+ * and leaving fenced code blocks untouched. Unmatched tags stay literal.
+ */
+function unwrapUserRequestTags(text: string): string {
+  if (!text.includes("<USER_REQUEST>")) return text;
+  const lines = text.split(/\r?\n/);
+  const tagLineIndices: Array<{ idx: number; kind: "open" | "close" }> = [];
+  let inFence = false;
+  let openCount = 0;
+  let closeCount = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (FENCE_RE.test(line.trimStart())) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const trimmed = line.trim();
+    if (trimmed === "<USER_REQUEST>") {
+      openCount += 1;
+      tagLineIndices.push({ idx: i, kind: "open" });
+    } else if (trimmed === "</USER_REQUEST>") {
+      closeCount += 1;
+      tagLineIndices.push({ idx: i, kind: "close" });
+    }
+  }
+  if (openCount > 0 && openCount === closeCount) {
+    const drop = new Set(tagLineIndices.map((t) => t.idx));
+    return lines
+      .filter((_, idx) => !drop.has(idx))
+      .join("\n")
+      .trim();
+  }
+  // Single-line wrapper: `<USER_REQUEST>prompt</USER_REQUEST>`
+  const single = text.match(/^<USER_REQUEST>([\s\S]*)<\/USER_REQUEST>$/);
+  if (single) return single[1]!.trim();
+  return text;
 }
 
 const UUID_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

@@ -50,6 +50,14 @@
   .tp-live-dot {
     position: relative;
   }
+  .tp-math-inline .katex,
+  .tp-math-display .katex {
+    color: inherit;
+    font-size: 1.04em;
+  }
+  .tp-math-display .katex-display {
+    margin: 0.25rem 0;
+  }
   .tp-live-dot::after {
     content: "";
     position: absolute;

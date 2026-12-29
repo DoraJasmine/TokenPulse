@@ -129,3 +129,44 @@ test("preserves text on the same line after single-line and multi-line HTML comm
   assert.match(html, /&lt;!-- keep-in-fence --&gt;/);
   assert.doesNotMatch(html, /generated/);
 });
+
+test("recursively parses inline code, KaTeX math, and links inside bold spans", () => {
+  const md =
+    "**`betterRender` 是面向 Mate 80 Pro 的千万级（$N \\ge 10^7$）渲染系统**（总览 [README.md](file:///G:/betterRender/README.md)）";
+  const html = renderToStaticMarkup(createElement(SafeMarkdown, { text: md }));
+  assert.match(html, /<strong[^>]*>.*<code[^>]*>betterRender<\/code>.*class="katex".*<\/strong>/);
+  assert.doesNotMatch(html, /`betterRender`/);
+  assert.doesNotMatch(html, /\$N \\ge/);
+  assert.match(html, /class="mrel">≥<\/span>/);
+  assert.match(html, /title="G:\/betterRender\/README\.md"/);
+  assert.doesNotMatch(html, /href="file:/);
+});
+
+test("renders block math via KaTeX and ignores currency amounts", () => {
+  const md = "费用约 $5 到 $10。\n\n$$\nE = mc^2\n$$\n\n\\[a^2 + b^2 = c^2\\]";
+  const blocks = parseBlocks(md);
+  assert.equal(blocks.filter((b) => b.kind === "math").length, 2);
+  const html = renderToStaticMarkup(createElement(SafeMarkdown, { text: md }));
+  assert.match(html, /费用约 \$5 到 \$10。/);
+  assert.match(html, /tp-math-display/);
+  assert.match(html, /class="katex-display"/);
+});
+
+test("sanitizes unsafe URL schemes, keeps https links safe, and supports italic, strike, and escaped pipes", () => {
+  const md = [
+    "[Docs](https://example.com/a_(b)) [Bad](javascript:alert(1)) *斜体* ~~旧内容~~ a * b",
+    "",
+    "| Col A | Col B |",
+    "| --- | --- |",
+    "| `x\\|y` | [core](file:///G:/app/core/) |",
+  ].join("\n");
+  const html = renderToStaticMarkup(createElement(SafeMarkdown, { text: md }));
+  assert.match(html, /href="https:\/\/example\.com\/a_\(b\)"/);
+  assert.match(html, /rel="noopener noreferrer"/);
+  assert.doesNotMatch(html, /javascript:/);
+  assert.match(html, /<em[^>]*>斜体<\/em>/);
+  assert.match(html, /<del[^>]*>旧内容<\/del>/);
+  assert.match(html, /a \* b/);
+  assert.match(html, /<code[^>]*>x\|y<\/code>/);
+  assert.match(html, /title="G:\/app\/core\/"/);
+});
