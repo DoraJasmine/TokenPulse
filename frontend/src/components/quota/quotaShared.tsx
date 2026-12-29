@@ -193,53 +193,39 @@ export function DeviceChipList({
   const visible = uniqueDevices.slice(0, 2);
   const overflow = uniqueDevices.length - visible.length;
 
-  const trigger =
-    uniqueDevices.length === 1 ? (
-      <span
-        tabIndex={0}
-        title={uniqueDevices[0]}
-        className={`inline-flex min-w-0 cursor-default items-center gap-1 rounded py-0.5 text-[11px] font-medium leading-4 outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
-          historical ? "text-muted-foreground/75" : "text-muted-foreground"
-        }`}
-      >
-        <DeviceChipIcon label={uniqueDevices[0]!} />
-        <span className="max-w-[96px] truncate">
-          {uniqueDevices[0]!.trim().toLowerCase() === "local" ? "本机" : uniqueDevices[0]}
+  const trigger = (
+    <span
+      tabIndex={0}
+      className="inline-flex min-w-0 cursor-default items-center gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+    >
+      {visible.map((dev, idx) => (
+        <span
+          key={dev}
+          className={
+            idx === 1
+              ? "inline-flex [@container_acard_(max-width:320px)]:hidden [@container_qcard_(max-width:220px)]:hidden"
+              : "inline-flex"
+          }
+        >
+          <DeviceChip label={dev} offline={historical} />
         </span>
-      </span>
-    ) : (
-      <span
-        tabIndex={0}
-        className="inline-flex min-w-0 cursor-default items-center gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-      >
-        {visible.map((dev, idx) => (
-          <span
-            key={dev}
-            className={
-              idx === 1
-                ? "inline-flex [@container_acard_(max-width:320px)]:hidden [@container_qcard_(max-width:220px)]:hidden"
-                : "inline-flex"
-            }
-          >
-            <DeviceChip label={dev} offline={historical} />
+      ))}
+      {overflow > 0 ? (
+        <>
+          <span className="inline-flex [@container_acard_(max-width:320px)]:hidden [@container_qcard_(max-width:220px)]:hidden">
+            <span className="tp-device-chip num">+{overflow}</span>
           </span>
-        ))}
-        {overflow > 0 ? (
-          <>
-            <span className="inline-flex [@container_acard_(max-width:320px)]:hidden [@container_qcard_(max-width:220px)]:hidden">
-              <span className="tp-device-chip num">+{overflow}</span>
-            </span>
-            <span className="hidden [@container_acard_(max-width:320px)]:inline-flex [@container_qcard_(max-width:220px)]:inline-flex">
-              <span className="tp-device-chip num">+{overflow + 1}</span>
-            </span>
-          </>
-        ) : uniqueDevices.length === 2 ? (
           <span className="hidden [@container_acard_(max-width:320px)]:inline-flex [@container_qcard_(max-width:220px)]:inline-flex">
-            <span className="tp-device-chip num">+1</span>
+            <span className="tp-device-chip num">+{overflow + 1}</span>
           </span>
-        ) : null}
-      </span>
-    );
+        </>
+      ) : uniqueDevices.length === 2 ? (
+        <span className="hidden [@container_acard_(max-width:320px)]:inline-flex [@container_qcard_(max-width:220px)]:inline-flex">
+          <span className="tp-device-chip num">+1</span>
+        </span>
+      ) : null}
+    </span>
+  );
 
   return (
     <HoverCard

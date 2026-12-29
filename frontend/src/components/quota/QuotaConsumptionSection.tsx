@@ -209,7 +209,7 @@ export function QuotaConsumptionGrid({
   idleTile,
 }: QuotaConsumptionGridProps) {
   return (
-    <div className="grid grid-cols-1 items-start gap-4 [@container_usage_(520px_<=_width_<_900px)]:grid-cols-2 [@container_usage_(min-width:900px)]:grid-cols-4">
+    <div className="grid grid-cols-1 items-start gap-4 [@container_usage_(520px_<=_width_<_1000px)]:grid-cols-2 [@container_usage_(min-width:1000px)]:grid-cols-4">
       {groups.map((group) => {
         const devices = formatShortDeviceSummary(group.devices);
         const hasMultipleBuckets = group.windows.some((w) =>
@@ -309,25 +309,29 @@ export function QuotaConsumptionGrid({
             key={group.key}
             className="tp-well min-w-0 px-3.5 pb-[13px] pt-3 [container:qcard/inline-size]"
           >
-            <div className="mb-[9px] flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <div className="mb-2.5 space-y-1">
               <HoverCard
-                className="min-w-0 flex-1"
+                className="block min-w-0"
                 content={hoverContent}
                 trigger={
                   <div
                     tabIndex={0}
-                    className="flex min-w-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    className="flex min-w-0 items-center justify-between gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   >
-                    <ProviderMark tool={group.tool} label={group.label} size={15} />
-                    <span className="min-w-0 truncate text-xs font-semibold text-foreground">
-                      {group.label}
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <ProviderMark tool={group.tool} label={group.label} size={15} />
+                      <span className="min-w-0 truncate text-xs font-semibold text-foreground">
+                        {group.label}
+                      </span>
                     </span>
                     <PlanTierBadge tool={group.tool} planType={group.planType} compact />
                   </div>
                 }
               />
               {group.devices.length > 0 ? (
-                <DeviceChipList devices={group.devices} className="max-w-full" />
+                <div className="flex min-w-0 items-center pl-[21px]">
+                  <DeviceChipList devices={group.devices} className="max-w-full" />
+                </div>
               ) : null}
             </div>
 

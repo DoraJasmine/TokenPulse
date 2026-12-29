@@ -182,6 +182,7 @@ export function TrendAreaChart({
   const [chartType, setChartType] = useState<ChartType>(readInitialChartType);
   const [mode, setMode] = useState<ChartMode>(readInitialMode);
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+  const [hoveredSeriesKey, setHoveredSeriesKey] = useState<string | null>(null);
   const todayStr = useMemo(() => formatLocalYmd(new Date()), []);
 
   useEffect(() => {
@@ -513,12 +514,22 @@ export function TrendAreaChart({
                 key={s.key}
                 type="button"
                 onClick={() => toggleSeries(s.key)}
+                onMouseEnter={() => {
+                  if (!isHidden) setHoveredSeriesKey(s.key);
+                }}
+                onMouseLeave={() => setHoveredSeriesKey(null)}
+                onFocus={() => {
+                  if (!isHidden) setHoveredSeriesKey(s.key);
+                }}
+                onBlur={() => setHoveredSeriesKey(null)}
                 aria-pressed={!isHidden}
                 title={`${s.label} · 点击显示或隐藏`}
                 className={`inline-flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-primary/60 ${
                   isHidden
                     ? "opacity-40 line-through"
-                    : "hover:bg-well-strong/80"
+                    : hoveredSeriesKey && hoveredSeriesKey !== s.key
+                      ? "opacity-55 hover:bg-well-strong/80"
+                      : "hover:bg-well-strong/80"
                 }`}
               >
                 <span
@@ -591,6 +602,7 @@ export function TrendAreaChart({
                 peakIndex={footerStats.peakIndex}
                 peakValue={footerStats.peakValue}
                 hoverIdx={hoverIdx}
+                highlightSeriesKey={hoveredSeriesKey}
                 onPointerMove={hover.move}
                 onPointerLeave={hover.clear}
                 onPointClick={

@@ -538,8 +538,8 @@ export function InsightTables({
             }`}
           >
             <table className="w-full border-collapse text-xs">
-              <thead className="sticky top-0 z-10 border-b border-border/70 bg-[hsl(var(--table-head))]">
-                <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
+              <thead className="sticky top-0 z-10 border-b border-border/45 bg-[hsl(var(--table-head))]">
+                <tr className="text-left text-[11px] text-muted-foreground">
                   <th className="py-2.5 pl-4 pr-3 font-medium">时间</th>
                   {hasMultiDevice ? <th className="py-2.5 px-3 font-medium">设备</th> : null}
                   <th className="py-2.5 px-3 font-medium">应用</th>
@@ -615,7 +615,7 @@ export function InsightTables({
                         key={rowKey}
                         data-pending={visiblePage?.pending.has(rowKey) ? i : undefined}
                         onClick={() => setSelectedRecord(r)}
-                        className={`cursor-pointer transition-colors duration-100 hover:bg-secondary/45${isFresh ? " row-fresh-highlight" : ""}`}
+                        className={`cursor-pointer transition-colors duration-100 hover:bg-foreground/[0.028]${isFresh ? " row-fresh-highlight" : ""}`}
                       >
                         <td className={`whitespace-nowrap pl-4 pr-3 text-muted-foreground num ${cellPad}`}>
                           <button
@@ -738,8 +738,8 @@ export function InsightTables({
       ) : tab === "tools" ? (
         <div className="max-h-[480px] overflow-auto border-t border-border/60">
           <table className="w-full border-collapse text-xs">
-            <thead className="sticky top-0 z-10 border-b border-border/70 bg-[hsl(var(--table-head))]">
-              <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
+            <thead className="sticky top-0 z-10 border-b border-border/45 bg-[hsl(var(--table-head))]">
+              <tr className="text-left text-[11px] text-muted-foreground">
                 <SortTh label="应用" field="name" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} className="pl-4 pr-3" />
                 <SortTh label="Token 总量" field="tokens" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
                 <SortTh label="请求数" field="requests" active={toolSort} onClick={(f) => toggleSort(setToolSort, f)} align="right" />
@@ -775,7 +775,7 @@ export function InsightTables({
                 />
               ) : (
                 sortedTools.map((row) => (
-                  <tr key={row.tool} className="transition-colors duration-100 hover:bg-secondary/45">
+                  <tr key={row.tool} className="transition-colors duration-100 hover:bg-foreground/[0.028]">
                     <td className={`pl-4 pr-3 ${cellPad}`}>
                       <span className="inline-flex items-center gap-2 font-medium text-foreground">
                         <ProviderMark tool={row.tool} label={row.label} size={16} />
@@ -810,8 +810,8 @@ export function InsightTables({
       ) : tab === "models" ? (
         <div className="max-h-[480px] overflow-auto border-t border-border/60">
           <table className="w-full border-collapse text-xs">
-            <thead className="sticky top-0 z-10 border-b border-border/70 bg-[hsl(var(--table-head))]">
-              <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
+            <thead className="sticky top-0 z-10 border-b border-border/45 bg-[hsl(var(--table-head))]">
+              <tr className="text-left text-[11px] text-muted-foreground">
                 <SortTh label="模型" field="name" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} className="pl-4 pr-3" />
                 <th className="py-2.5 px-3 font-medium">使用工具</th>
                 <SortTh label="Token 总量" field="tokens" active={modelSort} onClick={(f) => toggleSort(setModelSort, f)} align="right" />
@@ -854,7 +854,7 @@ export function InsightTables({
                   <tr
                     key={m.model}
                     onClick={() => { if (!staleDetails) onSelectModel(m); }}
-                    className="cursor-pointer transition-colors duration-100 hover:bg-secondary/45"
+                    className="cursor-pointer transition-colors duration-100 hover:bg-foreground/[0.028]"
                   >
                     <td className={`max-w-[280px] pl-4 pr-3 ${cellPad}`}>
                       <span className="inline-flex max-w-full items-center gap-2 font-medium text-foreground">
@@ -906,8 +906,8 @@ export function InsightTables({
       ) : (
         <div className="max-h-[480px] overflow-auto border-t border-border/60">
           <table className="w-full border-collapse whitespace-nowrap text-xs">
-            <thead className="sticky top-0 z-10 border-b border-border/70 bg-[hsl(var(--table-head))]">
-              <tr className="border-b border-border/70 text-left text-[11px] text-muted-foreground">
+            <thead className="sticky top-0 z-10 border-b border-border/45 bg-[hsl(var(--table-head))]">
+              <tr className="text-left text-[11px] text-muted-foreground">
                 <th className="py-2.5 pl-4 pr-3 font-medium">日期</th>
                 <th className="py-2.5 px-3 text-right font-medium">请求数</th>
                 <th className="py-2.5 px-3 text-right font-medium">新增输入</th>
@@ -933,7 +933,7 @@ export function InsightTables({
                       onSelectDay?.(d.date);
                       setTab("logs");
                     }}
-                    className="cursor-pointer transition-colors duration-100 hover:bg-secondary/45"
+                    className="cursor-pointer transition-colors duration-100 hover:bg-foreground/[0.028]"
                     title="点击查看当日请求明细"
                   >
                     <td className={`pl-4 pr-3 font-medium text-foreground num ${cellPad}`}>

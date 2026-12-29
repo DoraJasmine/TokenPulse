@@ -28,6 +28,7 @@ interface TrendBarPlotProps {
   peakIndex: number;
   peakValue: number;
   hoverIdx: number | null;
+  highlightSeriesKey?: string | null;
   motion: PlotMotion;
   onPointerMove: React.PointerEventHandler<SVGSVGElement>;
   onPointerLeave: () => void;
@@ -209,6 +210,7 @@ export function TrendBarPlot({
   peakIndex,
   peakValue,
   hoverIdx,
+  highlightSeriesKey = null,
   motion,
   onPointerMove,
   onPointerLeave,
@@ -256,14 +258,21 @@ export function TrendBarPlot({
         strong: false,
       }));
     }
-    const maxLabels = Math.max(2, Math.floor(plotW / 64));
+    const minLabelW = granularity === "1d" ? 64 : 96;
+    const maxLabels = Math.max(2, Math.floor(plotW / minLabelW));
     const indices: number[] = [];
     if (count <= maxLabels) {
       for (let i = 0; i < count; i++) indices.push(i);
     } else {
       const step = Math.ceil((count - 1) / (maxLabels - 1));
       for (let i = 0; i < count; i += step) indices.push(i);
-      if (indices[indices.length - 1] !== count - 1) indices.push(count - 1);
+      const last = indices[indices.length - 1];
+      if (last !== count - 1) {
+        if (last != null && indices.length > 1 && (count - 1 - last) * slot < minLabelW * 0.85) {
+          indices.pop();
+        }
+        indices.push(count - 1);
+      }
     }
     return indices.map((i) => {
       const raw = rawDates?.[i];
@@ -332,7 +341,7 @@ export function TrendBarPlot({
               y1={y}
               y2={y}
               stroke="hsl(var(--border))"
-              strokeOpacity={idx === 0 ? 0.85 : 0.35}
+              strokeOpacity={idx === 0 ? 0.78 : 0.26}
             />
             <text
               x={PAD_LEFT - 8}
@@ -381,18 +390,41 @@ export function TrendBarPlot({
           const scale = Math.max(1, height - gap * (n - 1)) / total;
           const x = PAD_LEFT + i * slot + (slot - barW) / 2;
           let cursor = PAD_TOP + plotH;
+          const colOpacity = hoverIdx == null || hoverIdx === i ? 1 : 0.42;
           return (
-            <g key={i}>
+            <g
+              key={i}
+              style={{ opacity: colOpacity, transition: "opacity 140ms var(--ease-out)" }}
+            >
               {series.map((row) => {
                 const h = row.pixels[i]! * scale;
                 if (h <= 0) return null;
                 const y = cursor - h;
                 cursor = y - gap;
                 n--;
+                const segOpacity =
+                  highlightSeriesKey == null || highlightSeriesKey === row.key ? 1 : 0.25;
+                const segStyle = {
+                  opacity: segOpacity,
+                  transition: "opacity 140ms var(--ease-out)",
+                };
                 return n === 0 ? (
-                  <path key={row.key} d={topRoundedBarPath(x, y, barW, h, Math.min(3, barW / 2))} fill={row.color} />
+                  <path
+                    key={row.key}
+                    d={topRoundedBarPath(x, y, barW, h, Math.min(3, barW / 2))}
+                    fill={row.color}
+                    style={segStyle}
+                  />
                 ) : (
-                  <rect key={row.key} x={x} y={y} width={barW} height={h} fill={row.color} />
+                  <rect
+                    key={row.key}
+                    x={x}
+                    y={y}
+                    width={barW}
+                    height={h}
+                    fill={row.color}
+                    style={segStyle}
+                  />
                 );
               })}
             </g>
