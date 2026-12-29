@@ -70,7 +70,12 @@
 | `--control-surface-ring` | `0 0 0 1px hsl(var(--border) / 0.8), 0 1px 2px rgb(0 0 0 / 0.25)` | `0 0 0 1px hsl(var(--border) / 0.9), 0 1px 2px rgb(15 23 42 / 0.04)` |
 | `--segment-track` | `220 20% 6% / 0.72` | `220 16% 93.5%` |
 | `--segment-thumb` | `222 14% 18%` | `0 0% 100%` |
-| `--well-ring` | `0 0 0 1px hsl(var(--border) / 0.55)` | `0 0 0 1px hsl(220 15% 89% / 0.85)` |
+| `--nav-active` | `220 14% 16.5%` | `220 16% 91.8%` |
+| `--nav-active-ring` | `inset 0 1px 0 rgb(255 255 255 / 0.05), 0 0 0 1px rgb(255 255 255 / 0.055)` | `inset 0 1px 0 rgb(255 255 255 / 0.45), 0 0 0 1px rgb(15 23 42 / 0.035)` |
+| `--search-trigger-shadow` | `inset 0 1px 0 rgb(255 255 255 / 0.04), 0 0 0 1px hsl(var(--border) / 0.72), 0 1px 2px rgb(0 0 0 / 0.18)` | `0 0 0 1px rgb(15 23 42 / 0.08), 0 1px 2px rgb(15 23 42 / 0.035)` |
+| `--search-trigger-shadow-hover` | `inset 0 1px 0 rgb(255 255 255 / 0.07), 0 0 0 1px hsl(var(--border) / 0.96), 0 2px 6px rgb(0 0 0 / 0.24)` | `0 0 0 1px rgb(15 23 42 / 0.13), 0 2px 6px -1px rgb(15 23 42 / 0.06)` |
+| `--well-ring` | `inset 0 1px 0 hsl(220 100% 98% / 0.06), 0 0 0 1px hsl(var(--border) / 0.56), 0 1px 2px rgb(0 0 0 / 0.24), 0 8px 24px -6px rgb(0 0 0 / 0.26)` | `inset 0 1px 0 rgb(255 255 255 / 0.8), 0 0 0 1px rgb(15 23 42 / 0.065), 0 1px 2px rgb(15 23 42 / 0.035), 0 8px 24px -6px rgb(15 23 42 / 0.055)` |
+| `--well-ring-hover` | `inset 0 1px 0 hsl(220 100% 98% / 0.09), 0 0 0 1px hsl(var(--border) / 0.82), 0 2px 6px rgb(0 0 0 / 0.28), 0 10px 28px -6px rgb(0 0 0 / 0.34)` | `inset 0 1px 0 rgb(255 255 255 / 0.9), 0 0 0 1px rgb(15 23 42 / 0.11), 0 2px 6px -1px rgb(15 23 42 / 0.055), 0 12px 28px -8px rgb(15 23 42 / 0.08)` |
 | `--card-ring` | `0 0 0 1px hsl(var(--border) / 0.65), 0 1px 2px rgb(0 0 0 / 0.35)` | `0 0 0 0.5px hsl(var(--border) / 0.85), 0 1px 2px rgb(15 23 42 / 0.04)` |
 
 ### 图表辅助色、热力图与设备

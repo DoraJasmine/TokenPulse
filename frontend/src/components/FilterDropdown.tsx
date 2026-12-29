@@ -28,6 +28,7 @@ interface FilterDropdownProps {
   triggerClassName?: string;
   triggerButtonClassName?: string;
   triggerIcon?: ReactNode;
+  variant?: "surface" | "filter";
 }
 
 const SEARCH_THRESHOLD = 8;
@@ -97,6 +98,7 @@ export function FilterDropdown({
   triggerClassName = "max-w-[152px] shrink-0",
   triggerButtonClassName = "",
   triggerIcon,
+  variant = "filter",
 }: FilterDropdownProps) {
   const listId = useId();
   const [open, setOpen] = useState(false);
@@ -122,6 +124,7 @@ export function FilterDropdown({
     <div ref={containerRef} onKeyDown={onKeyDown} className={`relative ${triggerClassName}`}>
       <FilterTrigger
         ref={triggerRef}
+        variant={variant}
         aria-label={ariaLabel ? `${ariaLabel}：${selection}` : selection}
         aria-controls={open ? listId : undefined}
         open={open}
@@ -234,6 +237,7 @@ export function SingleSelect({
   align = "left",
   disabled = false,
   searchable = false,
+  variant = "surface",
 }: {
   ariaLabel: string;
   value: string;
@@ -244,6 +248,7 @@ export function SingleSelect({
   align?: "left" | "right";
   disabled?: boolean;
   searchable?: boolean;
+  variant?: "surface" | "filter";
 }) {
   const listId = useId();
   const [open, setOpen] = useState(false);
@@ -261,6 +266,7 @@ export function SingleSelect({
     <div ref={containerRef} onKeyDown={onKeyDown} className="relative min-w-0">
       <FilterTrigger
         ref={triggerRef}
+        variant={variant}
         disabled={disabled}
         aria-label={`${ariaLabel}：${label}`}
         aria-controls={open && !disabled ? listId : undefined}

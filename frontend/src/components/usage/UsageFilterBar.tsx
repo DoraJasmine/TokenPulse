@@ -108,6 +108,7 @@ export function UsageFilterBar({
         </div>
         <div className="tp-usage-presets-select">
           <SingleSelect
+            variant="filter"
             ariaLabel="常用时间范围"
             value={activeQuickPreset ?? ""}
             placeholder="预设"
@@ -195,6 +196,7 @@ export function UsageFilterBar({
       >
         <FilterTrigger
           ref={moreMenu.triggerRef}
+          variant="filter"
           open={moreOpen}
           active={extraCount > 0}
           aria-haspopup="dialog"
@@ -231,6 +233,7 @@ export function UsageFilterBar({
                 <div className="space-y-1">
                   <div className="t-micro">工作区</div>
                   <FilterDropdown
+                    variant="surface"
                     allLabel="全部工作区"
                     ariaLabel="筛选工作区"
                     searchable
@@ -245,6 +248,7 @@ export function UsageFilterBar({
                 <div className="space-y-1">
                   <div className="t-micro">模型</div>
                   <FilterDropdown
+                    variant="surface"
                     allLabel="全部模型"
                     ariaLabel="筛选模型"
                     searchable

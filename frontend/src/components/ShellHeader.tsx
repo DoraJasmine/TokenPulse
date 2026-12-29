@@ -132,7 +132,7 @@ export function ShellHeader({
       : eventState === "reconnecting" ? t("reconnecting") : t("connecting");
 
   return (
-    <header className="sticky top-0 z-40 border-b border-border/70 bg-background">
+    <header className="sticky top-0 z-40 border-b border-border/50 bg-background">
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-primary-foreground">
         跳至主内容
       </a>
@@ -206,9 +206,9 @@ export function ShellHeader({
             aria-label={t("command_palette")}
             title={`${t("command_palette")} (Ctrl+K)`}
           >
-            <IconSearch size={13} />
+            <IconSearch size={13} className="opacity-75" />
             <span className="hidden md:inline">{t("command_palette")}</span>
-            <kbd className="hidden rounded border border-border/80 bg-secondary/70 px-1 py-0.5 font-mono text-[10px] md:inline">
+            <kbd className="hidden rounded border border-border/55 bg-foreground/[0.045] px-1 py-0.5 font-mono text-[10px] text-muted-foreground/85 md:inline">
               ⌘K
             </kbd>
           </Button>

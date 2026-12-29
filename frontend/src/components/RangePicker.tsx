@@ -186,6 +186,7 @@ export function RangePicker({
     <div ref={containerRef} onKeyDown={onKeyDown} className="relative shrink-0">
       <FilterTrigger
         ref={triggerRef}
+        variant="filter"
         aria-label={isCustom ? `自定义时间范围，${label}` : "自定义时间范围"}
         aria-haspopup="dialog"
         open={open}

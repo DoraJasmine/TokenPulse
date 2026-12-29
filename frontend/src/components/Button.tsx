@@ -8,7 +8,7 @@ const sizes = {
 };
 
 type ButtonProps = ComponentPropsWithRef<"button"> & {
-  variant?: "ghost" | "surface" | "primary" | "amber" | "danger";
+  variant?: "ghost" | "surface" | "filter" | "primary" | "amber" | "danger";
   size?: keyof typeof sizes;
   active?: boolean;
 };
@@ -37,10 +37,17 @@ type FilterTriggerProps = Omit<ButtonProps, "aria-expanded"> & {
   suffix?: ReactNode;
 };
 
-export function FilterTrigger({ open, suffix, children, className = "", ...props }: FilterTriggerProps) {
+export function FilterTrigger({
+  open,
+  suffix,
+  children,
+  className = "",
+  variant = "surface",
+  ...props
+}: FilterTriggerProps) {
   return (
     <Button
-      variant="surface"
+      variant={variant}
       aria-haspopup="listbox"
       {...props}
       aria-expanded={open}

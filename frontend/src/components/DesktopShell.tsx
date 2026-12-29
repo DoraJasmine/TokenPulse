@@ -233,7 +233,7 @@ export function DesktopShell({
       <header
         data-tauri-drag-region
         onMouseDown={handleTitlebarMouseDown}
-        className="flex h-10 shrink-0 items-center justify-between border-b border-border/55 bg-sidebar"
+        className="flex h-10 shrink-0 items-center justify-between border-b border-border/45 bg-sidebar"
       >
         <div
           className={`flex min-w-0 items-center gap-1.5 ${isMacDesktop ? "pl-[76px]" : "pl-2.5"}`}
@@ -300,15 +300,15 @@ export function DesktopShell({
           onClick={onOpenCommandPalette}
           aria-label={t("command_palette")}
           title={`${t("command_palette")} (Ctrl+K)`}
-          className="hidden h-7 w-64 items-center justify-between rounded-md border border-border/80 bg-background/70 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-secondary/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 md:flex lg:w-80"
+          className="tp-search-trigger hidden h-7 w-64 items-center justify-between px-2.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 md:flex lg:w-80"
         >
           <span className="inline-flex items-center gap-1.5 truncate">
-            <IconSearch size={12} />
+            <IconSearch size={12} className="opacity-75" />
             <span className="truncate">
               {lang === "en" ? "Search" : "搜索或跳转"}
             </span>
           </span>
-          <kbd className="rounded border border-border/80 bg-secondary/70 px-1 py-0.5 font-mono text-[10px]">
+          <kbd className="rounded border border-border/55 bg-foreground/[0.045] px-1 py-0.5 font-mono text-[10px] text-muted-foreground/85">
             {platform === "macos" ? "⌘K" : "Ctrl K"}
           </kbd>
         </button>
@@ -411,7 +411,7 @@ export function DesktopShell({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Zone 2: Collapsible Grouped Sidebar — icons keep fixed X/Y coordinates across fold/expand */}
         <aside
-          className={`flex shrink-0 flex-col overflow-hidden border-r border-border/55 bg-sidebar transition-[width] duration-[280ms] [transition-timing-function:cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+          className={`flex shrink-0 flex-col overflow-hidden border-r border-border/45 bg-sidebar transition-[width] duration-[280ms] [transition-timing-function:cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
             sidebarCollapsed ? "w-[56px]" : "w-[200px]"
           }`}
         >
@@ -448,7 +448,7 @@ export function DesktopShell({
                 <div className="relative flex h-6 items-center px-[12.5px]">
                   <span
                     aria-hidden={sidebarCollapsed}
-                    className={`whitespace-nowrap text-[11px] font-medium text-muted-foreground/80 transition-opacity motion-reduce:transition-none ${
+                    className={`whitespace-nowrap text-[10.5px] font-medium tracking-[0.02em] text-muted-foreground/70 transition-opacity motion-reduce:transition-none ${
                       sidebarCollapsed
                         ? "pointer-events-none opacity-0 duration-100"
                         : "opacity-100 duration-150 delay-75"
@@ -494,18 +494,14 @@ export function DesktopShell({
                           onTabChange(id);
                         }}
                         title={sidebarCollapsed ? railTooltip : undefined}
-                        className={`group relative flex h-8 w-full touch-manipulation items-center overflow-hidden rounded-md pl-[12.5px] pr-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
-                          active
-                            ? "bg-primary/[0.12] font-medium text-foreground"
-                            : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
+                        className={`group relative flex h-8 w-full touch-manipulation items-center overflow-hidden rounded-[7px] pl-[12.5px] pr-2.5 text-xs transition-[background-color,box-shadow,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
+                          active && !showSettingsChildren
+                            ? "tp-nav-active font-medium text-foreground"
+                            : active
+                              ? "font-medium text-foreground hover:bg-foreground/[0.04]"
+                              : "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
                         }`}
                       >
-                        <span
-                          aria-hidden="true"
-                          className={`absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-primary transition-[opacity,transform] duration-150 motion-reduce:transition-none ${
-                            active ? "scale-y-100 opacity-100" : "scale-y-50 opacity-0"
-                          }`}
-                        />
                         <span className="relative inline-flex shrink-0 items-center justify-center">
                           <Icon
                             size={15}
@@ -559,7 +555,7 @@ export function DesktopShell({
 
                       {isSettingsItem ? (
                         <AnimatedCollapse open={showSettingsChildren}>
-                          <div className="ml-3 space-y-0.5 border-l border-border/70 pl-2 pt-0.5">
+                          <div className="ml-3 space-y-0.5 border-l border-border/55 pl-2 pt-0.5">
                             {SETTINGS_SUB_ITEMS.map((sub) => {
                               const SubIcon = sub.icon;
                               const showCount = sub.id === "sync" && outdatedRemoteCount > 0;
@@ -573,10 +569,10 @@ export function DesktopShell({
                                     onTabChange("settings", { settingsSection: sub.id })
                                   }
                                   aria-current={subActive ? "page" : undefined}
-                                  className={`flex w-full items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
+                                  className={`flex w-full items-center justify-between gap-1.5 rounded-[7px] px-2 py-1.5 text-left text-[11.5px] transition-[background-color,box-shadow,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 ${
                                     subActive
-                                      ? "bg-accent font-medium text-accent-foreground"
-                                      : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
+                                      ? "tp-nav-active font-medium text-foreground"
+                                      : "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
                                   }`}
                                 >
                                   <span className="flex min-w-0 items-center gap-1.5">
@@ -607,13 +603,13 @@ export function DesktopShell({
           </nav>
 
           {/* Compact sidebar bottom summary */}
-          <div className="border-t border-border/60 p-2">
+          <div className="border-t border-border/45 p-2">
             <button
               type="button"
               onClick={() => onTabChange("settings")}
               aria-label={sidebarCollapsed ? syncLabel : undefined}
               title={sidebarCollapsed ? syncLabel : undefined}
-              className="flex h-11 w-full items-center gap-2.5 overflow-hidden rounded-md bg-secondary/45 pl-[16px] pr-2 text-left text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
+              className="flex h-11 w-full items-center gap-2.5 overflow-hidden rounded-[7px] pl-[16px] pr-2 text-left text-[11px] text-muted-foreground transition-colors duration-150 hover:bg-foreground/[0.04] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
             >
               <span className={`h-2 w-2 shrink-0 rounded-full ${liveDotClass}`} />
               <div
@@ -658,7 +654,7 @@ export function DesktopShell({
       </div>
 
       {/* Zone 4: Compact Bottom Status Bar (28px) */}
-      <footer className="flex h-7 shrink-0 items-center justify-between border-t border-border/55 bg-sidebar/80 px-3 text-[11px] text-muted-foreground">
+      <footer className="flex h-7 shrink-0 items-center justify-between border-t border-border/45 bg-sidebar/90 px-3 text-[11px] text-muted-foreground">
         <div className="flex min-w-0 items-center gap-3">
           {/* Upward Service & Device Diagnostics Popover */}
           <div ref={statusContainerRef} onKeyDown={onStatusKeyDown} className="relative">
