@@ -175,7 +175,7 @@ export function SessionPositionRail({
 
         {hovered && !dragging ? (
           <div
-            className="pointer-events-none absolute right-full mr-3 w-56 max-w-[60vw] -translate-y-1/2 rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-[var(--shadow-panel)]"
+            className="pointer-events-none absolute right-full mr-3 w-56 max-w-[60vw] -translate-y-1/2 rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-panel"
             style={{ top: `${clampPct(hovered.percent)}%` }}
           >
             <div className="flex items-center gap-1.5">
@@ -192,7 +192,7 @@ export function SessionPositionRail({
 
         {dragging ? (
           <div
-            className="num pointer-events-none absolute right-full mr-2.5 -translate-y-1/2 whitespace-nowrap rounded-md border border-border bg-popover px-2 py-0.5 font-mono text-[10px] font-medium text-popover-foreground shadow-[var(--shadow-panel)]"
+            className="num pointer-events-none absolute right-full mr-2.5 -translate-y-1/2 whitespace-nowrap rounded-md border border-border bg-popover px-2 py-0.5 font-mono text-[10px] font-medium text-popover-foreground shadow-panel"
             style={{ top: `${displayPct}%` }}
           >
             {Math.round(displayPct)}%

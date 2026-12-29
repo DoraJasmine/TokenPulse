@@ -35,7 +35,7 @@ export function EmptyState({
           {icon ? (
             <div
               aria-hidden="true"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-foreground/[0.05] text-muted-foreground"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-foreground/[0.04] text-muted-foreground ring-1 ring-border/40"
             >
               {icon}
             </div>
@@ -54,14 +54,14 @@ export function EmptyState({
       {icon ? (
         <div
           aria-hidden="true"
-          className="flex h-11 w-11 items-center justify-center rounded-xl bg-foreground/[0.05] text-muted-foreground"
+          className="flex h-11 w-11 items-center justify-center rounded-xl bg-foreground/[0.04] text-muted-foreground ring-1 ring-border/40"
         >
           {icon}
         </div>
       ) : null}
       <h2 className="text-sm font-semibold text-foreground">{title}</h2>
       {description ? (
-        <p className="max-w-md text-xs leading-relaxed text-muted-foreground">{description}</p>
+        <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">{description}</p>
       ) : null}
       {action || secondaryAction ? (
         <div className="mt-1 flex flex-wrap items-center justify-center gap-2">

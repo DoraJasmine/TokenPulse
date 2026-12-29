@@ -26,8 +26,44 @@
   .t-set-title { font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.012em; color: hsl(var(--foreground)); text-wrap: balance; }
   .t-set-group { font-size: 13px; line-height: 20px; font-weight: 600; color: hsl(var(--foreground)); }
   .t-set-desc  { font-size: 12px; line-height: 18px; color: hsl(var(--muted-foreground)); max-width: 80ch; text-wrap: pretty; }
-  /* 骨架屏：两种主题下都要看得见，所以用前景色低透明度而不是 secondary */
-  .skeleton  { @apply animate-pulse rounded-md bg-muted-foreground/15; }
+  /* 骨架屏：双主题配对冷灰单向流光（prefers-reduced-motion 自动静止） */
+  .skeleton {
+    position: relative;
+    overflow: hidden;
+    border-radius: 0.375rem;
+    background-color: var(--skeleton-base);
+  }
+  .skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      var(--skeleton-highlight) 50%,
+      transparent 100%
+    );
+    animation: tp-skeleton-shimmer 1.6s var(--ease-in-out) infinite;
+    pointer-events: none;
+  }
+  .tp-live-dot {
+    position: relative;
+  }
+  .tp-live-dot::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    background-color: inherit;
+    opacity: 0;
+    animation: tp-live-pulse 2.6s var(--ease-out) infinite;
+    pointer-events: none;
+  }
+  html[data-page-hidden="true"] .tp-live-dot::after,
+  html[data-page-hidden="true"] .skeleton::after {
+    animation-play-state: paused;
+  }
 
   /* 结构背景只用画布和一级表面。表头、轨道与控件仅在局部着色。 */
   .tp-well {
@@ -760,6 +796,8 @@
     --nav-active-ring: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 0 0 1px rgb(255 255 255 / 0.055);
     --search-trigger-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 0 0 1px hsl(var(--border) / 0.72), 0 1px 2px rgb(0 0 0 / 0.18);
     --search-trigger-shadow-hover: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 0 0 1px hsl(var(--border) / 0.96), 0 2px 6px rgb(0 0 0 / 0.24);
+    --skeleton-base: hsl(var(--muted-foreground) / 0.14);
+    --skeleton-highlight: hsl(var(--foreground) / 0.075);
     --btn-surface-expanded-bg: hsl(var(--primary) / 0.16);
     --btn-surface-shadow: inset 0 1px 0 rgb(255 255 255 / 0.065), 0 0 0 1px rgb(255 255 255 / 0.085), 0 1px 2px rgb(0 0 0 / 0.24);
     --btn-surface-shadow-hover: inset 0 1px 0 rgb(255 255 255 / 0.10), 0 0 0 1px rgb(255 255 255 / 0.15), 0 3px 8px -2px rgb(0 0 0 / 0.36);
@@ -923,6 +961,8 @@
     --nav-active-ring: inset 0 1px 0 rgb(255 255 255 / 0.45), 0 0 0 1px rgb(15 23 42 / 0.035);
     --search-trigger-shadow: 0 0 0 1px rgb(15 23 42 / 0.08), 0 1px 2px rgb(15 23 42 / 0.035);
     --search-trigger-shadow-hover: 0 0 0 1px rgb(15 23 42 / 0.13), 0 2px 6px -1px rgb(15 23 42 / 0.06);
+    --skeleton-base: hsl(var(--muted-foreground) / 0.13);
+    --skeleton-highlight: rgb(255 255 255 / 0.55);
     --btn-surface-expanded-bg: hsl(var(--primary) / 0.08);
     --btn-surface-shadow: 0 0 0 1px rgb(15 23 42 / 0.08), 0 1px 2px rgb(15 23 42 / 0.035);
     --btn-surface-shadow-hover: 0 0 0 1px rgb(15 23 42 / 0.14), 0 2px 6px -2px rgb(15 23 42 / 0.10), 0 1px 2px rgb(15 23 42 / 0.05);
@@ -1370,8 +1410,14 @@
   .tp-hero-settle,
   .tp-plot-crossfade,
   .tp-sparkline-path,
-  .tp-sparkline-dot {
+  .tp-sparkline-dot,
+  .skeleton::after,
+  .tp-live-dot::after {
     animation: none !important;
+  }
+  .skeleton::after,
+  .tp-live-dot::after {
+    opacity: 0 !important;
   }
   .tp-morph-item,
   .tp-sparkline,
@@ -1538,6 +1584,24 @@
   to {
     stroke-dashoffset: 0;
     opacity: 1;
+  }
+}
+
+@keyframes tp-skeleton-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes tp-live-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  65%,
+  100% {
+    transform: scale(2.15);
+    opacity: 0;
   }
 }
 

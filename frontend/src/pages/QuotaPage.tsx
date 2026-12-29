@@ -947,12 +947,13 @@ function ProviderHeading({
     variant !== "card"
       ? ""
       : "h-[18px] rounded-md px-1.5 transition-colors hover:bg-foreground/[0.045]";
+  const isLiveDot = !historical && (badgeText === "实时" || badgeText === "跨端实时");
   const statusTrigger = (
     <span
       tabIndex={0}
       className={`inline-flex cursor-default items-center gap-1 whitespace-nowrap text-[11px] font-medium leading-4 outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${cardStatusSurface} ${badgeTone}`}
     >
-      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${badgeDot}`} />
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${badgeDot}${isLiveDot ? " tp-live-dot" : ""}`} />
       <span>{badgeText}</span>
     </span>
   );

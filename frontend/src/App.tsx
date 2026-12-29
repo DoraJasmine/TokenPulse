@@ -190,6 +190,14 @@ export function App() {
 
   const [deviceRevision, setDeviceRevision] = useState(0);
   useEffect(() => {
+    const syncVisibility = () => {
+      document.documentElement.dataset.pageHidden = document.hidden ? "true" : "false";
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => document.removeEventListener("visibilitychange", syncVisibility);
+  }, []);
+  useEffect(() => {
     const invalidate = () => {
       clearDeviceCaches();
       setDeviceRevision((n) => n + 1);
