@@ -3902,3 +3902,63 @@ fn host_links_native_parent_takes_precedence_over_stale_link_parent() -> Result<
     assert_eq!(native_children.items[0].session.key.id, "native-child-a");
     Ok(())
 }
+
+#[test]
+fn desktop_host_custom_title_overrides_default_title() -> Result<()> {
+    let host_state = tempfile::tempdir()?;
+    std::fs::write(
+        host_state.path().join("sessions.json"),
+        serde_json::json!({
+            "version": 1,
+            "sessions": [
+                {
+                    "id": "host-renamed",
+                    "agentId": "antigravity",
+                    "acpSessionId": "c5b4ccf9-e9cb-427e-afd4-737e2739c87c",
+                    "title": "实验（副本）",
+                    "customTitle": "  实验问询  ",
+                    "updatedAt": 1_798_507_521_897_i64
+                },
+                {
+                    "id": "host-blank-custom",
+                    "agentId": "antigravity",
+                    "acpSessionId": "11111111-2222-3333-4444-555555555555",
+                    "title": "保留原标题",
+                    "customTitle": "   ",
+                    "updatedAt": 1_798_507_521_898_i64
+                },
+                {
+                    "id": "host-uuid-custom",
+                    "agentId": "antigravity",
+                    "acpSessionId": "22222222-3333-4444-5555-666666666666",
+                    "title": "UUID回退原标题",
+                    "customTitle": "22222222-3333-4444-5555-666666666666",
+                    "updatedAt": 1_798_507_521_899_i64
+                }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    let links =
+        crate::desktop_host::scan_state_dir(host_state.path(), &std::collections::HashMap::new())?;
+    let title_of = |acp_id: &str| {
+        links
+            .iter()
+            .find(|l| l.acp_session_id == acp_id)
+            .and_then(|l| l.title.as_deref())
+    };
+    assert_eq!(
+        title_of("c5b4ccf9-e9cb-427e-afd4-737e2739c87c"),
+        Some("实验问询")
+    );
+    assert_eq!(
+        title_of("11111111-2222-3333-4444-555555555555"),
+        Some("保留原标题")
+    );
+    assert_eq!(
+        title_of("22222222-3333-4444-5555-666666666666"),
+        Some("UUID回退原标题")
+    );
+    Ok(())
+}

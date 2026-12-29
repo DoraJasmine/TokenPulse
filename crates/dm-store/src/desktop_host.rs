@@ -370,6 +370,12 @@ fn parse_host_archived(item: &Value) -> bool {
     }
 }
 
+fn extract_host_title(item: &Value) -> Option<String> {
+    non_empty_str(item.get("customTitle"))
+        .filter(|t| is_meaningful_title(t))
+        .or_else(|| non_empty_str(item.get("title")).filter(|t| is_meaningful_title(t)))
+}
+
 fn ingest_session_json_item<S: std::hash::BuildHasher>(
     host_instance_id: &str,
     item: &Value,
@@ -380,7 +386,7 @@ fn ingest_session_json_item<S: std::hash::BuildHasher>(
     let Some(host_session_id) = non_empty_str(item.get("id")) else {
         return;
     };
-    let title = non_empty_str(item.get("title")).filter(|t| is_meaningful_title(t));
+    let title = extract_host_title(item);
     let project_path = non_empty_str(item.get("projectPath"));
     let parent_host_session_id = non_empty_str(item.get("parentId"));
     let origin = non_empty_str(item.get("origin"));
@@ -562,11 +568,9 @@ fn merge_thread_meta(
         parent_host_session_id: existing
             .parent_host_session_id
             .or_else(|| parsed.and_then(|v| non_empty_str(v.get("parentId")))),
-        title: existing.title.or_else(|| {
-            parsed
-                .and_then(|v| non_empty_str(v.get("title")))
-                .filter(|t| is_meaningful_title(t))
-        }),
+        title: existing
+            .title
+            .or_else(|| parsed.and_then(extract_host_title)),
         project_path: existing
             .project_path
             .or_else(|| parsed.and_then(|v| non_empty_str(v.get("projectPath")))),
