@@ -111,7 +111,17 @@ export function QuotaTrend({
             </span>
           ) : null}
         </figcaption>
-        <span className="t-micro">悬停或 ← → 查看单点</span>
+        {hovered ? (
+          <span className="num flex flex-wrap items-center gap-x-2 text-[11px] leading-4 text-muted-foreground">
+            <span>{fmtFullTime(hovered.time)}</span>
+            <span className="text-foreground font-medium">
+              剩余 {quotaPercent(hovered.remaining)}
+            </span>
+            <span>已用 {quotaPercent(hovered.used)}</span>
+          </span>
+        ) : (
+          <span className="t-micro">悬停或 ← → 查看单点</span>
+        )}
       </div>
 
       <div className="flex items-stretch gap-2">
@@ -180,17 +190,30 @@ export function QuotaTrend({
               </g>
             ))}
             {hovered ? (
-              <line
-                x1={hovered.x}
-                x2={hovered.x}
-                y1={0}
-                y2={PLOT_HEIGHT}
-                stroke="currentColor"
-                strokeOpacity={0.45}
-                strokeDasharray="3 3"
-                strokeWidth={1}
-                vectorEffect="non-scaling-stroke"
-              />
+              <g>
+                <line
+                  x1={0}
+                  x2={PLOT_WIDTH}
+                  y1={hovered.y}
+                  y2={hovered.y}
+                  stroke="currentColor"
+                  strokeOpacity={0.22}
+                  strokeDasharray="2 3"
+                  strokeWidth={1}
+                  vectorEffect="non-scaling-stroke"
+                />
+                <line
+                  x1={hovered.x}
+                  x2={hovered.x}
+                  y1={0}
+                  y2={PLOT_HEIGHT}
+                  stroke="currentColor"
+                  strokeOpacity={0.45}
+                  strokeDasharray="3 3"
+                  strokeWidth={1}
+                  vectorEffect="non-scaling-stroke"
+                />
+              </g>
             ) : null}
           </svg>
 

@@ -225,6 +225,21 @@ export function CommandPalette({
     );
   }, [commands, query]);
 
+  const groupedFiltered = useMemo(() => {
+    const groups: Array<{ name: string; items: Array<{ item: CommandItem; index: number }> }> = [];
+    const byName = new Map<string, Array<{ item: CommandItem; index: number }>>();
+    filtered.forEach((item, index) => {
+      let bucket = byName.get(item.group);
+      if (!bucket) {
+        bucket = [];
+        byName.set(item.group, bucket);
+        groups.push({ name: item.group, items: bucket });
+      }
+      bucket.push({ item, index });
+    });
+    return groups;
+  }, [filtered]);
+
   const activeId = filtered[activeIndex] ? `${listId}-${activeIndex}` : undefined;
   useEffect(() => {
     if (open && activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
@@ -244,7 +259,7 @@ export function CommandPalette({
       initialFocusRef={inputRef}
     >
       <div className="flex max-h-[90dvh] flex-col">
-        <div className="flex items-center gap-2 border-b border-border/70 px-3.5 py-2.5">
+        <div className="flex items-center gap-2 border-b border-border/45 px-3.5 py-2.5">
           <IconSearch size={14} className="shrink-0 text-muted-foreground" />
           <input
             ref={inputRef}
@@ -276,6 +291,12 @@ export function CommandPalette({
             placeholder={t("command_placeholder")}
             className="min-w-0 flex-1 rounded-[var(--control-inner-radius)] bg-transparent px-1.5 py-1 text-xs text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-primary/40"
           />
+          <kbd
+            aria-hidden="true"
+            className="hidden shrink-0 rounded border border-border/55 bg-well-sub px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground sm:inline-block"
+          >
+            Esc
+          </kbd>
           <button
             type="button"
             aria-label={lang === "en" ? "Close" : "关闭"}
@@ -292,34 +313,66 @@ export function CommandPalette({
               {t("command_empty")}
             </div>
           ) : (
-            filtered.map((item, idx) => (
-              <button
-                key={item.id}
-                id={`${listId}-${idx}`}
-                role="option"
-                aria-selected={idx === activeIndex}
-                tabIndex={-1}
-                type="button"
-                onMouseEnter={() => setActiveIndex(idx)}
-                onClick={() => execute(item)}
-                className={`flex w-full items-center justify-between gap-2 rounded-[var(--control-inner-radius)] px-3 py-2 text-left text-xs transition-colors ${
-                  idx === activeIndex
-                    ? "bg-accent text-accent-foreground"
-                    : "text-foreground hover:bg-secondary/60"
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <span className="rounded bg-secondary/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                    {item.group}
-                  </span>
-                  <span className="font-medium">{item.label}</span>
+            groupedFiltered.map((group) => (
+              <div key={group.name} role="group" aria-label={group.name} className="mb-1 last:mb-0">
+                <div className="t-micro px-2.5 pb-1 pt-2 font-semibold tracking-[0.02em] text-muted-foreground/80">
+                  {group.name}
                 </div>
-                {item.hint ? (
-                  <span className="num font-mono text-[10px] text-muted-foreground">{item.hint}</span>
-                ) : null}
-              </button>
+                {group.items.map(({ item, index: idx }) => (
+                  <button
+                    key={item.id}
+                    id={`${listId}-${idx}`}
+                    role="option"
+                    aria-selected={idx === activeIndex}
+                    tabIndex={-1}
+                    type="button"
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => execute(item)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-[var(--control-inner-radius)] px-2.5 py-2 text-left text-xs transition-colors ${
+                      idx === activeIndex
+                        ? "bg-accent text-accent-foreground"
+                        : "text-foreground hover:bg-foreground/[0.03]"
+                    }`}
+                  >
+                    <span className="truncate font-medium">{item.label}</span>
+                    {item.hint ? (
+                      <span className="num shrink-0 font-mono text-[10px] text-muted-foreground">
+                        {item.hint}
+                      </span>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
             ))
           )}
+        </div>
+
+        <div className="flex items-center justify-between gap-3 border-t border-border/45 px-3 py-1.5 text-[11px] text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-border/55 bg-well-sub px-1 py-0.5 font-mono text-[10px] leading-none">
+                ↑↓
+              </kbd>
+              <span>{lang === "en" ? "Navigate" : "导航"}</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-border/55 bg-well-sub px-1 py-0.5 font-mono text-[10px] leading-none">
+                ↵
+              </kbd>
+              <span>{lang === "en" ? "Run" : "执行"}</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-border/55 bg-well-sub px-1 py-0.5 font-mono text-[10px] leading-none">
+                Esc
+              </kbd>
+              <span>{lang === "en" ? "Close" : "关闭"}</span>
+            </span>
+          </div>
+          {filtered.length > 0 ? (
+            <span className="num shrink-0 text-[10px] text-muted-foreground/80">
+              {lang === "en" ? `${filtered.length} items` : `${filtered.length} 项`}
+            </span>
+          ) : null}
         </div>
       </div>
     </Modal>

@@ -198,6 +198,11 @@
   .tp-sparkline {
     transition: color 160ms var(--ease-out);
   }
+  .tp-series-fade {
+    transition:
+      opacity 140ms var(--ease-out),
+      stroke-width 140ms var(--ease-out);
+  }
   .tp-sparkline-path {
     stroke-dasharray: 1;
     stroke-dashoffset: 0;
@@ -1370,6 +1375,7 @@
   }
   .tp-morph-item,
   .tp-sparkline,
+  .tp-series-fade,
   .tp-filter-progress,
   .tp-bar-scale,
   .tp-segmented-indicator,

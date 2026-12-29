@@ -417,12 +417,22 @@ export function TrendAreaChart({
     if (granularity === "1h" && count === 24 && !labels[0]?.includes("-")) {
       return [0, 3, 6, 9, 12, 15, 18, 21];
     }
-    const maxLabels = Math.max(2, Math.floor(plotW / 68));
+    const minLabelW = granularity === "1d" ? 64 : 96;
+    const maxLabels = Math.max(2, Math.floor(plotW / minLabelW));
     if (count <= maxLabels) return Array.from({ length: count }, (_, i) => i);
     const step = Math.ceil((count - 1) / (maxLabels - 1));
     const list: number[] = [];
     for (let i = 0; i < count; i += step) list.push(i);
-    if (list[list.length - 1] !== count - 1) list.push(count - 1);
+    const lastIdx = count - 1;
+    if (list[list.length - 1] !== lastIdx) {
+      const prev = list[list.length - 1] ?? 0;
+      const pxGap = ((lastIdx - prev) / Math.max(1, count - 1)) * plotW;
+      if (list.length > 1 && pxGap < minLabelW * 0.85) {
+        list[list.length - 1] = lastIdx;
+      } else {
+        list.push(lastIdx);
+      }
+    }
     return list;
   }, [count, granularity, labels, plotW]);
 
@@ -638,7 +648,7 @@ export function TrendAreaChart({
                         y1={y}
                         y2={y}
                         stroke="hsl(var(--border))"
-                        strokeOpacity={idx === 0 ? 0.85 : 0.35}
+                        strokeOpacity={idx === 0 ? 0.78 : 0.26}
                         strokeDasharray={idx === 0 ? undefined : "3 3"}
                       />
                       <text
@@ -665,14 +675,20 @@ export function TrendAreaChart({
                       return { x: xAtLine(i), y: PAD_TOP + plotH - (layer.pixels[i] ?? 0) };
                     });
                     const d = segmentedRatePath(pts);
+                    const dim = hoveredSeriesKey != null && hoveredSeriesKey !== s.key;
+                    const focus = hoveredSeriesKey === s.key;
                     return (
-                      <g key={`rate-${s.key}`}>
+                      <g
+                        key={`rate-${s.key}`}
+                        className="tp-series-fade"
+                        style={{ opacity: dim ? 0.22 : 1 }}
+                      >
                         {d ? (
                           <path
                             d={d}
                             fill="none"
                             stroke={s.color}
-                            strokeWidth={1.85}
+                            strokeWidth={focus ? 2.35 : 1.85}
                             strokeLinecap="round"
                           />
                         ) : null}
@@ -704,23 +720,34 @@ export function TrendAreaChart({
                       const baseline = points[0]?.map(({ x }) => ({ x, y: PAD_TOP + plotH })) ?? [];
                       return (
                         <>
-                          {rows.map((row, i) => (
-                            <path
-                              key={`area-${row.key}`}
-                              d={monotoneBand(points[i]!, effectiveMode === "stack" && i > 0 ? points[i - 1]! : baseline)}
-                              fill={row.color}
-                              fillOpacity={effectiveMode === "stack" ? 0.24 : 0.08}
-                            />
-                          ))}
-                          {rows.map((row, i) => (
-                            <path
-                              key={`line-${row.key}`}
-                              d={monotonePath(points[i]!)}
-                              fill="none"
-                              stroke={row.color}
-                              strokeWidth={1.85}
-                            />
-                          ))}
+                          {rows.map((row, i) => {
+                            const dim = hoveredSeriesKey != null && hoveredSeriesKey !== row.key;
+                            return (
+                              <path
+                                key={`area-${row.key}`}
+                                d={monotoneBand(points[i]!, effectiveMode === "stack" && i > 0 ? points[i - 1]! : baseline)}
+                                fill={row.color}
+                                fillOpacity={effectiveMode === "stack" ? 0.24 : 0.08}
+                                className="tp-series-fade"
+                                style={{ opacity: dim ? 0.22 : 1 }}
+                              />
+                            );
+                          })}
+                          {rows.map((row, i) => {
+                            const dim = hoveredSeriesKey != null && hoveredSeriesKey !== row.key;
+                            const focus = hoveredSeriesKey === row.key;
+                            return (
+                              <path
+                                key={`line-${row.key}`}
+                                d={monotonePath(points[i]!)}
+                                fill="none"
+                                stroke={row.color}
+                                strokeWidth={focus ? 2.35 : 1.85}
+                                className="tp-series-fade"
+                                style={{ opacity: dim ? 0.22 : 1 }}
+                              />
+                            );
+                          })}
                         </>
                       );
                     }}
