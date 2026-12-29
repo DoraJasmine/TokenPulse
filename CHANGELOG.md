@@ -2,6 +2,40 @@
 
 TokenPulse 版本号遵循语义化版本。
 
+## [3.4.0] - 2026-12-29
+
+### 新增功能
+
+- **会话详情离线数学公式与完整 Markdown 渲染**：
+  - 接入离线 KaTeX（纯本地字体打包、按需懒加载、主入口包零增量，`trust: false` 安全配置），支持行内 `$...$` / `\(...\)` / `$$...$$` 与块级 `$$...$$` / `\[...\]` 数学公式，自动避开 `$5` 等金额文本；
+  - 重写 `SafeMarkdown` 为带深度保护的递归行内解析器，修复加粗内部嵌套行内代码、数学公式与链接原样露出的问题，补齐斜体、删除线与表格转义管道符 `\|` 支持；
+  - 安全渲染 `https?://` 外链（走 `desktopOpenExternal` + `rel="noopener noreferrer"`）并将 `file:///` 本地引用收敛为紧凑静态路径标签（悬停查看完整解码路径，不执行本地 URI），过滤危险协议；
+  - 在 `sessionContext` 中成对剥离 `<USER_REQUEST>` / `</USER_REQUEST>` 包装标签并保留用户正文（围栏代码块保持原样）。
+- **用量概况 KPI 微型趋势线与微交互原语**：
+  - 接入 `buildKpiSparklines()`，在用量页 Hero 总 Token 与二级 KPI「估算费用」「请求」渲染轻量单调三次曲线微图（`today` 档自动截取近 7 天，窄容器自动隐藏）；
+  - 新增无布局抖动的状态/复制形变原语 `MorphIcon`（`StatusMorphIcon` / `CopyMorphIcon`），统一覆盖复制筛选链接、诊断信息、会话 ID、续聊命令、Skill 内容、额度账号标识与请求详情弹窗（并补齐请求详情弹窗的复制成功/失败反馈）；
+  - 新增双主题配对的合成层单向流光 `.skeleton` 骨架屏与受 `document.hidden` 门控的 `.tp-live-dot` 实时状态微呼吸点。
+
+### 优化与改进
+
+- **全站表面光影、导航与控件质感精修**：
+  - 细化亮/暗双主题 `--well-ring` / `--well-ring-hover`、`--nav-active` / `--nav-active-ring` 与 `--search-trigger-shadow` 等语义令牌，侧栏激活态改为中性柔和胶囊（展开设置分组时不双层叠加），画布筛选栏统一使用去盒 `variant="filter"`；
+  - 额度页去除状态指示与重置卡多余外框、拉开主剩余比例与 `已用 %` 灰阶反差、柔化进度条节奏刻度与重置时间线节奏；
+  - 用量页消耗卡改为两行头部并调整 4 列断点至 `1000px`（杜绝窄列标题截断），统一单/多设备 `.tp-device-chip` 徽章；趋势柱图与曲线图同步图例悬停高亮联动、非焦点退让、柔和网格线与 X 轴刻度防撞保护；
+  - `QuotaTrend` 增加顶部内联实时读数与水平参考虚线；`CommandPalette` 改为 `role="group"` 分组头并补充 `Esc` 键帽提示与底部快捷键脚标；
+  - 会话速览面板「打开完整对话」收敛为 `28px` 内容宽度浅蓝强调按钮（`variant="surface" size="md" active`），与「精确请求日志 →」单行对齐；
+  - 统一全站半像素字号（61 处）至标准字阶并柔化分隔细线至 `border-border/45`，清理 `Modal`、`SessionDetailView` 与 `SessionPositionRail` 中失效的 `shadow-[var(--shadow-panel)]`。
+
+### 性能优化
+
+- **长会话滚动与 KaTeX 渲染优化**：为 `SafeMarkdown`、`UserMessageCard`、`AssistantMessageRow`、`AuxiliaryGroup` 包裹 `React.memo`，消除滚动进度更新引发的整页消息全量重渲染，并为 `renderKatex()` 增加上限 `256` 条的有界缓存。
+- **额度采样接口下推与并发拉取**：`quota_samples_get` 与 `query_local_samples` 将 90 天全量样本读取替换为命中 `idx_quota_samples_time` 索引的时间窗口下推查询，并使用 `join_all` 并发拉取多对端远端采样。
+
+### 修复
+
+- **额度静默重置与窗口时间回退**：修复轻度使用场景下静默重置未被识别及 `resets_at` 轻微向后调整误计重置次数的问题，前后端检测逻辑对齐并补充单测。
+- **桌面宿主机自定义会话标题**：`dm-store` 优先使用桌面宿主机 `customTitle` 覆盖默认标题。
+
 ## [3.3.2] - 2026-12-28
 
 ### 修复
