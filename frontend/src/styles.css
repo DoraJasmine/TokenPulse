@@ -180,6 +180,32 @@
   .tp-check-pop {
     animation: check-pop 190ms var(--ease-overshoot) both;
   }
+  .tp-morph-item {
+    transform-origin: center;
+    transition:
+      opacity 150ms var(--ease-out),
+      transform 180ms var(--ease-overshoot);
+  }
+  .tp-morph-item[data-active="false"] {
+    opacity: 0;
+    transform: scale(0.72);
+    pointer-events: none;
+  }
+  .tp-morph-item[data-active="true"] {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .tp-sparkline {
+    transition: color 160ms var(--ease-out);
+  }
+  .tp-sparkline-path {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 0;
+    animation: tp-sparkline-draw 360ms var(--ease-out) both;
+  }
+  .tp-sparkline-dot {
+    animation: pop-in-opacity 220ms var(--ease-out) 120ms both;
+  }
   .tp-input {
     box-shadow: var(--input-shadow);
     transition:
@@ -1337,9 +1363,13 @@
   .tp-check-pop,
   .tp-filter-progress::after,
   .tp-hero-settle,
-  .tp-plot-crossfade {
+  .tp-plot-crossfade,
+  .tp-sparkline-path,
+  .tp-sparkline-dot {
     animation: none !important;
   }
+  .tp-morph-item,
+  .tp-sparkline,
   .tp-filter-progress,
   .tp-bar-scale,
   .tp-segmented-indicator,
@@ -1491,6 +1521,17 @@
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+@keyframes tp-sparkline-draw {
+  from {
+    stroke-dashoffset: 1;
+    opacity: 0.35;
+  }
+  to {
+    stroke-dashoffset: 0;
+    opacity: 1;
   }
 }
 

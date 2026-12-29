@@ -63,6 +63,7 @@ import {
   SessionPositionRail,
   type PositionRailMarker,
 } from "./session/SessionPositionRail";
+import { CopyMorphIcon } from "./MorphIcon";
 import {
   IconArrowDown,
   IconArrowUp,
@@ -71,7 +72,6 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconClose,
-  IconCopy,
   IconGitBranch,
   IconMaximize,
   IconMinimize,
@@ -469,17 +469,8 @@ function UserMessageCard({
                 className="inline-flex h-6 items-center gap-1 rounded-md border border-border/60 bg-[hsl(var(--well)/0.75)] px-2 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                 title="复制提问内容"
               >
-                {copied ? (
-                  <>
-                    <IconCheck size={11} className="text-success" />
-                    <span>已复制</span>
-                  </>
-                ) : (
-                  <>
-                    <IconCopy size={11} />
-                    <span>复制</span>
-                  </>
-                )}
+                <CopyMorphIcon copied={copied} size={11} />
+                <span>{copied ? "已复制" : "复制"}</span>
               </button>
               <button
                 type="button"
@@ -583,7 +574,7 @@ function AssistantMessageRow({
             title={copied ? "已复制" : "复制回复"}
             className="tp-reply-copy ml-auto inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
-            {copied ? <IconCheck size={12} className="text-success" /> : <IconCopy size={12} />}
+            <CopyMorphIcon copied={copied} size={12} />
           </button>
         </div>
         {!showExpanded ? (
@@ -1937,7 +1928,7 @@ export function SessionDetailView({
               }
               title={preview.resumeCommand}
             >
-              {copiedCmd ? <IconCheck size={12} /> : <IconCopy size={12} />}
+              <CopyMorphIcon copied={copiedCmd} size={12} doneClassName="text-primary-foreground" />
               <span className="hidden sm:inline">{copiedCmd ? "已复制" : "复制续聊"}</span>
             </Button>
           ) : null}

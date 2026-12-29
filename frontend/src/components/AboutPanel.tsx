@@ -1,7 +1,8 @@
 ﻿import { useState, type MouseEvent } from "react";
 import { desktopOpenExternal, getDesktopVersion, isDesktopRuntime } from "../lib/desktop";
 import { Button } from "./Button";
-import { BrandMark, IconCheck, IconCopy, IconExternalLink } from "./Icons";
+import { BrandMark, IconExternalLink } from "./Icons";
+import { CopyMorphIcon } from "./MorphIcon";
 import { MiddleTruncate } from "./MiddleTruncate";
 import { SettingsSectionHeader } from "./settings/SettingsLayout";
 import { toast } from "./Toast";
@@ -105,7 +106,7 @@ export function AboutPanel({
             </div>
           </div>
           <Button variant="surface" size="sm" onClick={copyVersionInfo}>
-            {verCopied ? <IconCheck size={11} className="text-success" /> : <IconCopy size={11} />}
+            <CopyMorphIcon copied={verCopied} size={11} />
             <span>{verCopied ? "已复制诊断" : "复制诊断"}</span>
           </Button>
         </div>
@@ -176,7 +177,7 @@ export function AboutPanel({
             </div>
             {dataDir ? (
               <Button variant="surface" size="sm" onClick={() => void copy("dir", dataDir)}>
-                {dirCopied ? <IconCheck size={11} className="text-success" /> : <IconCopy size={11} />}
+                <CopyMorphIcon copied={dirCopied} size={11} />
                 <span>{dirCopied ? "已复制" : "复制"}</span>
               </Button>
             ) : null}
@@ -190,7 +191,7 @@ export function AboutPanel({
           <div className="flex flex-wrap items-center gap-2 border-t border-border/45 pt-3">
             {links}
             <Button variant="surface" size="sm" onClick={copyVersionInfo}>
-              {verCopied ? <IconCheck size={11} className="text-success" /> : <IconCopy size={11} />}
+              <CopyMorphIcon copied={verCopied} size={11} />
               <span>{verCopied ? "已复制诊断" : "复制诊断"}</span>
             </Button>
           </div>

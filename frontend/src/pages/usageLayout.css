@@ -62,6 +62,12 @@
   border-left: 1px solid hsl(var(--border) / 0.5);
 }
 
+@container sum (width < 560px) {
+  .tp-summary-stat-spark {
+    display: none;
+  }
+}
+
 /* 双栏贡献榜（各工具 + 各模型）：紧贴 KPI 区块，宽时并排双列，窄时单列堆叠。 */
 .tp-contrib-section {
   margin-top: 14px;

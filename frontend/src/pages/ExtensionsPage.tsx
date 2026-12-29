@@ -23,12 +23,11 @@ import { MiddleTruncate } from "../components/MiddleTruncate";
 import { Modal } from "../components/Modal";
 import { ProviderMark } from "../components/ProviderMark";
 import { SegmentedTabs } from "../components/SegmentedControl";
+import { CopyMorphIcon } from "../components/MorphIcon";
 import { toast } from "../components/Toast";
 import {
-  IconCheck,
   IconChevronRight,
   IconClose,
-  IconCopy,
   IconFolder,
   IconLock,
   IconMonitor,
@@ -1995,7 +1994,7 @@ export function ExtensionsPage({
                       });
                   }}
                 >
-                  {copiedSkill ? <IconCheck size={12} className="text-success" /> : <IconCopy size={12} />}
+                  <CopyMorphIcon copied={copiedSkill} size={12} />
                   <span>{copiedSkill ? "已复制" : "复制内容"}</span>
                 </Button>
               ) : null}

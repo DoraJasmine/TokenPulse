@@ -14,7 +14,7 @@ import {
 } from "../../lib/format";
 import { resolveHeatHighlight } from "../../lib/heatmapStats";
 import { resolveModelFamily } from "../../lib/modelIdentity";
-import { computeCardPaceMetrics, computeComparison } from "../../lib/visualStats";
+import { computeCardPaceMetrics, computeComparison, buildKpiSparklines } from "../../lib/visualStats";
 import { ActivityHeatmap } from "../ActivityHeatmap";
 import { AnimatedCollapse } from "../AnimatedCollapse";
 import { EmptyState } from "../EmptyState";
@@ -23,6 +23,7 @@ import { ModelMark } from "../ModelMark";
 import { ProviderMark } from "../ProviderMark";
 import { middleTruncateText } from "../truncateMiddle";
 import { AnimatedNumber } from "./AnimatedNumber";
+import { KpiSparkline } from "./KpiSparkline";
 
 interface UsageSummarySectionProps {
   data: UsageQueryResponse | null;
@@ -66,11 +67,13 @@ function SummaryStat({
   label,
   value,
   suffix,
+  sparkline,
   detail,
 }: {
   label: string;
   value: ReactNode;
   suffix?: ReactNode;
+  sparkline?: readonly number[];
   detail: ReactNode;
 }) {
   return (
@@ -79,9 +82,20 @@ function SummaryStat({
         trigger={
           <div
             tabIndex={0}
-            className="min-w-0 cursor-default rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            className="group min-w-0 cursor-default rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
-            <dt className="t-caption">{label}</dt>
+            <dt className="flex min-w-0 items-center justify-between gap-2">
+              <span className="t-caption truncate">{label}</span>
+              {sparkline && sparkline.length >= 3 ? (
+                <KpiSparkline
+                  values={sparkline}
+                  width={38}
+                  height={12}
+                  tone="muted"
+                  className="tp-summary-stat-spark group-hover:text-foreground/75"
+                />
+              ) : null}
+            </dt>
             <dd className="t-metric num mt-0.5 flex min-w-0 items-baseline gap-1 text-foreground">
               <span className="shrink-0">{value}</span>
               {suffix ? <span className="min-w-0 truncate">{suffix}</span> : null}
@@ -156,6 +170,23 @@ export function UsageSummarySection({
     });
   }, [displayedDay, totals, data?.previousTotals, data?.compareMode, data?.compareUntil, range]);
 
+  const sparklines = useMemo(() => {
+    if (displayedDay || !data) return null;
+    const recentDaily =
+      effectiveRange === "today" && heatmapData?.daily?.length
+        ? [...heatmapData.daily].sort((a, b) => a.date.localeCompare(b.date)).slice(-7)
+        : undefined;
+    const bundle = buildKpiSparklines({
+      range: effectiveRange,
+      daily: data.daily,
+      recentDaily,
+    });
+    return {
+      ...bundle,
+      caption: bundle.caption || (recentDaily && recentDaily.length >= 3 ? `${recentDaily.length} 天` : ""),
+    };
+  }, [displayedDay, data, effectiveRange, heatmapData?.daily]);
+
   const rankedTools = useMemo(
     () =>
       [...(data?.tools ?? [])]
@@ -218,40 +249,51 @@ export function UsageSummarySection({
 
           <div className="tp-summary-head">
             <div className="tp-summary-hero">
-              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                {loading && !data ? (
-                  <span className="skeleton inline-block h-8 w-40" />
-                ) : (
-                  <>
-                    <AnimatedNumber
-                      value={totalTokens}
-                      formatted={fmtTokensCompact(totalTokens)}
-                      animate={animate || settle}
-                      className="num text-[32px] font-semibold leading-none tracking-[-0.03em] text-foreground"
-                    />
-                    <span className="text-[12px] font-medium text-muted-foreground">Token</span>
-                  </>
-                )}
-                {comparison && comparison.deltaText ? (
-                  <span
-                    title={comparison.detail ?? comparison.prefix}
-                    className={`num self-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                      comparison.direction === "up"
-                        ? "bg-warning/15 text-warning"
-                        : comparison.direction === "down"
-                          ? "bg-success/15 text-success"
-                          : "bg-secondary text-muted-foreground"
-                    }`}
-                  >
-                    <span aria-hidden="true">
-                      {comparison.direction === "up"
-                        ? "▲"
-                        : comparison.direction === "down"
-                          ? "▼"
-                          : "—"}
-                    </span>{" "}
-                    {comparison.deltaText.replace(/^[+-]/, "")}
-                  </span>
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                  {loading && !data ? (
+                    <span className="skeleton inline-block h-8 w-40" />
+                  ) : (
+                    <>
+                      <AnimatedNumber
+                        value={totalTokens}
+                        formatted={fmtTokensCompact(totalTokens)}
+                        animate={animate || settle}
+                        className="num text-[32px] font-semibold leading-none tracking-[-0.03em] text-foreground"
+                      />
+                      <span className="text-[12px] font-medium text-muted-foreground">Token</span>
+                    </>
+                  )}
+                  {comparison && comparison.deltaText ? (
+                    <span
+                      title={comparison.detail ?? comparison.prefix}
+                      className={`num self-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                        comparison.direction === "up"
+                          ? "bg-warning/15 text-warning"
+                          : comparison.direction === "down"
+                            ? "bg-success/15 text-success"
+                            : "bg-secondary text-muted-foreground"
+                      }`}
+                    >
+                      <span aria-hidden="true">
+                        {comparison.direction === "up"
+                          ? "▲"
+                          : comparison.direction === "down"
+                            ? "▼"
+                            : "—"}
+                      </span>{" "}
+                      {comparison.deltaText.replace(/^[+-]/, "")}
+                    </span>
+                  ) : null}
+                </div>
+                {!loading && sparklines && sparklines.tokens.length >= 3 ? (
+                  <KpiSparkline
+                    values={sparklines.tokens}
+                    width={64}
+                    height={22}
+                    tone="primary"
+                    className="self-center"
+                  />
                 ) : null}
               </div>
               <p className="t-caption num mt-1.5 truncate">
@@ -274,6 +316,7 @@ export function UsageSummarySection({
             <dl className="tp-summary-stats">
               <SummaryStat
                 label="估算费用"
+                sparkline={!allUnpriced ? sparklines?.costCny : undefined}
                 value={
                   <AnimatedNumber
                     value={allUnpriced ? null : costCny}
@@ -319,6 +362,7 @@ export function UsageSummarySection({
               />
               <SummaryStat
                 label="请求"
+                sparkline={sparklines?.requests}
                 value={
                   <AnimatedNumber
                     value={requests}
