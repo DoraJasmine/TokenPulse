@@ -3,6 +3,7 @@ use super::{
     antigravity, identity, ingest_account, sample_time, store,
 };
 
+#[cfg(test)]
 pub(super) fn load_samples(data_dir: &Path) -> Vec<QuotaSample> {
     let cutoff = Utc::now().timestamp_millis() - RETENTION_MS;
     store::samples_since(data_dir, cutoff).unwrap_or_default()

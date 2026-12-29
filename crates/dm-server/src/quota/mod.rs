@@ -58,9 +58,10 @@ use project::{
     archive_verified_provider, estimator_dir, load_remote_peers_cache, persist_remote_peers_cache,
     spawn_background_peer_quota_refresh, write_cache,
 };
+#[cfg(test)]
+use samples::load_samples;
 use samples::{
-    load_disk_cached_providers, load_samples, record_auto_samples, sample_identity,
-    sanitize_sample_error,
+    load_disk_cached_providers, record_auto_samples, sample_identity, sanitize_sample_error,
 };
 use store::{read_cached_provider, write_cached_provider, write_cached_provider_with_lane};
 

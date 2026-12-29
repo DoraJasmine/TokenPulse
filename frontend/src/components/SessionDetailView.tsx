@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -374,7 +375,7 @@ function MessageContentBlock({
   );
 }
 
-function UserMessageCard({
+const UserMessageCard = memo(function UserMessageCard({
   entry,
   viewMode,
   searchQuery,
@@ -496,9 +497,9 @@ function UserMessageCard({
       )}
     </div>
   );
-}
+});
 
-function AssistantMessageRow({
+const AssistantMessageRow = memo(function AssistantMessageRow({
   entry,
   toolId,
   toolLabel,
@@ -598,9 +599,9 @@ function AssistantMessageRow({
       </div>
     </div>
   );
-}
+});
 
-function AuxiliaryGroup({
+const AuxiliaryGroup = memo(function AuxiliaryGroup({
   items,
   viewMode,
   searchQuery,
@@ -674,7 +675,7 @@ function AuxiliaryGroup({
       </div>
     </div>
   );
-}
+});
 
 export function SessionDetailView({
   target,

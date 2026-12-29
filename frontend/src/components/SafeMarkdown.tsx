@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, memo, useState } from "react";
 import type { ReactNode } from "react";
 import katex from "katex";
 import { desktopOpenExternal, isDesktopRuntime } from "../lib/desktop";
@@ -22,6 +22,27 @@ type Block =
   | { kind: "paragraph"; lines: string[] };
 
 const MAX_INLINE_DEPTH = 6;
+const KATEX_CACHE_LIMIT = 256;
+const katexHtmlCache = new Map<string, string>();
+
+function renderKatexToHtmlCached(tex: string, displayMode: boolean): string {
+  const key = `${displayMode ? "D" : "I"}\0${tex}`;
+  const cached = katexHtmlCache.get(key);
+  if (cached !== undefined) return cached;
+  const html = katex.renderToString(tex, {
+    displayMode,
+    throwOnError: false,
+    trust: false,
+    strict: "ignore",
+    output: "htmlAndMathml",
+  });
+  if (katexHtmlCache.size >= KATEX_CACHE_LIMIT) {
+    const oldest = katexHtmlCache.keys().next().value;
+    if (oldest !== undefined) katexHtmlCache.delete(oldest);
+  }
+  katexHtmlCache.set(key, html);
+  return html;
+}
 
 function isTableSeparator(line: string): boolean {
   const trimmed = line.trim();
@@ -320,13 +341,7 @@ function renderKatex(tex: string, displayMode: boolean): ReactNode {
   const trimmed = tex.trim();
   if (!trimmed) return null;
   try {
-    const html = katex.renderToString(trimmed, {
-      displayMode,
-      throwOnError: false,
-      trust: false,
-      strict: "ignore",
-      output: "htmlAndMathml",
-    });
+    const html = renderKatexToHtmlCached(trimmed, displayMode);
     if (displayMode) {
       return (
         <div
@@ -682,7 +697,7 @@ function CodeBlock({
   );
 }
 
-export function SafeMarkdown({
+export const SafeMarkdown = memo(function SafeMarkdown({
   text,
   highlight = "",
   className,
@@ -828,4 +843,4 @@ export function SafeMarkdown({
       })}
     </div>
   );
-}
+});

@@ -12,6 +12,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Utc};
+use futures_util::future::join_all;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -23,7 +24,7 @@ use super::index::{ResolvedSampleIndex, SampleBucket};
 #[cfg(test)]
 use super::sample_time;
 use super::{
-    ProviderQuota, QuotaService, QuotaVisibility, RETENTION_MS, load_samples, quota_path_matches,
+    ProviderQuota, QuotaService, QuotaVisibility, RETENTION_MS, quota_path_matches,
     spawn_background_peer_quota_refresh, store,
 };
 use crate::app_settings::AppSettings;
@@ -1038,10 +1039,7 @@ fn sample_matches_account(
         || bucket.account_key() == key
 }
 
-fn filter_and_page_samples(
-    samples: Vec<QuotaSample>,
-    params: &SamplesQuery,
-) -> (Vec<QuotaSample>, usize) {
+fn samples_cutoff_ms(params: &SamplesQuery) -> i64 {
     let hours = params
         .hours
         .unwrap_or(if params.range.as_deref() == Some("7d") {
@@ -1050,7 +1048,14 @@ fn filter_and_page_samples(
             24
         })
         .clamp(1, 24 * 90);
-    let cutoff = Utc::now().timestamp_millis() - hours * 3_600_000;
+    Utc::now().timestamp_millis() - hours * 3_600_000
+}
+
+fn filter_and_page_samples(
+    samples: Vec<QuotaSample>,
+    params: &SamplesQuery,
+    cutoff: i64,
+) -> (Vec<QuotaSample>, usize) {
     let index = ResolvedSampleIndex::new(samples);
     let mut last_values = BTreeMap::new();
     let mut filtered = Vec::new();
@@ -1099,13 +1104,14 @@ pub(crate) fn query_local_samples(
     data_dir: &Path,
     params: &SamplesQuery,
 ) -> (Vec<QuotaSample>, usize) {
-    let mut samples = load_samples(data_dir);
+    let cutoff = samples_cutoff_ms(params);
+    let mut samples = store::samples_since(data_dir, cutoff).unwrap_or_default();
     for sample in &mut samples {
         if sample.device.is_none() {
             sample.device = Some("local".to_owned());
         }
     }
-    filter_and_page_samples(samples, params)
+    filter_and_page_samples(samples, params, cutoff)
 }
 
 fn samples_query_string(params: &SamplesQuery) -> String {
@@ -1193,16 +1199,27 @@ pub async fn quota_samples_get(
     };
     let mut remote_samples = Vec::new();
     if device != "local" {
-        for name in state.remote_node.configured_peer_names() {
-            if visibility.matches(&name, Some(&device)) {
-                remote_samples.extend(peer_samples(&state, name, &query_string).await);
-            }
+        let targets: Vec<String> = state
+            .remote_node
+            .configured_peer_names()
+            .into_iter()
+            .filter(|name| visibility.matches(name, Some(&device)))
+            .collect();
+        let fetched = join_all(
+            targets
+                .into_iter()
+                .map(|name| peer_samples(&state, name, &query_string)),
+        )
+        .await;
+        for batch in fetched {
+            remote_samples.extend(batch);
         }
     }
 
+    let cutoff = samples_cutoff_ms(&params);
     let data_dir = state.usage.snapshot().data_dir;
     match tokio::task::spawn_blocking(move || {
-        let mut samples = load_samples(&data_dir);
+        let mut samples = store::samples_since(&data_dir, cutoff).unwrap_or_default();
         for sample in &mut samples {
             sample.device.get_or_insert_with(|| "local".to_owned());
         }
@@ -1215,7 +1232,7 @@ pub async fn quota_samples_get(
         samples.retain(|sample| {
             visibility.matches(sample.device.as_deref().unwrap_or("local"), Some(&device))
         });
-        let (samples, total) = filter_and_page_samples(samples, &params);
+        let (samples, total) = filter_and_page_samples(samples, &params, cutoff);
         json!({ "samples": samples, "total": total })
     })
     .await
