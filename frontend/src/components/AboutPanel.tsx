@@ -110,11 +110,11 @@ export function AboutPanel({
           </Button>
         </div>
 
-        <div className="mt-3.5 border-t border-border/50 pt-3.5">
+        <div className="mt-3.5 border-t border-border/45 pt-3.5">
           <UpdatePanel readOnly={readOnly} compact />
         </div>
 
-        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-border/50 pt-3.5">
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-border/45 pt-3.5">
           <span className="text-xs text-muted-foreground">
             开源协议 <span className="text-foreground">MIT · © 2026 DoraJasmine</span>
           </span>
@@ -171,7 +171,7 @@ export function AboutPanel({
                 as="p"
                 text={dataDir || "~/.tokenpulse"}
                 maxChars={46}
-                className="mt-0.5 font-mono text-[11.5px] text-foreground select-text"
+                className="mt-0.5 font-mono text-[11px] text-foreground select-text"
               />
             </div>
             {dataDir ? (

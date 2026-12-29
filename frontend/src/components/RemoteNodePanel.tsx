@@ -1558,7 +1558,7 @@ export function RemoteNodePanel({
 
         {/* Version mismatch banner when local app is newer than connected remote peers */}
         {!readOnly && outdatedPeers.length > 0 && !isDeploying && !isUpgrading ? (
-          <div className="num mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-3 text-xs">
+          <div className="num mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border/45 pt-3 text-xs">
             <div className="space-y-0.5">
               <div className="font-medium text-warning">
                 检测到 {outdatedPeers.length} 台远程设备服务版本低于本机
@@ -1589,7 +1589,7 @@ export function RemoteNodePanel({
 
         {/* Compact batch upgrade status bar */}
         {isUpgrading && upgradeBatchTotal > 1 ? (
-          <div aria-live="polite" className="num mt-4 flex items-center justify-between gap-3 border-t border-border/60 pt-3 text-xs">
+          <div aria-live="polite" className="num mt-4 flex items-center justify-between gap-3 border-t border-border/45 pt-3 text-xs">
             <div className="flex items-center gap-2 font-medium text-primary">
               <IconRefresh size={13} className="icon-spin" />
               <span>
@@ -1605,7 +1605,7 @@ export function RemoteNodePanel({
 
         {/* Guided Add / Edit Form */}
         <AnimatedCollapse open={composerOpen && !readOnly}>
-          <div className="mt-4 divide-y divide-border/60 border-t border-border/60 pt-4">
+          <div className="mt-4 divide-y divide-border/45 border-t border-border/45 pt-4">
             <div className="flex items-center justify-between gap-2 pb-3">
               <div>
                 <h3 className="text-sm font-semibold text-foreground">
@@ -2655,7 +2655,7 @@ export function RemoteNodePanel({
                       <strong className="text-[14px] font-semibold text-foreground">
                         {p.device}
                       </strong>
-                      <span className="text-[11.5px] text-muted-foreground">{summaryText}</span>
+                      <span className="text-[11px] text-muted-foreground">{summaryText}</span>
                       {!p.hasToken ? (
                         <span className="tp-tag tp-tag-amber">未配置令牌</span>
                       ) : null}
@@ -2828,7 +2828,7 @@ export function RemoteNodePanel({
                   </div>
 
                   {/* Row 2: Tunnel endpoint + linked dependent visibility switch */}
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-2.5 text-[11.5px] text-muted-foreground">
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/45 pt-2.5 text-[11px] text-muted-foreground">
                     <MiddleTruncate
                       text={endpointText}
                       maxChars={54}

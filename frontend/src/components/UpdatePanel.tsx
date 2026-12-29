@@ -182,7 +182,7 @@ function useUpdateController(initialInfo?: VersionCheckInfo | null) {
 
 function UpdateRecovery({ onRetry }: { onRetry: () => void }) {
   return (
-    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/45 pt-3">
       <p role="alert" className="text-xs text-warning">
         等待更新或重启超时。更新可能仍在进行，请重试检查状态，或关闭后再查看。
       </p>
@@ -210,7 +210,7 @@ function UpdateProgressBox({
   return (
     <div
       role={isError ? "alert" : "status"}
-      className={`mt-3 space-y-2.5 border-t border-border/60 pt-3 text-xs ${isError ? "text-destructive" : "text-foreground"}`}
+      className={`mt-3 space-y-2.5 border-t border-border/45 pt-3 text-xs ${isError ? "text-destructive" : "text-foreground"}`}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="num font-medium">{job.message || "正在处理更新…"}</span>
@@ -285,7 +285,7 @@ export function UpdatePanel({
 
   return (
     <div className={compact ? "space-y-3" : "space-y-4 p-4"}>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/45 pb-3">
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-2">
             <span className="num font-mono text-[11.5px] font-medium text-foreground">
@@ -332,7 +332,7 @@ export function UpdatePanel({
         {info ? (
           info.ok && info.latestVersion ? (
             info.hasUpdate ? (
-              <div className="space-y-3 border-t border-border/60 pt-4 text-xs">
+              <div className="space-y-3 border-t border-border/45 pt-4 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="num rounded bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground">
@@ -400,7 +400,7 @@ export function UpdatePanel({
                 ) : null}
               </div>
             ) : (
-              <div className="flex items-center gap-2 border-t border-border/50 pt-3 text-xs">
+              <div className="flex items-center gap-2 border-t border-border/45 pt-3 text-xs">
                 <IconCheck size={14} className="text-success" />
                 <span className="font-medium text-success">当前已是最新版本</span>
                 <a
@@ -417,7 +417,7 @@ export function UpdatePanel({
           ) : (
             <div
               role="alert"
-              className="num flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground"
+              className="num flex flex-wrap items-center justify-between gap-2 border-t border-border/45 pt-3 text-xs text-muted-foreground"
             >
               <span>无法连接 GitHub Releases（{info.error || "网络离线"}）</span>
               <Button variant="ghost" size="sm" disabled={checking} onClick={() => void checkNow()}>
@@ -430,7 +430,7 @@ export function UpdatePanel({
       </AnimatedCollapse>
 
       {startError ? (
-        <div role="alert" className="num border-t border-border/60 pt-3 text-xs text-destructive">
+        <div role="alert" className="num border-t border-border/45 pt-3 text-xs text-destructive">
           {startError}
         </div>
       ) : null}
@@ -499,7 +499,7 @@ export function UpdateModal({
         </div>
 
         {info.releaseNotes ? (
-          <div className="num mt-3 max-h-64 select-text overflow-auto overscroll-contain border-t border-border/60 pt-3 pr-1">
+          <div className="num mt-3 max-h-64 select-text overflow-auto overscroll-contain border-t border-border/45 pt-3 pr-1">
             <SafeMarkdown
               text={info.releaseNotes}
               className="space-y-1.5 text-xs leading-relaxed text-muted-foreground"
@@ -508,7 +508,7 @@ export function UpdateModal({
         ) : null}
 
         {startError ? (
-          <div role="alert" className="num mt-3 border-t border-border/60 pt-3 text-xs text-destructive">
+          <div role="alert" className="num mt-3 border-t border-border/45 pt-3 text-xs text-destructive">
             {startError}
           </div>
         ) : null}
@@ -522,7 +522,7 @@ export function UpdateModal({
           />
         ) : null}
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border/45 pt-3">
           <a
             href={info.releaseUrl}
             target="_blank"
