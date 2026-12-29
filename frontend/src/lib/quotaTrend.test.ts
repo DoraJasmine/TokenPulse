@@ -132,6 +132,40 @@ test("nets out small reservation jitter while preserving larger confirmed correc
   assert.equal(confirmedSummary.resets, 0);
 });
 
+test("ignores backward resetsAt adjustment without a reset drop", () => {
+  const rows: QuotaSample[] = [
+    sample("2026-12-28T09:05:39Z", 67.81, "2027-01-01T00:00:00Z"),
+    sample("2026-12-29T07:58:46Z", 74.35, "2027-01-01T00:00:00Z"),
+    sample("2026-12-29T08:08:46Z", 74.35, "2026-12-31T03:34:42Z"),
+    sample("2026-12-29T09:04:46Z", 75.32, "2026-12-31T03:34:42Z"),
+  ];
+  const events = deriveChangeEvents(rows, "monthly");
+  assert.equal(events.some((ev) => ev.isReset), false);
+
+  const summary = summarizeQuotaSamples(rows, events, "monthly");
+  assert.ok(summary);
+  assert.equal(summary.resets, 0);
+  assert.equal(summary.totalConsumed, 7.51);
+});
+
+test("detects silent reset to zero from light usage with unchanged resetsAt", () => {
+  const rows: QuotaSample[] = [
+    sample("2026-12-28T15:57:39Z", 9.49, "2027-01-01T12:19:26Z"),
+    sample("2026-12-28T21:27:39Z", 8.56, "2027-01-01T12:19:26Z"),
+    sample("2026-12-28T21:35:39Z", 0, "2027-01-01T12:19:26Z"),
+    sample("2026-12-29T08:54:46Z", 32.3, "2027-01-01T12:19:26Z"),
+  ];
+  const events = deriveChangeEvents(rows, "weekly");
+  const resetEvent = events.find((ev) => ev.sampledAt === "2026-12-28T21:35:39Z");
+  assert.ok(resetEvent);
+  assert.equal(resetEvent.isReset, true);
+
+  const summary = summarizeQuotaSamples(rows, events, "weekly");
+  assert.ok(summary);
+  assert.equal(summary.resets, 1);
+  assert.equal(summary.totalConsumed, 32.3);
+});
+
 test("detects multi-step out-of-band resets using running segment peak", () => {
   const rows: QuotaSample[] = [
     sample("2026-12-16T10:00:00Z", 30, "2026-12-16T18:00:00Z"),

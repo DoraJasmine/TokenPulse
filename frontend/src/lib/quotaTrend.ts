@@ -77,6 +77,7 @@ function windowCycleMs(windowKind?: string | null): number | null {
 function isOutOfBandReset(prevUsed: number, currUsed: number): boolean {
   const drop = prevUsed - currUsed;
   return (
+    (drop >= 5 && currUsed <= 0.5) ||
     (drop >= 15 && currUsed <= 1) ||
     (drop >= 30 && currUsed <= 10) ||
     (drop >= 50 && currUsed <= 20)

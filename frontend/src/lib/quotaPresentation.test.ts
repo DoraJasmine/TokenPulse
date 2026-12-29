@@ -269,6 +269,51 @@ test("isSameQuotaResetWindow aligns with backend same_reset_chain and rejects fa
     ),
     true,
   );
+  // Silent reset from light usage back near 0% starts a new cycle, while small jitter does not.
+  assert.equal(
+    isSameQuotaResetWindow(
+      { usedPercent: 8.56, resetsAt: "2027-01-01T12:19:26Z" },
+      { usedPercent: 0, resetsAt: "2027-01-01T12:19:26Z" },
+    ),
+    false,
+  );
+  assert.equal(
+    isSameQuotaResetWindow(
+      { usedPercent: 14.99, resetsAt: "2027-01-01T12:19:26Z" },
+      { usedPercent: 0.06, resetsAt: "2027-01-01T12:19:26Z" },
+    ),
+    false,
+  );
+  assert.equal(
+    isSameQuotaResetWindow(
+      { usedPercent: 2.0, resetsAt: "2027-01-01T12:19:26Z" },
+      { usedPercent: 0, resetsAt: "2027-01-01T12:19:26Z" },
+    ),
+    true,
+  );
+  assert.equal(
+    isSameQuotaResetWindow(
+      { usedPercent: 8.0, resetsAt: "2027-01-01T12:19:26Z" },
+      { usedPercent: 2.0, resetsAt: "2027-01-01T12:19:26Z" },
+    ),
+    true,
+  );
+  // Upstream backward `resetsAt` adjustment without a reset drop stays in the same cycle,
+  // while a genuine reset drop still starts a new cycle.
+  assert.equal(
+    isSameQuotaResetWindow(
+      { usedPercent: 74.35, resetsAt: "2027-01-01T00:00:00Z" },
+      { usedPercent: 74.35, resetsAt: "2026-12-31T03:34:42Z" },
+    ),
+    true,
+  );
+  assert.equal(
+    isSameQuotaResetWindow(
+      { usedPercent: 74.35, resetsAt: "2027-01-01T00:00:00Z" },
+      { usedPercent: 0, resetsAt: "2026-12-31T03:34:42Z" },
+    ),
+    false,
+  );
 });
 
 test("quotaPrimaryLayout decouples reset sidebar and eliminates col-span stretching", () => {

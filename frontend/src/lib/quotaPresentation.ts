@@ -177,8 +177,10 @@ export function resolveWindowFreshness(
 function isOutOfBandReset(prevUsed: number, currUsed: number): boolean {
   const drop = prevUsed - currUsed;
   // Detect holiday/event quota resets back to ~100% remaining even when upstream
-  // preserves `resetsAt` (allowing modest usage before the next poll catches it).
+  // preserves `resetsAt` (including silent drops from light usage back near 0%,
+  // while staying well above ~1% reservation jitter).
   return (
+    (drop >= 5 && currUsed <= 0.5) ||
     (drop >= 15 && currUsed <= 1) ||
     (drop >= 30 && currUsed <= 10) ||
     (drop >= 50 && currUsed <= 20)
@@ -206,7 +208,7 @@ export function isSameQuotaResetWindow(
     const ta = Date.parse(prev.resetsAt);
     const tb = Date.parse(curr.resetsAt);
     if (Number.isFinite(ta) && Number.isFinite(tb)) {
-      return Math.abs(tb - ta) <= 120_000;
+      return tb - ta <= 120_000;
     }
     return prev.resetsAt === curr.resetsAt;
   }

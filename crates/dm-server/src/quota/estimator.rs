@@ -525,8 +525,10 @@ fn resets_differ(prev: Option<&str>, curr: Option<&str>) -> bool {
     let ta = parse_iso_ms(a);
     let tb = parse_iso_ms(b);
     if ta > 0 && tb > 0 {
-        // Ignore <= 2 min server clock / rounding drift; real resets jump by hours/days.
-        (tb - ta).abs() > 120_000
+        // Ignore <= 2 min server clock / rounding drift, and do not treat an earlier
+        // deadline shift (e.g. upstream billing-anchor correction) as a new cycle;
+        // genuine resets back near 0% are already caught by `is_out_of_band_reset`.
+        tb.saturating_sub(ta) > 120_000
     } else {
         true
     }
@@ -535,8 +537,10 @@ fn resets_differ(prev: Option<&str>, curr: Option<&str>) -> bool {
 fn is_out_of_band_reset(prev_used: f64, curr_used: f64) -> bool {
     let drop = prev_used - curr_used;
     // Detect holiday/event quota resets back to ~100% remaining even when upstream
-    // preserves `resets_at` (allowing modest usage before the next poll catches it).
-    (drop >= 15.0 && curr_used <= 1.0)
+    // preserves `resets_at` (including silent drops from light usage back near 0%,
+    // while staying well above ~1% reservation jitter).
+    (drop >= 5.0 && curr_used <= 0.5)
+        || (drop >= 15.0 && curr_used <= 1.0)
         || (drop >= 30.0 && curr_used <= 10.0)
         || (drop >= 50.0 && curr_used <= 20.0)
 }
@@ -1047,6 +1051,208 @@ mod tests {
         let prev_light = mk_sample("2026-12-25T00:00:00Z", 20.0, reset);
         let reset_zero = mk_sample("2026-12-25T00:06:00Z", 0.0, reset);
         assert!(!same_reset_chain(&prev_light, &reset_zero));
+    }
+
+    #[test]
+    fn silent_reset_to_zero_from_light_usage_starts_new_cycle() {
+        let reset = "2027-01-01T12:19:26Z";
+        let mk = |at: &str, used: f64| QuotaSample {
+            provider: "antigravity".into(),
+            account_key: "antigravity:2b4f891111222233".into(),
+            window: "weekly".into(),
+            ..mk_sample(at, used, reset)
+        };
+        let samples = vec![
+            mk("2026-12-28T15:57:39Z", 9.49),
+            mk("2026-12-28T16:09:39Z", 9.44),
+            mk("2026-12-28T21:27:39Z", 8.56),
+            mk("2026-12-28T21:35:39Z", 0.0),
+            mk("2026-12-29T08:54:46Z", 32.30),
+        ];
+        let index = ResolvedSampleIndex::new(samples);
+        let bucket = index
+            .bucket_for_key("antigravity", "antigravity:2b4f891111222233")
+            .expect("device-local bucket");
+        let item = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "antigravity",
+                tool: "antigravity",
+                label: "Antigravity",
+                account_key: "antigravity:2b4f891111222233",
+                bucket: &bucket,
+                window: "weekly",
+                from_ms: parse_iso_ms("2026-12-28T16:00:00Z"),
+                to_ms: parse_iso_ms("2026-12-29T09:00:00Z"),
+                attribution_supported: false,
+                share_attribution_supported: false,
+                selected_tools: None,
+                tool_labels: None,
+            },
+            &index,
+            &[],
+        );
+        assert_eq!(item.status, "reset");
+        assert!(item.crossed_reset);
+        assert_eq!(item.reset_count, 1);
+        assert_eq!(item.delta_percent, Some(32.3));
+
+        // Guard against false resets on ~1% jitter and transient 2% spikes while catching
+        // >= 5% drops back near 0% (including tiny post-reset activity above 0.05%).
+        let pair = |a, b| {
+            same_reset_chain(
+                &mk("2026-12-28T20:00:00Z", a),
+                &mk("2026-12-28T20:06:00Z", b),
+            )
+        };
+        assert!(pair(1.0, 0.01));
+        assert!(pair(2.0, 0.0));
+        assert!(pair(8.0, 2.0));
+        assert!(!pair(5.5, 0.5));
+        assert!(!pair(8.56, 0.0));
+        assert!(!pair(8.56, 0.3));
+        assert!(!pair(14.99, 0.06));
+    }
+
+    #[test]
+    fn silent_reset_to_zero_handles_multi_step_and_range_boundary() {
+        let reset = "2027-01-01T12:19:26Z";
+        let mk = |at: &str, used: f64| QuotaSample {
+            provider: "antigravity".into(),
+            account_key: "antigravity:2b4f891111222233".into(),
+            window: "weekly".into(),
+            ..mk_sample(at, used, reset)
+        };
+        let run = |samples: Vec<QuotaSample>, from: &str, to: &str| {
+            let index = ResolvedSampleIndex::new(samples);
+            let bucket = index
+                .bucket_for_key("antigravity", "antigravity:2b4f891111222233")
+                .expect("device-local bucket");
+            compute_quota_consumption(
+                &QuotaConsumptionQuery {
+                    provider: "antigravity",
+                    tool: "antigravity",
+                    label: "Antigravity",
+                    account_key: "antigravity:2b4f891111222233",
+                    bucket: &bucket,
+                    window: "weekly",
+                    from_ms: parse_iso_ms(from),
+                    to_ms: parse_iso_ms(to),
+                    attribution_supported: false,
+                    share_attribution_supported: false,
+                    selected_tools: None,
+                    tool_labels: None,
+                },
+                &index,
+                &[],
+            )
+        };
+
+        // Multi-step descent from light usage to 0% still splits via segment peak.
+        let ms_item = run(
+            vec![
+                mk("2026-12-28T16:00:00Z", 9.0),
+                mk("2026-12-28T17:00:00Z", 4.0),
+                mk("2026-12-28T18:00:00Z", 0.0),
+                mk("2026-12-28T19:00:00Z", 12.0),
+            ],
+            "2026-12-28T15:00:00Z",
+            "2026-12-28T20:00:00Z",
+        );
+        assert_eq!(ms_item.status, "reset");
+        assert_eq!(ms_item.reset_count, 1);
+        assert_eq!(ms_item.delta_percent, Some(12.0));
+
+        // Cumulative ~1% jitter across steps does not falsely trigger a reset.
+        let jitter_item = run(
+            vec![
+                mk("2026-12-28T16:00:00Z", 2.1),
+                mk("2026-12-28T17:00:00Z", 1.0),
+                mk("2026-12-28T18:00:00Z", 0.0),
+            ],
+            "2026-12-28T15:00:00Z",
+            "2026-12-28T19:00:00Z",
+        );
+        assert_eq!(jitter_item.status, "available");
+        assert_eq!(jitter_item.reset_count, 0);
+    }
+
+    #[test]
+    fn backward_resets_at_adjustment_stays_in_same_cycle() {
+        let mk = |at: &str, used: f64, reset: &str| QuotaSample {
+            provider: "kimi".into(),
+            account_key: "kimi:default:419e080a99cf0338".into(),
+            window: "monthly".into(),
+            ..mk_sample(at, used, reset)
+        };
+        let index = ResolvedSampleIndex::new(vec![
+            mk("2026-12-28T09:05:39Z", 67.81, "2027-01-01T00:00:00Z"),
+            mk("2026-12-29T07:58:46Z", 74.35, "2027-01-01T00:00:00Z"),
+            mk("2026-12-29T08:08:46Z", 74.35, "2026-12-31T03:34:42Z"),
+            mk("2026-12-29T09:04:46Z", 75.32, "2026-12-31T03:34:42Z"),
+        ]);
+        let bucket = index
+            .bucket_for_key("kimi", "kimi:default:419e080a99cf0338")
+            .expect("kimi bucket");
+        let item = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "kimi",
+                tool: "kimi-code",
+                label: "Kimi Code",
+                account_key: "kimi:default:419e080a99cf0338",
+                bucket: &bucket,
+                window: "monthly",
+                from_ms: parse_iso_ms("2026-12-28T09:00:00Z"),
+                to_ms: parse_iso_ms("2026-12-29T09:10:00Z"),
+                attribution_supported: false,
+                share_attribution_supported: false,
+                selected_tools: None,
+                tool_labels: None,
+            },
+            &index,
+            &[],
+        );
+        assert_eq!(item.status, "available");
+        assert_eq!(item.reset_count, 0);
+        assert_eq!(item.delta_percent, Some(7.51));
+    }
+
+    #[test]
+    fn silent_reset_to_zero_drops_pre_range_anchor() {
+        let reset = "2027-01-01T12:19:26Z";
+        let mk = |at: &str, used: f64| QuotaSample {
+            provider: "antigravity".into(),
+            account_key: "antigravity:2b4f891111222233".into(),
+            window: "weekly".into(),
+            ..mk_sample(at, used, reset)
+        };
+        let index = ResolvedSampleIndex::new(vec![
+            mk("2026-12-28T15:57:39Z", 9.49),
+            mk("2026-12-28T16:09:39Z", 0.0),
+            mk("2026-12-29T08:54:46Z", 32.30),
+        ]);
+        let bucket = index
+            .bucket_for_key("antigravity", "antigravity:2b4f891111222233")
+            .expect("device-local bucket");
+        let b_item = compute_quota_consumption(
+            &QuotaConsumptionQuery {
+                provider: "antigravity",
+                tool: "antigravity",
+                label: "Antigravity",
+                account_key: "antigravity:2b4f891111222233",
+                bucket: &bucket,
+                window: "weekly",
+                from_ms: parse_iso_ms("2026-12-28T16:00:00Z"),
+                to_ms: parse_iso_ms("2026-12-29T09:00:00Z"),
+                attribution_supported: false,
+                share_attribution_supported: false,
+                selected_tools: None,
+                tool_labels: None,
+            },
+            &index,
+            &[],
+        );
+        assert_eq!(b_item.reset_count, 0);
+        assert_eq!(b_item.delta_percent, Some(32.3));
     }
 
     #[test]
