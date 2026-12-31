@@ -30,6 +30,7 @@ impl QuotaService {
             kimi_me_cache: Mutex::new(BTreeMap::new()),
             reset_credits_cache: Mutex::new(BTreeMap::new()),
             deepseek_cache: AsyncMutex::new(BTreeMap::new()),
+            aliyun_cache: Mutex::new(BTreeMap::new()),
             backoff: super::backoff::BackoffTable::default(),
             omp_accounts: Mutex::new(Vec::new()),
             store,
@@ -44,6 +45,11 @@ impl QuotaService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         cache.fetched_at = None;
+        self.aliyun_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.backoff.clear_prefix("aliyun:");
     }
 
     pub(crate) fn invalidate_device_cache(&self) {

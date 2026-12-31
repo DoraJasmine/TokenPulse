@@ -57,6 +57,13 @@ impl BackoffTable {
             .remove(lane_key);
     }
 
+    pub(crate) fn clear_prefix(&self, prefix: &str) {
+        self.lanes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|key, _| !key.starts_with(prefix));
+    }
+
     pub(crate) fn record_failure(
         &self,
         lane_key: &str,

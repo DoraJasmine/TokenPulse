@@ -103,7 +103,7 @@ tokenpulse stop
 | `workspaceAliases` | 默认 `{}`。原工作区键到显示名的映射；键和值去除首尾空白，删除空项，不改写原始工作区键 |
 | `hiddenDevices` | 默认 `[]`，排除空串、`local`、`all`。不属于应用补丁；用 `PATCH /api/remote-node/peer-state` 提交 `device` 和 `visible`。隐藏与 `enabled` 停用连接不同 |
 | `hiddenQuotaCards`、`hiddenHistoricalQuotaCards` | 默认 `[]`，分别控制账号隐藏和历史卡片关闭；额度库按 `<provider>::<canonicalKey>` 同步标记。沿用界面提供的完整标识，不用显示名拼接。omp 记录到的账号同样按账号标识隐藏 |
-| `hiddenQuotaTools` | 默认 `[]`，值为提供方 ID，例如 `openai`、`kimi`、`antigravity`、`zhipu`、`google`。只控制显示：`GET /api/quota` 和 `GET /api/quota/consumption` 不再返回这些提供方，采样、额度库与跨设备共享不受影响。保存时丢弃未注册的 ID；数组按字段整体替换 |
+| `hiddenQuotaTools` | 默认 `[]`，值为提供方 ID，例如 `openai`、`kimi`、`antigravity`、`zhipu`、`deepseek`、`aliyun`、`google`。只控制显示：`GET /api/quota` 和 `GET /api/quota/consumption` 不再返回这些提供方，采样、额度库与跨设备共享不受影响。保存时丢弃未注册的 ID；数组按字段整体替换 |
 | `codexQuotaOauth`、`enableAgyCliQuota` | 默认均为 `false`；分别控制 Codex 额度查询的 OAuth 选项和额外的 Antigravity CLI 额度探测 |
 
 **Kimi 额度凭据**与编辑 Kimi `config.toml` 的提供商密钥是两套配置：
@@ -111,6 +111,11 @@ tokenpulse stop
 - `kimiApiKey` 非空时更新默认凭据，空串不清除；`clearKimiApiKey: true` 优先清除。读取应用设置只返回 `hasKimiApiKey`。
 - 磁盘上的 `kimiQuotaAccounts` 是以账号键索引的对象，值含 `label`、`apiKey`。读取接口返回带 `accountKey`、`label`、`hasApiKey` 的数组。更新单个账号用 **`kimiQuotaAccount`**（单数），提供 `accountKey`、`label`，可选 `apiKey`；删除用 `removeKimiQuotaAccount` 传账号键。
 - 键限 1–64 个 ASCII 字符，以小写字母或数字开头，其余只允许小写字母、数字、`.`、`_`、`-`，禁用 `default`；不合规返回 `400 invalid_quota_account`。标签去空白后为空则用账号键，最多保留 80 个字符。空密钥不会覆盖已有值；没有密钥的附加账号不参与额度查询。
+
+**阿里云百炼余额凭据**（`aliyunQuota`）：
+
+- 磁盘上的 `aliyunQuota` 含 `label`、`accessKeyId`、`accessKeySecret`；请使用只读 RAM 子用户密钥（系统策略 `AliyunBSSReadOnlyAccess`，或最小策略 `bss:DescribeAcccount` 与 `bss:DescribeCoupons`）。
+- 读取接口仅返回脱敏视图 `{ configured, label, accessKeyIdMasked, hasAccessKeySecret }`，绝不回传明文 Secret。提交 `aliyunQuota` 时省略或传空串的字段会保留已有值；`clearAliyunQuota: true` 优先清空全部阿里云凭据。未配置时 `/quota` 不生成占位卡片。
 
 ### 3.2 定价与模型显示名
 

@@ -1,5 +1,6 @@
 //! Quota monitoring service, shared DTOs, and module wiring.
 
+mod aliyun;
 pub(crate) mod antigravity;
 mod backoff;
 mod collect;
@@ -216,6 +217,14 @@ impl ProviderQuota {
     }
 }
 
+/// One labeled breakdown entry inside a balance hover detail list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaBalanceDetail {
+    pub label: String,
+    pub value: String,
+}
+
 /// What an account still holds, in one currency.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,6 +236,19 @@ pub struct QuotaBalance {
     pub granted: Option<f64>,
     /// The part that was paid for, when the source says.
     pub topped_up: Option<f64>,
+    /// Optional total/nominal ceiling when the balance has a known upper bound
+    /// (for example, the combined face value of active cash vouchers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f64>,
+    /// Optional explicit display label for cards carrying multiple balances in one currency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Optional short subtitle shown under the balance figure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    /// Optional structured rows displayed in the balance hover card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Vec<QuotaBalanceDetail>>,
 }
 
 #[derive(Default)]
@@ -269,6 +291,7 @@ pub struct QuotaService {
     reset_credits_cache: Mutex<BTreeMap<String, (Instant, ResetCredits)>>,
     /// Per-instance `DeepSeek` balance cache keyed by `account_key`.
     deepseek_cache: AsyncMutex<BTreeMap<String, (Instant, ProviderQuota)>>,
+    aliyun_cache: Mutex<BTreeMap<String, (Instant, ProviderQuota)>>,
     /// Lightweight in-memory retry backoff per source lane.
     backoff: backoff::BackoffTable,
     /// How the readings omp recorded were resolved in the last sampling round.

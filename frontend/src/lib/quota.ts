@@ -17,6 +17,11 @@ export interface QuotaWindow {
   amounts?: QuotaWindowAmounts | null;
 }
 
+export interface QuotaBalanceDetail {
+  label: string;
+  value: string;
+}
+
 /** What an account still holds, in one currency. */
 export interface QuotaBalance {
   /** Three-letter currency code, such as `CNY`. */
@@ -26,6 +31,14 @@ export interface QuotaBalance {
   granted?: number | null;
   /** The part that was paid for, when the source says. */
   toppedUp?: number | null;
+  /** Optional total/nominal ceiling when the balance has a known upper bound. */
+  limit?: number | null;
+  /** Optional label when one account card carries multiple balances. */
+  label?: string | null;
+  /** Optional subtitle shown below the balance value. */
+  caption?: string | null;
+  /** Optional structured detail rows shown in the hover card. */
+  details?: QuotaBalanceDetail[] | null;
 }
 
 export interface QuotaDevice {
@@ -270,11 +283,19 @@ export function fetchQuotaConsumption(
   });
 }
 
+export interface AliyunQuotaConfig {
+  configured: boolean;
+  label: string;
+  accessKeyIdMasked: string;
+  hasAccessKeySecret: boolean;
+}
+
 export interface RemoteQuotaConfig {
   codexQuotaOauth: boolean;
   enableAgyCliQuota?: boolean;
   hasKimiApiKey: boolean;
   kimiQuotaAccounts: { accountKey: string; label: string; hasApiKey: boolean }[];
+  aliyunQuota?: AliyunQuotaConfig;
   hiddenQuotaTools?: string[];
   hiddenQuotaCards?: string[];
   quotaTools?: QuotaToolState[];

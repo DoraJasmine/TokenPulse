@@ -2630,6 +2630,10 @@ mod tests {
             total: 4.08,
             granted: Some(0.0),
             topped_up: Some(4.08),
+            limit: None,
+            label: None,
+            caption: None,
+            details: None,
         };
         let snapshot = |balances| QuotaSnapshot {
             source: None,

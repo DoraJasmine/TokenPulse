@@ -876,6 +876,7 @@
     --tool-omp: #9b7bf0;
     --tool-cursor: #e8710a;
     --tool-gemini: #4285f4;
+    --tool-aliyun: #ff7a18;
     --tool-fallback: #94a3b8;
 
     /* 模型图标语义色（与工具色解耦，亮暗主题各自满足图形对比度） */
@@ -1034,6 +1035,7 @@
     /* 亮色下压暗这几色，才能在白卡与柔灰底上达到 3:1 图形对比度 */
     --tool-kimi-code: #0095da;
     --tool-omp: #7c5cc4;
+    --tool-aliyun: #cc5500;
     --tool-fallback: #64748b;
     --model-gemini: var(--tool-gemini);
     --model-gemini-blue: #3186ff;

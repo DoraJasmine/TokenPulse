@@ -805,13 +805,25 @@ async fn apply_app_settings_patch(
     state: Arc<super::routes::AppState>,
     patch: AppSettingsPatch,
 ) -> Response {
+    let invalidate_quota = patch.aliyun_quota.is_some()
+        || patch.clear_aliyun_quota == Some(true)
+        || patch.kimi_api_key.is_some()
+        || patch.clear_kimi_api_key == Some(true)
+        || patch.kimi_quota_account.is_some()
+        || patch.remove_kimi_quota_account.is_some()
+        || patch.codex_quota_oauth.is_some()
+        || patch.enable_agy_cli_quota.is_some();
     let usage = state.usage.clone();
+    let quota = state.quota.clone();
     blocking(move || {
         let snap = usage.snapshot();
         let app = AppSettings::update_in_dir(&snap.data_dir, |app| {
             app.apply_patch(patch);
             Ok(())
         })?;
+        if invalidate_quota {
+            quota.invalidate_cache();
+        }
 
         let next_wsl = app.include_wsl.unwrap_or(snap.include_wsl);
         let next_distros = app.wsl_distros.clone();

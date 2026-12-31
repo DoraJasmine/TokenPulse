@@ -176,6 +176,10 @@ fn parse(body: &Value) -> Vec<QuotaBalance> {
                 total: amount(info, "total_balance")?,
                 granted: amount(info, "granted_balance"),
                 topped_up: amount(info, "topped_up_balance"),
+                limit: None,
+                label: None,
+                caption: None,
+                details: None,
             })
         })
         .collect()
@@ -221,12 +225,20 @@ mod tests {
                     total: 4.08,
                     granted: Some(0.0),
                     topped_up: Some(4.08),
+                    limit: None,
+                    label: None,
+                    caption: None,
+                    details: None,
                 },
                 QuotaBalance {
                     currency: "USD".to_owned(),
                     total: 1.5,
                     granted: Some(0.5),
                     topped_up: Some(1.0),
+                    limit: None,
+                    label: None,
+                    caption: None,
+                    details: None,
                 },
             ]
         );
@@ -257,6 +269,10 @@ mod tests {
             total: 4.08,
             granted: None,
             topped_up: None,
+            limit: None,
+            label: None,
+            caption: None,
+            details: None,
         };
         let card = with_balances("deepseek:default:1111222233334444", vec![balance.clone()]);
         assert!(card.available);

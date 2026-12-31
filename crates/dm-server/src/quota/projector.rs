@@ -351,6 +351,10 @@ mod tests {
             total: 12.5,
             granted: None,
             topped_up: None,
+            limit: None,
+            label: None,
+            caption: None,
+            details: None,
         }]);
         assert_eq!(
             resolve_freshness(&balance_only, NOW),

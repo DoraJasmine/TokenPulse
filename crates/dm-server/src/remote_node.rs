@@ -32,7 +32,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::app_settings::{
-    AppSettings, AppSettingsPatch, KimiQuotaAccountPatch, SessionPeerEntry, SshTunnelConfig,
+    AliyunQuotaPatch, AppSettings, AppSettingsPatch, KimiQuotaAccountPatch, SessionPeerEntry,
+    SshTunnelConfig,
 };
 use crate::extensions::{ExtensionRoots, scan_with_roots};
 use crate::quota::estimator::QuotaSample;
@@ -600,6 +601,8 @@ struct RemoteQuotaConfigPatch {
     clear_kimi_api_key: Option<bool>,
     kimi_quota_account: Option<KimiQuotaAccountPatch>,
     remove_kimi_quota_account: Option<String>,
+    aliyun_quota: Option<AliyunQuotaPatch>,
+    clear_aliyun_quota: Option<bool>,
     codex_quota_oauth: Option<bool>,
     enable_agy_cli_quota: Option<bool>,
     hidden_quota_tools: Option<Vec<String>>,
@@ -625,6 +628,7 @@ async fn remote_quota_config_json(state: &Arc<RemoteAppState>, app: &AppSettings
             "label": account.label,
             "hasApiKey": !account.api_key.is_empty(),
         })).collect::<Vec<_>>(),
+        "aliyunQuota": app.aliyun_quota.redacted_json(),
         "hiddenQuotaTools": app.hidden_quota_tools,
         "hiddenQuotaCards": app.hidden_quota_cards,
         "quotaTools": quota_tools,
@@ -653,6 +657,8 @@ async fn remote_quota_config_post(
         clear_kimi_api_key: patch.clear_kimi_api_key,
         kimi_quota_account: patch.kimi_quota_account,
         remove_kimi_quota_account: patch.remove_kimi_quota_account,
+        aliyun_quota: patch.aliyun_quota,
+        clear_aliyun_quota: patch.clear_aliyun_quota,
         codex_quota_oauth: patch.codex_quota_oauth,
         enable_agy_cli_quota: patch.enable_agy_cli_quota,
         hidden_quota_tools: patch.hidden_quota_tools,

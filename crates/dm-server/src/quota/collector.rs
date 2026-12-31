@@ -21,7 +21,8 @@ use futures_util::{StreamExt, stream};
 
 use super::omp_history::{self, OmpAccountState};
 use super::{
-    AppSettings, ProviderQuota, QuotaService, antigravity, deepseek, registry, store, zcode_plan,
+    AppSettings, ProviderQuota, QuotaService, aliyun, antigravity, deepseek, registry, store,
+    zcode_plan,
 };
 
 /// Probes that may be in flight at once. Every probe can open a network request
@@ -176,6 +177,26 @@ impl QuotaCollector for NamedKimiCollector {
     }
 }
 
+/// One configured Alibaba Cloud Bailian RAM account.
+struct AliyunCollector {
+    label: String,
+    access_key_id: String,
+    access_key_secret: String,
+}
+
+impl QuotaCollector for AliyunCollector {
+    fn probe(&self, svc: &Arc<QuotaService>, ctx: &Arc<CollectContext>) -> ProbeFuture {
+        let svc = Arc::clone(svc);
+        let label = self.label.clone();
+        let access_key_id = self.access_key_id.clone();
+        let access_key_secret = self.access_key_secret.clone();
+        let force = ctx.force;
+        BoxedProbe::new(async move {
+            vec![aliyun::fetch(&svc, &label, &access_key_id, &access_key_secret, force).await]
+        })
+    }
+}
+
 /// The collectors for one sampling round, in the order their results are listed.
 pub(super) fn collectors(app: &AppSettings) -> Vec<Box<dyn QuotaCollector>> {
     let mut list: Vec<Box<dyn QuotaCollector>> = vec![
@@ -184,6 +205,13 @@ pub(super) fn collectors(app: &AppSettings) -> Vec<Box<dyn QuotaCollector>> {
         Box::new(AntigravityCollector),
         Box::new(DshCollector),
     ];
+    if app.aliyun_quota.is_configured() {
+        list.push(Box::new(AliyunCollector {
+            label: app.aliyun_quota.label.clone(),
+            access_key_id: app.aliyun_quota.access_key_id.clone(),
+            access_key_secret: app.aliyun_quota.access_key_secret.clone(),
+        }));
+    }
     list.extend(
         app.kimi_quota_accounts
             .iter()

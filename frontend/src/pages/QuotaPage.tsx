@@ -447,19 +447,24 @@ function BalanceTile({
 }) {
   const currency = balance.currency.trim().toUpperCase() || "CNY";
   const total = Number.isFinite(balance.total) ? balance.total : 0;
-  const empty = total <= 0;
+  const customLabel = balance.label?.trim() || "";
+  const customCaption = balance.caption?.trim() || "";
+  const customDetails = balance.details && balance.details.length > 0 ? balance.details : null;
+  const empty = customLabel ? total < 0 : total <= 0;
   const parts: string[] = [];
   if (balance.toppedUp != null) parts.push(`充值 ${fmtBalance(currency, balance.toppedUp)}`);
   if (balance.granted != null) parts.push(`赠送 ${fmtBalance(currency, balance.granted)}`);
-  const caption = empty
-    ? "余额已用尽，充值后继续可用"
-    : parts.length > 0
-      ? parts.join(" · ")
-      : "用完后需充值";
-  const label = sole ? "余额" : `${currency} 余额`;
+  const caption = customCaption
+    ? customCaption
+    : empty
+      ? "余额已用尽，充值后继续可用"
+      : parts.length > 0
+        ? parts.join(" · ")
+        : "用完后需充值";
+  const label = customLabel || (sole ? "余额" : `${currency} 余额`);
   const valueText = fmtBalance(currency, total);
 
-  if (sole && (balance.toppedUp != null || balance.granted != null)) {
+  if (sole && !customLabel && (balance.toppedUp != null || balance.granted != null)) {
     const topped = balance.toppedUp != null ? Math.max(0, balance.toppedUp) : null;
     const granted = balance.granted != null ? Math.max(0, balance.granted) : null;
     const hasSplit = topped != null && granted != null && topped + granted > 0;
@@ -573,51 +578,112 @@ function BalanceTile({
     );
   }
 
+  const limit =
+    balance.limit != null && Number.isFinite(balance.limit) && balance.limit > 0
+      ? balance.limit
+      : null;
+  const limitText = limit != null ? fmtBalance(currency, limit) : null;
+  const usedPercent =
+    limit != null ? Math.max(0, Math.min(100, ((limit - Math.max(0, total)) / limit) * 100)) : null;
+  const level = usedPercent != null ? resolveQuotaLevel(usedPercent, false) : "ok";
+  const valueTone =
+    empty || (usedPercent != null && level === "bad")
+      ? "text-destructive"
+      : usedPercent != null && level === "warn"
+        ? "text-warning"
+        : "text-foreground";
+  const ariaLabel =
+    limitText != null && usedPercent != null
+      ? `${label}剩余 ${valueText} / ${limitText}，已用 ${quotaPercent(usedPercent)}`
+      : `${label} ${valueText}`;
+
   return (
-    <div className="tp-quota-window" role="group" aria-label={`${label} ${valueText}`}>
+    <div className="tp-quota-window" role="group" aria-label={ariaLabel}>
       <div
         className="truncate text-[11px] font-medium leading-4 tracking-[0.01em] text-muted-foreground"
         title={label}
       >
         {label}
       </div>
-      <HoverCard
-        className="relative z-[1] mb-1.5 mt-0.5 inline-flex min-w-0"
-        widthClassName="w-[244px] max-w-[90vw]"
-        openDelayMs={180}
-        trigger={
-          <span
-            tabIndex={0}
-            className="inline-flex cursor-default items-baseline gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-          >
+      <div className="mb-1.5 mt-0.5 flex h-5 items-baseline justify-between gap-2">
+        <HoverCard
+          className="relative z-[1] inline-flex min-w-0"
+          widthClassName="w-[260px] max-w-[90vw]"
+          openDelayMs={180}
+          trigger={
             <span
-              className={`num t-quota-value inline-flex items-baseline ${empty ? "text-destructive" : "text-foreground"}`}
+              tabIndex={0}
+              className="inline-flex cursor-default items-baseline gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
-              {valueText}
+              <span className={`num t-quota-value inline-flex items-baseline ${valueTone}`}>
+                {valueText}
+              </span>
+              {limitText != null ? (
+                <span className="num whitespace-nowrap text-[11px] leading-4 text-muted-foreground">
+                  / {limitText}
+                </span>
+              ) : null}
             </span>
+          }
+          content={
+            customDetails ? (
+              <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
+                {usedPercent != null && limitText != null ? (
+                  <>
+                    <dt className="text-muted-foreground">剩余 / 总额</dt>
+                    <dd className="text-right font-medium text-foreground">
+                      {valueText} / {limitText}（已用 {quotaPercent(usedPercent)}）
+                    </dd>
+                  </>
+                ) : null}
+                {customDetails.map((row, idx) => (
+                  <Fragment key={`${row.label}:${idx}`}>
+                    <dt className="truncate text-muted-foreground">{row.label}</dt>
+                    <dd className="text-right font-medium text-foreground">{row.value}</dd>
+                  </Fragment>
+                ))}
+              </dl>
+            ) : (
+              <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
+                <dt className="text-muted-foreground">币种</dt>
+                <dd className="text-right font-medium text-foreground">{currency}</dd>
+                <dt className="text-muted-foreground">可用余额</dt>
+                <dd className="text-right text-foreground">{valueText}</dd>
+                {limitText != null && usedPercent != null ? (
+                  <>
+                    <dt className="text-muted-foreground">总额 / 已用</dt>
+                    <dd className="text-right text-foreground">
+                      {limitText}（已用 {quotaPercent(usedPercent)}）
+                    </dd>
+                  </>
+                ) : null}
+                {balance.toppedUp != null ? (
+                  <>
+                    <dt className="text-muted-foreground">充值余额</dt>
+                    <dd className="text-right text-foreground">{fmtBalance(currency, balance.toppedUp)}</dd>
+                  </>
+                ) : null}
+                {balance.granted != null ? (
+                  <>
+                    <dt className="text-muted-foreground">赠送余额</dt>
+                    <dd className="text-right text-foreground">{fmtBalance(currency, balance.granted)}</dd>
+                  </>
+                ) : null}
+              </dl>
+            )
+          }
+        />
+        {usedPercent != null ? (
+          <span className="num shrink-0 whitespace-nowrap text-[11px] leading-4 text-muted-foreground/70 transition-colors duration-150 group-hover/qcard:text-muted-foreground [@container_qwin_(max-width:175px)]:hidden">
+            已用 {quotaPercent(usedPercent)}
           </span>
-        }
-        content={
-          <dl className="num grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
-            <dt className="text-muted-foreground">币种</dt>
-            <dd className="text-right font-medium text-foreground">{currency}</dd>
-            <dt className="text-muted-foreground">可用余额</dt>
-            <dd className="text-right text-foreground">{valueText}</dd>
-            {balance.toppedUp != null ? (
-              <>
-                <dt className="text-muted-foreground">充值余额</dt>
-                <dd className="text-right text-foreground">{fmtBalance(currency, balance.toppedUp)}</dd>
-              </>
-            ) : null}
-            {balance.granted != null ? (
-              <>
-                <dt className="text-muted-foreground">赠送余额</dt>
-                <dd className="text-right text-foreground">{fmtBalance(currency, balance.granted)}</dd>
-              </>
-            ) : null}
-          </dl>
-        }
-      />
+        ) : null}
+      </div>
+      {usedPercent != null ? (
+        <QuotaRemainingBar usedPercent={usedPercent} ariaLabel={ariaLabel} />
+      ) : (
+        <div aria-hidden="true" className="h-1 w-full" />
+      )}
       <div
         className={`num mt-1.5 flex min-w-0 items-center gap-1 whitespace-nowrap text-[11px] leading-4 ${
           empty ? "text-destructive" : "text-foreground/70"
@@ -693,6 +759,7 @@ const QUOTA_SOURCES: Record<string, string> = {
   rollout: "Codex 会话记录",
   oauth: "本地 OAuth",
   "api-key": "API 密钥",
+  "bss-openapi": "BssOpenApi",
   "hub-rpc": "Antigravity Hub",
   "wsl-ide-hub-rpc": "WSL 本地 Antigravity IDE",
   "cli-hub-rpc": "Antigravity CLI 服务",
@@ -2264,6 +2331,10 @@ function QuotaConfiguration({
   const [defaultKey, setDefaultKey] = useState("");
   const [kimiRemoval, setKimiRemoval] = useState<"default" | NamedAccount | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  const [aliyunLabel, setAliyunLabel] = useState(app.aliyunQuota?.label ?? "");
+  const [aliyunAccessKeyId, setAliyunAccessKeyId] = useState("");
+  const [aliyunAccessKeySecret, setAliyunAccessKeySecret] = useState("");
+  const [aliyunRemoval, setAliyunRemoval] = useState(false);
   const [stableMinHeight, setStableMinHeight] = useState<number | null>(null);
   const remoteConfigCacheRef = useRef<Map<string, RemoteQuotaConfig>>(new Map());
   const lastDisplayedConfigRef = useRef<RemoteQuotaConfig | null>(null);
@@ -2291,7 +2362,11 @@ function QuotaConfiguration({
     setDefaultKey("");
     setEditing(null);
     setKimiRemoval(null);
+    setAliyunAccessKeyId("");
+    setAliyunAccessKeySecret("");
+    setAliyunRemoval(false);
     if (targetDevice === "local") {
+      setAliyunLabel(app.aliyunQuota?.label ?? "");
       setRemoteConfig(null);
       setRemoteError(null);
       setRemoteLoading(false);
@@ -2309,6 +2384,7 @@ function QuotaConfiguration({
         if (!controller.signal.aborted) {
           remoteConfigCacheRef.current.set(targetDevice, cfg);
           setRemoteConfig(cfg);
+          setAliyunLabel(cfg.aliyunQuota?.label ?? "");
           setRemoteLoading(false);
         }
       })
@@ -2392,13 +2468,37 @@ function QuotaConfiguration({
     }
   }
 
+  async function saveAliyun(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const label = aliyunLabel.trim();
+    const accessKeyId = aliyunAccessKeyId.trim();
+    const accessKeySecret = aliyunAccessKeySecret.trim();
+    setAliyunAccessKeyId("");
+    setAliyunAccessKeySecret("");
+    const aliyunConfigured = Boolean(renderedConfig?.aliyunQuota?.configured);
+    if (!aliyunConfigured && (!accessKeyId || !accessKeySecret)) {
+      return;
+    }
+    const payload: { label?: string; accessKeyId?: string; accessKeySecret?: string } = { label };
+    if (accessKeyId) payload.accessKeyId = accessKeyId;
+    if (accessKeySecret) payload.accessKeySecret = accessKeySecret;
+    await saveForTarget({ aliyunQuota: payload });
+  }
+
+  async function clearAliyun() {
+    setAliyunLabel("");
+    setAliyunAccessKeyId("");
+    setAliyunAccessKeySecret("");
+    await saveForTarget({ clearAliyunQuota: true });
+  }
+
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border/50 pb-3.5">
         <div className="min-w-0">
           <h2 tabIndex={-1} className="text-sm font-semibold focus-visible:ring-2 focus-visible:ring-primary/40">额度配置</h2>
           <p className="t-caption mt-0.5">
-            支持按设备分别配置 Codex OAuth、agy CLI 兜底与 Kimi API 密钥；密钥仅保存在对应设备本地，不会回传显示。
+            支持按设备分别配置 Codex OAuth、agy CLI 兜底、阿里云百炼与 Kimi API 密钥；密钥仅保存在对应设备本地，不会回传显示。
           </p>
         </div>
         {remoteDevices.length > 0 && (
@@ -2506,6 +2606,116 @@ function QuotaConfiguration({
                     }
                   />
                 </div>
+
+                <section
+                  className="space-y-2.5 border-t border-border/50 pt-3.5"
+                  aria-label="阿里云百炼余额配置"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
+                      阿里云百炼余额（{activeDeviceLabel}）
+                    </h3>
+                    <HoverCard
+                      widthClassName="w-[320px] max-w-[90vw]"
+                      trigger={
+                        <span
+                          tabIndex={0}
+                          className="cursor-default rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
+                        >
+                          RAM 权限说明
+                        </span>
+                      }
+                      content={
+                        <div className="space-y-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                          <p>
+                            请使用阿里云只读 RAM 子用户 AccessKey，切勿使用主账号密钥。支持授予系统策略{" "}
+                            <code className="font-mono text-foreground">AliyunBSSReadOnlyAccess</code>{" "}
+                            或最小只读策略：
+                          </p>
+                          <p className="font-mono text-[10.5px] text-foreground">
+                            bss:DescribeAcccount（三个 c）· bss:DescribeCoupons
+                          </p>
+                          <p>仅向 business.aliyuncs.com 发送只读签名请求，不会回传明文 Secret。</p>
+                        </div>
+                      }
+                    />
+                  </div>
+                  <p className="t-caption">
+                    {renderedConfig.aliyunQuota?.configured
+                      ? `已配置只读凭据（${renderedConfig.aliyunQuota.accessKeyIdMasked || "已保存"}），将在额度页以单卡片展示可用额度与代金券余额。`
+                      : "未配置时不显示卡片；填入只读 RAM AccessKey 后将直连费用中心 BssOpenApi 查询可用额度与代金券余额。"}
+                  </p>
+                  <form className="space-y-2" onSubmit={saveAliyun}>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <Input
+                        inputSize="lg"
+                        aria-label="阿里云百炼显示名称"
+                        type="text"
+                        autoComplete="off"
+                        placeholder="显示名称（默认：阿里云百炼）"
+                        value={aliyunLabel}
+                        onChange={(event) => setAliyunLabel(event.target.value)}
+                        disabled={effectiveDisabled}
+                      />
+                      <Input
+                        inputSize="lg"
+                        aria-label="阿里云 AccessKey ID"
+                        type="text"
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder={
+                          renderedConfig.aliyunQuota?.configured
+                            ? `留空保持 ${renderedConfig.aliyunQuota.accessKeyIdMasked}`
+                            : "AccessKey ID（LTAI 开头）"
+                        }
+                        value={aliyunAccessKeyId}
+                        onChange={(event) => setAliyunAccessKeyId(event.target.value)}
+                        disabled={effectiveDisabled}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        inputSize="lg"
+                        aria-label="阿里云 AccessKey Secret"
+                        type="password"
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder={
+                          renderedConfig.aliyunQuota?.configured
+                            ? "留空保持已保存的 AccessKey Secret"
+                            : "输入只读 RAM AccessKey Secret"
+                        }
+                        value={aliyunAccessKeySecret}
+                        onChange={(event) => setAliyunAccessKeySecret(event.target.value)}
+                        className="min-w-[200px] flex-1"
+                        disabled={effectiveDisabled}
+                      />
+                      <Button
+                        variant="primary"
+                        size="lg"
+                        type="submit"
+                        disabled={
+                          effectiveDisabled ||
+                          (!renderedConfig.aliyunQuota?.configured &&
+                            (!aliyunAccessKeyId.trim() || !aliyunAccessKeySecret.trim()))
+                        }
+                      >
+                        保存凭据
+                      </Button>
+                      {renderedConfig.aliyunQuota?.configured && (
+                        <Button
+                          variant="surface"
+                          size="lg"
+                          type="button"
+                          disabled={effectiveDisabled}
+                          onClick={() => setAliyunRemoval(true)}
+                        >
+                          清除
+                        </Button>
+                      )}
+                    </div>
+                  </form>
+                </section>
               </div>
 
               <div className="tp-qconfig-col-right space-y-3">
@@ -2743,6 +2953,35 @@ function QuotaConfiguration({
         </div>
       )}
       </div>
+      {aliyunRemoval && (
+        <Modal
+          labelledBy="aliyun-removal-title"
+          describedBy="aliyun-removal-description"
+          widthClassName="max-w-[420px]"
+          panelClassName="space-y-4 p-5"
+          onClose={() => setAliyunRemoval(false)}
+        >
+          <h2 id="aliyun-removal-title" className="text-sm font-semibold">
+            清除阿里云百炼余额凭据
+          </h2>
+          <p id="aliyun-removal-description" className="break-all text-xs leading-relaxed text-muted-foreground">
+            将清除「{activeDeviceLabel}」上保存的阿里云 RAM AccessKey ID 与 Secret，并停止查询阿里云余额。如需恢复，重新填写凭据即可。
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="surface" onClick={() => setAliyunRemoval(false)}>取消</Button>
+            <Button
+              variant="primary"
+              disabled={effectiveDisabled}
+              onClick={() => {
+                setAliyunRemoval(false);
+                void clearAliyun();
+              }}
+            >
+              确认清除
+            </Button>
+          </div>
+        </Modal>
+      )}
       {kimiRemoval && (
         <Modal
           labelledBy="kimi-removal-title"
@@ -2783,6 +3022,7 @@ function QuotaConfiguration({
 function quotaToolStatusText(tool: QuotaToolState): string {
   if (tool.status === "available") return "有可用的额度卡片。";
   if (tool.status === "unavailable") return "有额度卡片，但当前都不可用。";
+  if (tool.provider === "aliyun") return "尚未配置阿里云只读 AccessKey。";
   // A provider without a CLI of its own only has the readings omp records.
   if (tool.tool === tool.provider) return "omp 的记录中暂时没有这个账号。";
   return "未检测到登录或密钥。";

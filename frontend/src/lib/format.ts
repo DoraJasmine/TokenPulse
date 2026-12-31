@@ -10,6 +10,7 @@ export const TOOL_COLORS: Record<string, string> = {
   omp: "var(--tool-omp)",
   cursor: "var(--tool-cursor)",
   google: "var(--tool-gemini)",
+  aliyun: "var(--tool-aliyun)",
 };
 
 export const CHART_FALLBACK_COLORS = [

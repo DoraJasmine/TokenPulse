@@ -370,6 +370,12 @@ export interface AppSettingsRedacted {
   workspaceAliases: Record<string, string>;
   hasKimiApiKey: boolean;
   kimiQuotaAccounts: { accountKey: string; label: string; hasApiKey: boolean }[];
+  aliyunQuota?: {
+    configured: boolean;
+    label: string;
+    accessKeyIdMasked: string;
+    hasAccessKeySecret: boolean;
+  };
   codexQuotaOauth: boolean;
   enableAgyCliQuota?: boolean;
 }
@@ -389,6 +395,12 @@ export interface AppSettingsPatchPayload {
   clearKimiApiKey?: boolean;
   kimiQuotaAccount?: { accountKey: string; label: string; apiKey?: string };
   removeKimiQuotaAccount?: string;
+  aliyunQuota?: {
+    label?: string;
+    accessKeyId?: string;
+    accessKeySecret?: string;
+  };
+  clearAliyunQuota?: boolean;
   codexQuotaOauth?: boolean;
   enableAgyCliQuota?: boolean;
 }

@@ -27,6 +27,9 @@ const TOOL_PATHS: Record<string, string> = {
   gemini: GEMINI_SPARKLE,
   // The Google AI plan has no CLI of its own; its cards come from omp's records.
   google: GEMINI_SPARKLE,
+  // Alibaba Cloud Bailian bracket-cloud emblem.
+  aliyun:
+    "M5.5 6.5C3 6.5 1.5 8.2 1.5 12s1.5 5.5 4 5.5h3.2v-2.4H5.8c-1.2 0-1.9-.9-1.9-3.1s.7-3.1 1.9-3.1h2.9V6.5H5.5Zm13 0h-3.2v2.4h2.9c1.2 0 1.9.9 1.9 3.1s-.7 3.1-1.9 3.1h-2.9v2.4h3.2c2.5 0 4-1.7 4-5.5s-1.5-5.5-4-5.5ZM8.8 10.8h6.4v2.4H8.8v-2.4Z",
 };
 
 interface ProviderMarkProps {

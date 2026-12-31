@@ -201,6 +201,85 @@ impl Default for SyncSettings {
     }
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AliyunQuotaSettings {
+    pub label: String,
+    pub access_key_id: String,
+    pub access_key_secret: String,
+}
+
+impl AliyunQuotaSettings {
+    #[must_use]
+    pub fn is_configured(&self) -> bool {
+        !self.access_key_id.trim().is_empty() && !self.access_key_secret.trim().is_empty()
+    }
+
+    #[must_use]
+    pub fn access_key_id_masked(&self) -> String {
+        mask_access_key_id(&self.access_key_id)
+    }
+
+    #[must_use]
+    pub fn redacted_json(&self) -> Value {
+        json!({
+            "configured": self.is_configured(),
+            "label": self.label,
+            "accessKeyIdMasked": self.access_key_id_masked(),
+            "hasAccessKeySecret": !self.access_key_secret.trim().is_empty(),
+        })
+    }
+}
+
+impl std::fmt::Debug for AliyunQuotaSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AliyunQuotaSettings")
+            .field("label", &self.label)
+            .field("configured", &self.is_configured())
+            .field("access_key_id_masked", &self.access_key_id_masked())
+            .field("has_secret", &!self.access_key_secret.is_empty())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AliyunQuotaPatch {
+    pub label: Option<String>,
+    pub access_key_id: Option<String>,
+    pub access_key_secret: Option<String>,
+}
+
+impl std::fmt::Debug for AliyunQuotaPatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AliyunQuotaPatch")
+            .field("label", &self.label)
+            .field(
+                "access_key_id",
+                &self.access_key_id.as_deref().map(mask_access_key_id),
+            )
+            .field(
+                "access_key_secret",
+                &self.access_key_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+fn mask_access_key_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
+        return "*".repeat(chars.len());
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}****{tail}")
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KimiQuotaAccount {
@@ -267,6 +346,7 @@ pub struct AppSettings {
     pub workspace_aliases: BTreeMap<String, String>,
     pub kimi_api_key: String,
     pub kimi_quota_accounts: BTreeMap<String, KimiQuotaAccount>,
+    pub aliyun_quota: AliyunQuotaSettings,
     pub codex_quota_oauth: bool,
     pub enable_agy_cli_quota: bool,
     pub sync: SyncSettings,
@@ -312,6 +392,7 @@ impl Default for AppSettings {
             workspace_aliases: BTreeMap::new(),
             kimi_api_key: String::new(),
             kimi_quota_accounts: BTreeMap::new(),
+            aliyun_quota: AliyunQuotaSettings::default(),
             codex_quota_oauth: false,
             enable_agy_cli_quota: false,
             sync: SyncSettings::default(),
@@ -329,6 +410,7 @@ impl std::fmt::Debug for AppSettings {
             .field("skip_synced_distros", &self.skip_synced_distros)
             .field("has_kimi_api_key", &!self.kimi_api_key.is_empty())
             .field("kimi_quota_account_count", &self.kimi_quota_accounts.len())
+            .field("has_aliyun_quota", &self.aliyun_quota.is_configured())
             .field("codex_quota_oauth", &self.codex_quota_oauth)
             .field("enable_agy_cli_quota", &self.enable_agy_cli_quota)
             .field("sync_enabled", &self.sync.enabled)
@@ -355,6 +437,8 @@ pub struct AppSettingsPatch {
     pub clear_kimi_api_key: Option<bool>,
     pub kimi_quota_account: Option<KimiQuotaAccountPatch>,
     pub remove_kimi_quota_account: Option<String>,
+    pub aliyun_quota: Option<AliyunQuotaPatch>,
+    pub clear_aliyun_quota: Option<bool>,
     pub codex_quota_oauth: Option<bool>,
     pub enable_agy_cli_quota: Option<bool>,
 }
@@ -371,6 +455,8 @@ impl std::fmt::Debug for AppSettingsPatch {
                 &self.kimi_api_key.as_ref().map(|_| "[REDACTED]"),
             )
             .field("clear_kimi_api_key", &self.clear_kimi_api_key)
+            .field("aliyun_quota", &self.aliyun_quota)
+            .field("clear_aliyun_quota", &self.clear_aliyun_quota)
             .field("codex_quota_oauth", &self.codex_quota_oauth)
             .field("enable_agy_cli_quota", &self.enable_agy_cli_quota)
             .finish_non_exhaustive()
@@ -491,6 +577,25 @@ impl AppSettings {
                 entry.api_key = key;
             }
         }
+        if patch.clear_aliyun_quota == Some(true) {
+            self.aliyun_quota = AliyunQuotaSettings::default();
+        } else if let Some(aliyun) = patch.aliyun_quota {
+            if let Some(label) = aliyun.label {
+                self.aliyun_quota.label = label;
+            }
+            if let Some(id) = aliyun.access_key_id {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() {
+                    trimmed.clone_into(&mut self.aliyun_quota.access_key_id);
+                }
+            }
+            if let Some(secret) = aliyun.access_key_secret {
+                let trimmed = secret.trim();
+                if !trimmed.is_empty() {
+                    trimmed.clone_into(&mut self.aliyun_quota.access_key_secret);
+                }
+            }
+        }
         if let Some(oauth) = patch.codex_quota_oauth {
             self.codex_quota_oauth = oauth;
         }
@@ -582,6 +687,11 @@ impl AppSettings {
                     )
                 })
                 .collect(),
+            aliyun_quota: AliyunQuotaSettings {
+                label: self.aliyun_quota.label.trim().chars().take(60).collect(),
+                access_key_id: self.aliyun_quota.access_key_id.trim().to_owned(),
+                access_key_secret: self.aliyun_quota.access_key_secret.trim().to_owned(),
+            },
             codex_quota_oauth: self.codex_quota_oauth,
             enable_agy_cli_quota: self.enable_agy_cli_quota,
             sync,
@@ -617,6 +727,7 @@ impl AppSettings {
                 "label": account.label,
                 "hasApiKey": !account.api_key.is_empty(),
             })).collect::<Vec<_>>(),
+            "aliyunQuota": self.aliyun_quota.redacted_json(),
             "codexQuotaOauth": self.codex_quota_oauth,
             "enableAgyCliQuota": self.enable_agy_cli_quota,
             "sync": {
@@ -854,5 +965,56 @@ mod tests {
             }])
         );
         assert!(!redacted.to_string().contains("private-key"));
+    }
+
+    #[test]
+    fn aliyun_quota_credentials_redact_secret_and_support_clear() {
+        let mut settings = AppSettings::default();
+        settings.apply_patch(AppSettingsPatch {
+            aliyun_quota: Some(AliyunQuotaPatch {
+                label: Some("  阿里云主号  ".to_owned()),
+                access_key_id: Some("LTAI5tTestKey1234".to_owned()),
+                access_key_secret: Some("SuperSecretValue999".to_owned()),
+            }),
+            ..AppSettingsPatch::default()
+        });
+        assert!(settings.aliyun_quota.is_configured());
+        assert_eq!(settings.aliyun_quota.label, "阿里云主号");
+        let debug_str = format!("{settings:?}");
+        assert!(!debug_str.contains("SuperSecretValue999"));
+        let redacted = settings.redacted_json(false);
+        assert_eq!(
+            redacted["aliyunQuota"],
+            json!({
+                "configured": true,
+                "label": "阿里云主号",
+                "accessKeyIdMasked": "LTAI****1234",
+                "hasAccessKeySecret": true,
+            })
+        );
+        assert!(!redacted.to_string().contains("SuperSecretValue999"));
+
+        // Renaming preserves existing credentials when ID/secret are omitted.
+        settings.apply_patch(AppSettingsPatch {
+            aliyun_quota: Some(AliyunQuotaPatch {
+                label: Some("百炼余额".to_owned()),
+                access_key_id: None,
+                access_key_secret: None,
+            }),
+            ..AppSettingsPatch::default()
+        });
+        assert_eq!(settings.aliyun_quota.access_key_id, "LTAI5tTestKey1234");
+        assert_eq!(
+            settings.aliyun_quota.access_key_secret,
+            "SuperSecretValue999"
+        );
+
+        // Clearing removes all fields.
+        settings.apply_patch(AppSettingsPatch {
+            clear_aliyun_quota: Some(true),
+            ..AppSettingsPatch::default()
+        });
+        assert!(!settings.aliyun_quota.is_configured());
+        assert_eq!(settings.aliyun_quota.access_key_secret, "");
     }
 }

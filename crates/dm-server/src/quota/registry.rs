@@ -107,6 +107,17 @@ const PROVIDERS: &[QuotaProviderDef] = &[
         model_hints: &["deepseek"],
         configurable: false,
     },
+    // Account-level Alibaba Cloud balance & cash vouchers shared with Bailian (Model Studio).
+    QuotaProviderDef {
+        id: "aliyun",
+        tool: None,
+        label: "阿里云百炼",
+        mode: ProviderMode::ActiveBalance,
+        supports_attribution: false,
+        provider_aliases: &[],
+        model_hints: &[],
+        configurable: true,
+    },
     // No CLI of its own spends this plan on this machine; the cards come from
     // the readings Oh My Pi records.
     QuotaProviderDef {

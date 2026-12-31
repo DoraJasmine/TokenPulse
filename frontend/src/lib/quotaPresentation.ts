@@ -69,7 +69,15 @@ const unavailableStatuses = {
   http_403: ["无权限", "warning", "当前账号无权访问额度接口。"],
   http_429: ["请求过于频繁", "warning", "额度查询受到限流，请稍后重试。"],
   empty: ["暂无数据", "muted", "官方接口没有返回额度窗口。"],
-  balance_unavailable: ["余额不可用", "warning", "DeepSeek 账号当前不可用，请检查账号状态。"],
+  balance_unavailable: ["余额不可用", "warning", "账号余额当前不可用，请检查账号或凭据状态。"],
+  aliyun_not_authorized: [
+    "RAM 权限不足",
+    "warning",
+    "请为只读 RAM 子用户授予 bss:DescribeAcccount 与 bss:DescribeCoupons（或 AliyunBSSReadOnlyAccess）。",
+  ],
+  aliyun_invalid_key: ["AccessKey 无效", "warning", "AccessKey ID 不存在或已禁用，请在额度配置中检查。"],
+  aliyun_signature_mismatch: ["签名失败", "warning", "AccessKey Secret 校验未通过，请重新填写并保存。"],
+  aliyun_site_mismatch: ["站点不匹配", "warning", "当前仅支持阿里云中国站（business.aliyuncs.com）。"],
   fetch_failed: ["查询失败", "warning", "无法获取官方额度，请稍后重试。"],
 } as const;
 
